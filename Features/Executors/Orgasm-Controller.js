@@ -308,8 +308,8 @@
         node.style.cssText =
           "position:fixed;left:50%;top:16px;transform:translateX(-50%);" +
           "z-index:" + (POPUP_Z + 2) + ";max-width:min(420px,92vw);box-sizing:border-box;" +
-          "background:linear-gradient(180deg,rgba(251,220,233,.06),rgba(251,220,233,0) 46%),radial-gradient(120% 140% at 0% 0%,rgba(194,52,123,.12),transparent 60%),linear-gradient(180deg,#27212d,#18151e);color:#f4eff6;border:1px solid #c05f8c;border-radius:11px;" +
-          "padding:10px 14px;box-shadow:0 38px 104px rgba(5,3,10,.82),0 8px 24px rgba(5,3,10,.56),inset 0 1px 0 rgba(251,220,233,.08);" +
+          "background:linear-gradient(180deg,rgba(255,224,238,.06),rgba(255,224,238,0) 46%),radial-gradient(120% 140% at 0% 0%,rgba(210,45,132,.14),transparent 60%),linear-gradient(180deg,#27212d,#18151e);color:#f4eff6;border:1px solid #d45f95;border-radius:11px;" +
+          "padding:10px 14px;box-shadow:0 38px 104px rgba(4,2,8,.86),0 8px 24px rgba(4,2,8,.6),inset 0 1px 0 rgba(255,224,238,.09);" +
           "font:600 12px/1.45 system-ui,sans-serif;";
         doc.body.appendChild(node);
         noticeEl = node;
@@ -330,10 +330,10 @@
         button.className = "pc-button" + (primary ? " pc-button--primary" : "");
         button.textContent = label;
         button.style.cssText =
-          "appearance:none;border:1px solid " + (primary ? "#a52368" : "#91859b") + ";" +
-          "background:" + (primary ? "linear-gradient(180deg,#b83076,#9c2761)" : "linear-gradient(180deg,#211d27,#18151e)") + ";" +
+          "appearance:none;border:1px solid " + (primary ? "#ad1e69" : "#91859b") + ";" +
+          "background:" + (primary ? "linear-gradient(180deg,#d22d84,#ab1d67)" : "linear-gradient(180deg,#211d27,#18151e)") + ";" +
           "color:" + (primary ? "#fffafc" : "#f4eff6") + ";" +
-          "font:600 12px/1.2 system-ui,sans-serif;padding:9px 14px;min-height:36px;border-radius:8px;cursor:pointer;box-shadow:" + (primary ? "inset 0 1px 0 rgba(251,220,233,.26),0 6px 18px -4px rgba(126,22,82,.58),0 2px 4px rgba(5,3,10,.35)" : "inset 0 1px 0 rgba(251,220,233,.08),0 1px 2px rgba(5,3,10,.25)") + ";";
+          "font:600 12px/1.2 system-ui,sans-serif;padding:9px 14px;min-height:36px;border-radius:8px;cursor:pointer;box-shadow:" + (primary ? "inset 0 1px 0 rgba(255,224,238,.32),0 6px 18px -4px rgba(164,24,98,.56),0 2px 4px rgba(4,2,8,.35)" : "inset 0 1px 0 rgba(255,224,238,.08),0 1px 2px rgba(4,2,8,.25)") + ";";
         button.style.transition = "background .14s cubic-bezier(.2,.6,.2,1),border-color .14s cubic-bezier(.2,.6,.2,1),color .14s cubic-bezier(.2,.6,.2,1),box-shadow .14s cubic-bezier(.2,.6,.2,1),transform .14s cubic-bezier(.2,.6,.2,1)";
         button.addEventListener("click", handler);
         return button;
@@ -364,14 +364,14 @@
           ";transform:translate(-50%,-50%);" +
           "z-index:" + (POPUP_Z + 1) + ";width:min(360px,92vw);box-sizing:border-box;" +
           "max-height:" + (stacked ? "calc(50vh - 150px)" : "88vh") + ";overflow:auto;" +
-          "background:linear-gradient(180deg,rgba(251,220,233,.06),rgba(251,220,233,0) 42%),radial-gradient(120% 100% at 50% 0%,rgba(194,52,123,.12),transparent 58%),linear-gradient(180deg,#27212d,#18151e);color:#f4eff6;border:1px solid #c05f8c;border-radius:15px;" +
-          "padding:18px;box-shadow:0 38px 104px rgba(5,3,10,.82),0 8px 24px rgba(5,3,10,.56),inset 0 1px 0 rgba(251,220,233,.08);" +
+          "background:linear-gradient(180deg,rgba(255,224,238,.06),rgba(255,224,238,0) 42%),radial-gradient(120% 100% at 50% 0%,rgba(210,45,132,.14),transparent 58%),linear-gradient(180deg,#27212d,#18151e);color:#f4eff6;border:1px solid #d45f95;border-radius:15px;" +
+          "padding:18px;box-shadow:0 38px 104px rgba(4,2,8,.86),0 8px 24px rgba(4,2,8,.6),inset 0 1px 0 rgba(255,224,238,.09);" +
           "font:13px/1.45 system-ui,sans-serif;";
 
         const kicker = doc.createElement("div");
         kicker.textContent = "ORGASM CONTROLLER";
         kicker.style.cssText =
-          "font-size:10.5px;letter-spacing:.1em;font-weight:600;color:#f4aecd;margin-bottom:5px;text-transform:uppercase;";
+          "font-size:10.5px;letter-spacing:.1em;font-weight:600;color:#ffb3d5;margin-bottom:5px;text-transform:uppercase;";
         const title = doc.createElement("div");
         title.textContent = "Orgasm requested";
         title.style.cssText = "font-size:17.5px;font-weight:700;letter-spacing:-.016em;line-height:1.3;color:#f4eff6;margin-bottom:6px;";
@@ -429,11 +429,12 @@
           ".pc-orgasm-exec-popup{animation:pc-orgasm-exec-in 120ms ease-out}" +
           "@keyframes pc-orgasm-exec-in{from{opacity:0}to{opacity:1}}" +
           ".pc-orgasm-exec-popup .pc-button{transition:background .14s cubic-bezier(.2,.6,.2,1),border-color .14s cubic-bezier(.2,.6,.2,1),color .14s cubic-bezier(.2,.6,.2,1),box-shadow .14s cubic-bezier(.2,.6,.2,1),transform .14s cubic-bezier(.2,.6,.2,1)}" +
-          ".pc-orgasm-exec-popup .pc-button:hover:not(:disabled){border-color:#91859b!important;background:linear-gradient(180deg,#2a2531,#211d27)!important;box-shadow:inset 0 1px 0 rgba(251,220,233,.10),0 2px 4px rgba(5,3,10,.35)!important}" +
-          ".pc-orgasm-exec-popup .pc-button--primary:hover:not(:disabled){border-color:#c83b84!important;background:linear-gradient(180deg,#be357d,#a32b6c)!important;color:#fffafc!important;box-shadow:inset 0 1px 0 rgba(251,220,233,.28),0 8px 20px -4px rgba(126,22,82,.62)!important}" +
-          ".pc-orgasm-exec-popup .pc-button:active:not(:disabled){transform:translateY(1px)!important;background:linear-gradient(180deg,#3d3546,#211d27)!important;box-shadow:inset 0 2px 4px rgba(5,3,10,.45)!important}" +
-          ".pc-orgasm-exec-popup .pc-button--primary:active:not(:disabled){border-color:#79194f!important;background:linear-gradient(180deg,#9c2761,#79194f)!important;box-shadow:inset 0 2px 4px rgba(5,3,10,.45)!important}" +
+          ".pc-orgasm-exec-popup .pc-button:hover:not(:disabled){border-color:#91859b!important;background:linear-gradient(180deg,#2a2531,#211d27)!important;box-shadow:inset 0 1px 0 rgba(255,224,238,.10),0 2px 4px rgba(4,2,8,.35)!important}" +
+          ".pc-orgasm-exec-popup .pc-button--primary:hover:not(:disabled){border-color:#dd3690!important;background:linear-gradient(180deg,#d12e84,#b62270)!important;color:#fffafc!important;box-shadow:inset 0 1px 0 rgba(255,224,238,.34),0 8px 20px -4px rgba(164,24,98,.62),0 2px 5px rgba(4,2,8,.4)!important}" +
+          ".pc-orgasm-exec-popup .pc-button:active:not(:disabled){transform:translateY(1px)!important;background:linear-gradient(180deg,#42384b,#211d27)!important;box-shadow:inset 0 2px 4px rgba(4,2,8,.45)!important}" +
+          ".pc-orgasm-exec-popup .pc-button--primary:active:not(:disabled){border-color:#84154f!important;background:linear-gradient(180deg,#ab1d67,#84154f)!important;box-shadow:inset 0 2px 4px rgba(4,2,8,.45)!important}" +
           ".pc-orgasm-exec-popup .pc-button:disabled{opacity:1!important;cursor:not-allowed!important;background:#18151e!important;border-color:#3a3242!important;color:#8b8292!important;box-shadow:none!important}" +
+          ".pc-orgasm-exec-popup .pc-button:focus-visible{outline:none!important;border-color:#d22d84!important;box-shadow:0 0 0 2px #09070d,0 0 0 4px #ffb3d5,0 0 0 6px rgba(210,45,132,.22)!important}" +
           "@media(prefers-reduced-motion:reduce){.pc-orgasm-exec-popup{animation:none}.pc-orgasm-exec-popup .pc-button{transition:none!important}.pc-orgasm-exec-popup .pc-button:active:not(:disabled){transform:none!important}}" +
           "@media(forced-colors:active){.pc-orgasm-exec-popup .pc-button:focus-visible{outline:2px solid Highlight!important;outline-offset:2px!important;box-shadow:none!important}}";
         const styleHost = doc.head || doc.documentElement || doc.body;

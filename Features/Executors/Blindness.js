@@ -135,7 +135,8 @@
             maxWidth:"calc(100vw - 24px)",
             background:appearance.background?"rgba(8,7,12,.72)":"transparent",
             textShadow:appearance.outline?"0 2px 4px #000, 0 0 8px rgba(0,0,0,.95)":"none",
-            border:appearance.background?"1px solid rgba(255,255,255,.16)":"1px solid transparent",
+            border:appearance.background?"1px solid rgba(255,224,238,.18)":"1px solid transparent",
+            boxShadow:appearance.background?"inset 0 1px 0 rgba(255,224,238,.10),0 2px 10px rgba(0,0,0,.32)":"none",
             ...placement
           });
         }catch(error){console.warn("[Puppet Client Blindness] Timer overlay could not render.",error);}
