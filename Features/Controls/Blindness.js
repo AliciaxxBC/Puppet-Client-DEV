@@ -10,7 +10,7 @@
   }
   ROOT.PuppetClientControlPanel.registerControl({
     id: "blindness", title: "Blindness",
-    description: "Apply persistent blur and blackout overlays to the Puppet's room and/or chat, with an optional countdown timer.",
+    description: "Blur or black out the Puppet's room or chat, optionally on a timer.",
     keywords: ["blindness", "blur", "blackout", "overlay", "opacity", "obscure", "screen", "timer", "countdown", "timed"],
     mount(context, workspace) {
       const TIMER = ROOT.PuppetClientBlindnessTimer;
@@ -60,55 +60,67 @@
 
       const style = el("style");
       style.textContent = `
-        .pc-blindness{display:grid;gap:10px;min-width:0}
-        .lb-card{display:grid;gap:10px;min-width:0}
-        .lb-heading{font-size:11.5px;font-weight:700;color:var(--pc-text)}
-        .lb-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 11px;background:var(--pc-surface-2);border:1px solid var(--pc-border);border-radius:8px;cursor:pointer}
-        .lb-toggle-row .lb-heading{font-size:12px;font-weight:700}
-        .lb-value-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
-        .lb-coverage{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-        .lb-coverage .pc-button{width:100%}
-        #pc-puppeteer .lb-number{width:78px;flex:0 0 78px;text-align:right}
-        .lb-caption{font-size:10.5px;line-height:1.5;color:var(--pc-text-3);margin:0}
-        .lb-preview-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-        .lb-preview-card{position:relative;min-width:0;aspect-ratio:1.42;overflow:hidden;border:1px solid var(--pc-border-strong);border-radius:8px;background:#0c0b10}
+        .pc-blindness{display:grid;gap:12px;min-width:0}
+        .lb-overlay-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}
+        .lb-card{display:grid;gap:11px;align-content:start;min-width:0}
+        .lb-card.pc-feature-card{padding:14px 15px}
+        .lb-card .pc-feature-title{font-size:14px}
+        .lb-heading{font-size:12px;font-weight:600;line-height:1.35;color:var(--pc-text)}
+        .lb-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 11px;background:var(--pc-surface-2);border:1px solid var(--pc-border);border-radius:8px;cursor:pointer;transition:background var(--pc-ease),border-color var(--pc-ease)}
+        .lb-toggle-row:hover{border-color:var(--pc-border-strong)}
+        .lb-toggle-row > div{min-width:0}
+        .lb-toggle-row .lb-heading{font-size:12.5px;font-weight:700}
+        .lb-toggle-row .lb-caption{margin-top:2px}
+        .lb-value-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+        .lb-field-stack{display:grid;gap:6px;min-width:0}
+        .lb-coverage{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;padding:3px;background:var(--pc-bg-sidebar);border:1px solid var(--pc-border);border-radius:8px}
+        #pc-puppeteer .lb-coverage .pc-button{width:100%;min-height:30px;padding:0 4px;border-color:transparent;background:transparent;color:var(--pc-text-2);font-size:11.5px;box-shadow:none}
+        #pc-puppeteer .lb-coverage .pc-button:hover:not(:disabled){background:var(--pc-surface-2);border-color:transparent;color:var(--pc-text)}
+        #pc-puppeteer .lb-coverage .pc-button[aria-pressed="true"],#pc-puppeteer .lb-coverage .pc-button[aria-pressed="true"]:hover:not(:disabled){background:var(--pc-surface-3);border-color:var(--pc-border-accent);color:var(--pc-accent-soft)}
+        #pc-puppeteer .lb-number{width:68px;flex:0 0 68px;text-align:right;padding:6px 7px;font-variant-numeric:tabular-nums}
+        .lb-caption{font-size:11.5px;line-height:1.5;color:var(--pc-text-3);margin:0}
+        .lb-preview-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+        .lb-preview-card{position:relative;min-width:0;aspect-ratio:1.42;overflow:hidden;border:1px solid var(--pc-border);border-radius:10px;background:var(--pc-bg-sidebar)}
         .lb-preview-image{display:block;width:100%;height:100%;object-fit:cover;object-position:center}
         .lb-preview-blur{position:absolute;inset:0;pointer-events:none;-webkit-backdrop-filter:blur(0);backdrop-filter:blur(0)}
         .lb-preview-darken{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .12s ease}
-        .lb-preview-label{position:absolute;left:8px;top:8px;padding:3px 7px;border-radius:5px;background:rgba(11,9,14,.82);border:1px solid rgba(255,255,255,.08);color:var(--pc-text);font-size:9.5px;font-weight:700;letter-spacing:.05em;pointer-events:none}
-        .tb-section{display:grid;gap:9px;min-width:0}
-        .tb-duration-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
-        .tb-duration-grid .pc-button{width:100%;padding:6px 3px;font-size:10px}
-        .tb-duration-grid .pc-button[aria-pressed="true"]{border-color:var(--pc-accent,#c084fc);background:var(--pc-surface-3)}
+        .lb-preview-label{position:absolute;left:8px;top:8px;padding:3px 8px;border-radius:6px;background:var(--pc-bg-header);border:1px solid var(--pc-border-strong);color:var(--pc-text);font-size:10px;font-weight:700;letter-spacing:.06em;line-height:1.3;pointer-events:none}
+        .tb-section{display:grid;gap:12px;min-width:0}
+        .tb-duration-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+        #pc-puppeteer .tb-duration-grid .pc-button{width:100%;min-height:30px;padding:0 4px;font-size:11px}
+        #pc-puppeteer .tb-duration-grid .pc-button[aria-pressed="true"],#pc-puppeteer .tb-duration-grid .pc-button[aria-pressed="true"]:hover:not(:disabled){border-color:var(--pc-border-accent);background:var(--pc-surface-3);color:var(--pc-accent-soft)}
         .tb-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-        .tb-select{min-width:0;flex:1 1 120px}
-        .tb-custom-duration{display:flex;align-items:center;gap:6px}
-        .tb-custom-duration input{width:74px;text-align:right}
-        .tb-preview{position:relative;height:96px;overflow:hidden;border:1px solid var(--pc-border-strong);border-radius:8px;background:linear-gradient(135deg,#0b0a0e 0%,#1d1424 48%,#07070a 100%)}
-        .tb-preview::before{content:"";position:absolute;inset:-18%;background:radial-gradient(circle at 30% 35%,rgba(192,132,252,.38),transparent 42%),radial-gradient(circle at 72% 62%,rgba(244,114,182,.25),transparent 46%);filter:blur(12px);opacity:.9}
+        #pc-puppeteer .tb-select{min-width:0;width:auto;flex:1 1 140px}
+        .tb-custom-duration{display:flex;align-items:center;gap:8px}
+        #pc-puppeteer .tb-custom-duration input{width:84px;flex:0 0 84px;text-align:right;font-variant-numeric:tabular-nums}
+        .tb-preview{position:relative;height:104px;overflow:hidden;border:1px solid var(--pc-border);border-radius:10px;background:var(--pc-bg-sidebar)}
         .tb-preview-timer{position:absolute;z-index:1;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:.05em;line-height:1.1;white-space:nowrap;padding:4px 9px;border-radius:9px;max-width:calc(100% - 10px);overflow:hidden;text-overflow:ellipsis}
-        .tb-preview-caption{position:absolute;right:7px;bottom:6px;z-index:1;font-size:8.5px;letter-spacing:.08em;text-transform:uppercase;color:rgba(255,255,255,.55);pointer-events:none}
-        .tb-details{border:1px solid var(--pc-border);border-radius:8px;background:var(--pc-surface-2);padding:8px 10px}
-        .tb-details summary{cursor:pointer;font-size:11.5px;font-weight:700;color:var(--pc-text)}
-        .tb-details-grid{display:grid;gap:8px;margin-top:9px}
-        .tb-color{width:44px;height:26px;padding:0;border:1px solid var(--pc-border);border-radius:6px;background:transparent}
-        .tb-size{display:flex;align-items:center;gap:6px}
+        .tb-preview-caption{position:absolute;right:9px;bottom:7px;z-index:1;font-size:10px;letter-spacing:.04em;color:var(--pc-text-3);pointer-events:none}
+        .tb-details{border:1px solid var(--pc-border);border-radius:8px;background:var(--pc-bg-sidebar);padding:10px 12px}
+        .tb-details summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--pc-text)}
+        .tb-details summary:hover{color:var(--pc-accent-soft)}
+        .tb-details-grid{display:grid;gap:9px;margin-top:9px}
+        .tb-color{width:46px;height:30px;padding:2px;border:1px solid var(--pc-border-strong);border-radius:6px;background:var(--pc-surface-2);cursor:pointer}
+        .tb-size{display:flex;align-items:center;gap:7px}
         .tb-size input[type=range]{flex:1;min-width:0}
-        .tb-size input[type=number]{width:58px;text-align:right}
-        .tb-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}
-        .tb-actions .pc-button{width:100%}
-        .tb-adjust{display:grid;gap:7px;padding:9px 10px;border:1px solid var(--pc-border);border-radius:8px;background:var(--pc-bg-sidebar)}
+        #pc-puppeteer .tb-size input[type=number]{width:62px;flex:0 0 62px;text-align:right;padding:5px 8px;font-variant-numeric:tabular-nums}
+        .tb-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+        #pc-puppeteer .tb-actions .pc-button{width:100%}
+        .tb-adjust{display:grid;gap:9px;padding:11px 12px;border:1px solid var(--pc-border);border-radius:8px;background:var(--pc-surface-2)}
         .tb-adjust-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-        .tb-adjust-grid .pc-button{width:100%;padding:6px 4px;font-size:10px}
-        .tb-custom-adjust{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-        .tb-custom-adjust input{width:88px;text-align:right}
-        .tb-custom-adjust .pc-button{flex:1 1 auto}
-        .tb-status{font-size:10.5px;line-height:1.45;color:var(--pc-text-2);margin:0;min-height:1.4em}
-        .tb-status[data-timer-state="failed"]{color:#ff9c9c}
-        .tb-status[data-timer-state="expired"]{color:#ffd28a}
-        .tb-status[data-timer-state="updating"]{color:#ffd28a}
-        .tb-error{font-size:10px;line-height:1.4;color:#ff9c9c;margin:0;min-height:0}
-        @media(max-width:360px){.lb-preview-grid{gap:6px}.lb-preview-label{left:5px;top:5px;padding:2px 5px;font-size:9px}.tb-duration-grid{gap:3px}.tb-duration-grid .pc-button{font-size:9px;padding:5px 2px}.tb-adjust-grid{gap:3px}.tb-adjust-grid .pc-button{font-size:9px;padding:5px 2px}}
+        #pc-puppeteer .tb-adjust-grid .pc-button{width:100%;min-height:30px;padding:0 4px;font-size:11px}
+        .tb-custom-adjust{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+        .tb-custom-adjust .lb-caption{flex:1 1 100%}
+        #pc-puppeteer .tb-custom-adjust input{width:110px;flex:0 0 110px;text-align:right;font-variant-numeric:tabular-nums}
+        #pc-puppeteer .tb-custom-adjust .pc-button{flex:1 1 auto;width:auto}
+        .tb-status{font-size:11.5px;line-height:1.5;color:var(--pc-text-2);margin:0;min-height:1.5em}
+        .tb-status[data-timer-state="failed"]{color:var(--pc-danger)}
+        .tb-status[data-timer-state="expired"],.tb-status[data-timer-state="updating"]{color:var(--pc-warning)}
+        .tb-error{font-size:11.5px;line-height:1.45;color:var(--pc-danger);margin:0;min-height:0}
+        .pc-blindness > .pc-feature-note{font-size:11px;line-height:1.5;color:var(--pc-text-3)}
+        @media(max-width:480px){.lb-overlay-grid{grid-template-columns:1fr}}
+        @media(max-width:460px){.lb-preview-grid{gap:7px}.lb-preview-label{left:6px;top:6px;padding:2px 6px}}
+        @media(max-width:360px){.lb-card.pc-feature-card{padding:12px}.tb-duration-grid{gap:4px}#pc-puppeteer .tb-duration-grid .pc-button,#pc-puppeteer .tb-adjust-grid .pc-button{font-size:10.5px}.tb-adjust-grid{gap:4px}}
       `;
 
       function field(label, control) {
@@ -116,6 +128,11 @@
         const l = el("div", "lb-value-row");
         l.append(el("span", "lb-heading", label), control);
         wrap.append(l);
+        return wrap;
+      }
+      function fieldStack(label, control) {
+        const wrap = el("div", "lb-field-stack");
+        wrap.append(el("div", "lb-heading", label), control);
         return wrap;
       }
       function markTimerInput(node) { timerInputs.push(node); return node; }
@@ -226,12 +243,12 @@
 
       const blur = el("section", "pc-feature-card lb-card");
       const blurHead = el("div", "pc-feature-head");
-      blurHead.append(el("div", "pc-feature-kicker", "Visual overlay"), el("h2", "pc-feature-title", "Blur"));
-      blur.append(blurHead, makeToggle("blurEnabled", "Enable blur", "Applies a backdrop blur to the selected area."), field("Coverage", makeCoverage("blurCoverage")), makePercent("blurStrength", "Blur strength"));
+      blurHead.append(el("h2", "pc-feature-title", "Blur"));
+      blur.append(blurHead, makeToggle("blurEnabled", "Enable blur", "Softens the selected area."), fieldStack("Coverage", makeCoverage("blurCoverage")), makePercent("blurStrength", "Blur strength"));
 
       const previewSection = el("section", "pc-feature-card lb-card lb-preview-section");
       const previewHead = el("div", "pc-feature-head");
-      previewHead.append(el("div", "pc-feature-kicker", "Preview"), el("h2", "pc-feature-title", "What the Puppet sees"));
+      previewHead.append(el("h2", "pc-feature-title", "Preview"));
       previewSection.append(previewHead);
       const previewGrid = el("div", "lb-preview-grid");
       for (const [area, label, file] of [["room", "ROOM", "pc-blindness-room.webp"], ["chat", "CHAT", "pc-blindness-chat.webp"]]) {
@@ -248,22 +265,22 @@
         previewGrid.append(card);
         previews[area] = { card, image, blur: blurNode, darken };
       }
-      previewSection.append(previewGrid, el("div", "lb-caption", "These previews mirror the selected Puppet's Room and Chat blur and blackout settings."));
+      previewSection.append(previewGrid, el("div", "lb-caption", "Live preview. Room and Chat split the screen 50/50."));
 
       const blackout = el("section", "pc-feature-card lb-card");
       const blackoutHead = el("div", "pc-feature-head");
-      blackoutHead.append(el("div", "pc-feature-kicker", "Visual overlay"), el("h2", "pc-feature-title", "Blackout"));
-      blackout.append(blackoutHead, makeToggle("blackoutEnabled", "Enable blackout", "Adds a black overlay; percentage controls its opacity."), field("Coverage", makeCoverage("blackoutCoverage")), makePercent("blackoutOpacity", "Blackout opacity"));
+      blackoutHead.append(el("h2", "pc-feature-title", "Blackout"));
+      blackout.append(blackoutHead, makeToggle("blackoutEnabled", "Enable blackout", "Covers the selected area in black."), fieldStack("Coverage", makeCoverage("blackoutCoverage")), makePercent("blackoutOpacity", "Blackout opacity"));
 
       // Optional Timed Blindness section. Draft changes never send commands or
       // start a timer; only Apply/Adjust sends a validated timer operation.
       const timerSection = el("section", "pc-feature-card lb-card tb-section");
       const timerHead = el("div", "pc-feature-head");
-      timerHead.append(el("div", "pc-feature-kicker", "Optional countdown"), el("h2", "pc-feature-title", "Timed Blindness"));
+      timerHead.append(el("h2", "pc-feature-title", "Timed Blindness"));
       timerSection.append(timerHead);
 
       const timerToggleCopy = el("div", "");
-      timerToggleCopy.append(el("div", "lb-heading", "Enable timer"), el("div", "lb-caption", "One switch turns Timed Blindness on or off. The Puppet enforces expiry; blindness remains indefinite without a timer."));
+      timerToggleCopy.append(el("div", "lb-heading", "Enable timer"), el("div", "lb-caption", "Expires automatically. Without a timer, blindness stays active."));
       const timerToggle = markTimerInput(el("input", "pc-toggle lb-toggle"));
       timerToggle.type = "checkbox";
       timerToggle.setAttribute("aria-label", "Enable Timed Blindness timer");
@@ -323,7 +340,7 @@
       const customGrid = el("div", "tb-details-grid");
       const colorInput = markTimerInput(el("input", "tb-color"));
       colorInput.type = "color"; colorInput.value = draft.style.color; colorInput.setAttribute("aria-label", "Timer text colour");
-      const sizeRange = markTimerInput(el("input"));
+      const sizeRange = markTimerInput(el("input", "pc-range"));
       sizeRange.type = "range"; sizeRange.min = String(TIMER.LIMITS.MIN_FONT_SIZE); sizeRange.max = String(TIMER.LIMITS.MAX_FONT_SIZE); sizeRange.step = "1";
       sizeRange.value = String(draft.style.fontSize); sizeRange.setAttribute("aria-label", "Timer text size");
       const sizeNumber = markTimerInput(el("input", "pc-input"));
@@ -337,9 +354,9 @@
         const option = el("option", "", positionLabels[position]);
         option.value = position; placementSelect.append(option);
       }
-      const backgroundInput = markTimerInput(el("input"));
+      const backgroundInput = markTimerInput(el("input", "pc-toggle"));
       backgroundInput.type = "checkbox"; backgroundInput.checked = draft.style.background !== false; backgroundInput.setAttribute("aria-label", "Timer backing");
-      const outlineInput = markTimerInput(el("input"));
+      const outlineInput = markTimerInput(el("input", "pc-toggle"));
       outlineInput.type = "checkbox"; outlineInput.checked = draft.style.outline !== false; outlineInput.setAttribute("aria-label", "Timer outline");
       const saveNameInput = markTimerInput(el("input", "pc-input"));
       saveNameInput.type = "text"; saveNameInput.maxLength = TIMER.LIMITS.MAX_PRESET_NAME_CHARS; saveNameInput.placeholder = "Preset name";
@@ -473,7 +490,7 @@
         refreshAppearanceOptions(); savePrefs();
       });
 
-      const timerStatus = el("p", "tb-status", "Timer optional — configure it here, then apply Black or Blur and press Apply Timer.");
+      const timerStatus = el("p", "tb-status", "Optional — set Blur or Blackout first, then press Apply Timer.");
       timerStatus.setAttribute("role", "status");
       timerStatus.dataset.timerState = "configuring";
       const applyTimerButton = markTimerInput(el("button", "pc-button pc-button--primary", "Apply Timer"));
@@ -488,7 +505,7 @@
       // own remaining time and replies with the new confirmed timer state.
       const adjustBox = el("div", "tb-adjust");
       adjustBox.append(el("div", "lb-heading", "Adjust active timer"),
-        el("p", "lb-caption", "Changes the remaining time on the Puppet immediately. Blindness stays active."));
+        el("p", "lb-caption", "Changes remaining time immediately. Blindness stays active."));
       const adjustGrid = el("div", "tb-adjust-grid");
       const adjustButtons = [];
       for (const preset of TIMER.ADJUSTMENT_PRESETS) {
@@ -521,9 +538,11 @@
       adjustBox.append(customAdjustRow);
       timerSection.append(adjustBox);
 
-      timerSection.append(timerStatus, el("p", "lb-caption", "Apply Timer starts the configured duration. Set new duration replaces an active timer. +30s, +1m, -30s and custom adjustments change remaining time immediately without removing blindness. Manual removal, Safeword or release clears both."));
+      timerSection.append(timerStatus, el("p", "lb-caption", "Expiry removes blindness. Safeword or release clears both."));
 
-      root.append(target, blur, previewSection, blackout, timerSection, status, el("p", "pc-feature-note lb-caption", "Effects remain active on the Puppet until changed or disabled by the Puppeteer. Overlays are click-through. Room/chat bounds use a fixed 50/50 screen split."));
+      const overlayGrid = el("div", "lb-overlay-grid");
+      overlayGrid.append(blur, blackout);
+      root.append(target, overlayGrid, previewSection, timerSection, status, el("p", "pc-feature-note lb-caption", "Overlays ignore clicks and stay active until changed or disabled."));
       workspace.append(style, root);
       refreshPreviews();
       refreshAppearanceOptions();
@@ -622,7 +641,7 @@
           setTimerStatus("Awaiting confirmation", "Timer pending Puppet confirmation.", "awaiting-confirmation"); return;
         }
         if (info?.status === "failed" && !tickOnly) { setTimerStatus("Failed", "Last Blindness change failed: " + (info.error || "not applied") + ".", "failed"); return; }
-        if (!draft.enabled) { setTimerStatus("Configuring", "Timer disabled — blindness remains indefinite, exactly as before.", "configuring"); return; }
+        if (!draft.enabled) { setTimerStatus("Configuring", "Timer off — blindness stays active until you turn it off.", "configuring"); return; }
         setTimerStatus("Configuring", visualActive() ? "Timer configured. Press Apply Timer to attach it to the active blindness." : "Timer configured. Apply Black or Blur blindness first, then press Apply Timer.", "configuring");
       }
       function refreshTimerControls() {
@@ -648,7 +667,7 @@
       }
       function update() {
         const p = context.getSelectedParticipant();
-        target.textContent = p ? "Controlling: " + (p.label || p.id) + " · ID " + p.id : "No Puppet selected. Choose one on Dashboard or press Open Control in Tethering.";
+        target.textContent = p ? "Controlling: " + (p.label || p.id) + " · ID " + p.id : "No Puppet selected. Choose one on Dashboard.";
         const disabled = !p || !p.bonded;
         for (const c of Object.values(controls)) c.disabled = disabled;
         for (const c of timerInputs) c.disabled = disabled;

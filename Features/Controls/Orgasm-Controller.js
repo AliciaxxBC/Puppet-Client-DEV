@@ -169,7 +169,7 @@
   ROOT.PuppetClientControlPanel.registerControl({
     id: CONTROL_ID,
     title: "Orgasm Controller",
-    description: "Control orgasm lock, forced orgasms, an automatic orgasm timer and permission requests for the selected Puppet.",
+    description: "Control orgasm lock, forced orgasms, timers and permissions.",
     keywords: ["orgasm", "lock", "forced", "timer", "automatic", "permission", "ask", "approval", "arousal"],
 
     mount(context, workspace) {
@@ -205,31 +205,45 @@
 
       const style = make("style");
       style.textContent = `
-        .pc-orgasm{display:grid;gap:10px;min-width:0;color:var(--pc-text)}
-        .oc-card{display:grid;gap:9px;min-width:0}
-        .oc-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-        .oc-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 11px;background:var(--pc-surface-2);border:1px solid var(--pc-border);border-radius:8px;cursor:pointer}
-        .oc-toggle-copy{display:grid;gap:3px;min-width:0}
-        .oc-caption{font-size:10.5px;line-height:1.5;color:var(--pc-text-3);margin:0}
-        .oc-status{font-size:11px;line-height:1.5;color:var(--pc-text-2);margin:0;min-height:1.4em}
+        .pc-orgasm{display:grid;gap:12px;min-width:0;color:var(--pc-text)}
+        .oc-card{display:grid;gap:12px;min-width:0}
+        .oc-head{display:grid;gap:4px;min-width:0}
+        .oc-title{font-size:14px;font-weight:700;color:var(--pc-text);margin:0;line-height:1.3}
+        .oc-desc{font-size:11.5px;line-height:1.5;color:var(--pc-text-3);margin:0}
+        .oc-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;background:var(--pc-surface-2);border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);cursor:pointer;transition:border-color var(--pc-ease),background var(--pc-ease)}
+        .oc-toggle-row:hover{border-color:var(--pc-border-strong)}
+        .oc-toggle-copy{display:grid;gap:2px;min-width:0}
+        .oc-toggle-title{font-size:12.5px;font-weight:600;line-height:1.35;color:var(--pc-text)}
+        .oc-caption{font-size:11.5px;line-height:1.45;color:var(--pc-text-3);margin:0}
+        .oc-status{font-size:11.5px;line-height:1.45;color:var(--pc-text-2);margin:0;min-height:1.45em}
         .oc-status[data-tone="ok"]{color:var(--pc-success)}
         .oc-status[data-tone="warn"]{color:var(--pc-warning)}
         .oc-status[data-tone="error"]{color:var(--pc-danger)}
-        .oc-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
-        .oc-actions--four{grid-template-columns:repeat(4,minmax(0,1fr))}
-        .oc-actions .pc-button{width:100%;min-height:34px}
-        .oc-interval{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;min-width:0}
+        .oc-actions{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
+        .oc-actions .pc-button{flex:0 1 auto;min-width:128px}
+        .oc-actions [hidden]{display:none!important}
+        .oc-actions--four{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+        .oc-actions--four .pc-button{width:100%;min-width:0}
+        .oc-interval{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:8px;min-width:0}
+        .oc-interval .pc-control-field{display:grid;gap:5px;min-width:0}
+        .oc-interval .pc-control-field>span{font-size:11.5px;font-weight:600;color:var(--pc-text-2)}
         .oc-interval .pc-input,.oc-interval .pc-select{width:100%;min-width:0}
-        .oc-permissions{display:grid;gap:7px}
-        .oc-permission{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px;align-items:start;padding:9px 10px;background:var(--pc-surface-2);border:1px solid var(--pc-border);border-radius:8px;cursor:pointer}
+        .oc-readout{display:grid;gap:4px;padding:10px 12px;background:var(--pc-surface-2);border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);min-width:0}
+        .oc-next{font-size:11.5px;font-weight:600;color:var(--pc-text-2);font-variant-numeric:tabular-nums;margin:0;line-height:1.45}
+        .oc-permissions{display:grid;gap:8px;min-width:0}
+        .oc-permission{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:start;padding:10px 12px;background:var(--pc-surface-2);border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);cursor:pointer;transition:border-color var(--pc-ease),background var(--pc-ease)}
+        .oc-permission:hover{border-color:var(--pc-border-strong)}
         .oc-permission[data-checked="true"]{border-color:var(--pc-border-accent);background:var(--pc-surface-active)}
-        .oc-permission input{margin-top:2px}
-        .oc-permission-title{display:block;font-size:11.5px;font-weight:700;color:var(--pc-text)}
-        .oc-permission-desc{display:block;font-size:10.5px;line-height:1.45;color:var(--pc-text-3);margin-top:2px}
-        .oc-capability{font-size:10.5px;line-height:1.45;color:var(--pc-danger);margin:0}
-        .oc-next{font-size:11px;font-weight:600;color:var(--pc-accent-text);font-variant-numeric:tabular-nums;margin:0}
-        .oc-statusbar{padding:2px 1px 0}
-        @media(max-width:420px){.oc-actions--four{grid-template-columns:repeat(2,minmax(0,1fr))}.oc-interval{grid-template-columns:1fr}}
+        .oc-permission input{accent-color:var(--pc-accent);margin:2px 0 0;flex:0 0 auto}
+        .oc-permission-title{display:block;font-size:12.5px;font-weight:600;color:var(--pc-text);line-height:1.35}
+        .oc-permission[data-checked="true"] .oc-permission-title{color:var(--pc-accent-text)}
+        .oc-permission-desc{display:block;font-size:11.5px;line-height:1.45;color:var(--pc-text-3);margin-top:2px}
+        .oc-capability{font-size:11.5px;line-height:1.45;color:var(--pc-danger);margin:0}
+        .oc-statusbar{padding:0 1px;min-height:18px}
+        @media(max-width:420px){
+          .oc-actions--four{grid-template-columns:repeat(2,minmax(0,1fr))}
+          .oc-interval{grid-template-columns:1fr}
+        }
       `;
 
       const shell = make("div", "pc-feature pc-orgasm");
@@ -239,17 +253,16 @@
 
       // ---- Orgasm Lock -----------------------------------------------------
       const lockCard = make("section", "pc-feature-card oc-card");
-      const lockHead = make("div", "pc-feature-head");
+      const lockHead = make("div", "oc-head");
       lockHead.append(
-        make("div", "pc-feature-kicker", "Permission control"),
-        make("h2", "pc-feature-title", "Orgasm Lock"),
-        make("p", "pc-feature-desc", "Prevent the Puppet from reaching or starting an orgasm while the lock is on. The Puppet enforces the lock in its own game client.")
+        make("h2", "oc-title", "Orgasm Lock"),
+        make("p", "oc-desc", "Block orgasms while enabled.")
       );
       const lockToggleRow = make("label", "oc-toggle-row");
       const lockToggleCopy = make("span", "oc-toggle-copy");
       lockToggleCopy.append(
-        make("span", "pc-control-value", "Orgasm Lock ON / OFF"),
-        make("span", "oc-caption", "The switch changes only after the Puppet confirms it.")
+        make("span", "oc-toggle-title", "Enable Orgasm Lock"),
+        make("span", "oc-caption", "Takes effect after Puppet confirmation.")
       );
       const lockToggle = make("input", "pc-toggle");
       lockToggle.type = "checkbox";
@@ -262,38 +275,38 @@
 
       // ---- Forced Orgasm ---------------------------------------------------
       const forceCard = make("section", "pc-feature-card oc-card");
-      const forceHead = make("div", "pc-feature-head");
+      const forceHead = make("div", "oc-head");
       forceHead.append(
-        make("div", "pc-feature-kicker", "One-shot action"),
-        make("h2", "pc-feature-title", "Forced Orgasm"),
-        make("p", "pc-feature-desc", "Ask the Puppet to trigger one orgasm through its game API. The result is shown only after the Puppet confirms it.")
+        make("h2", "oc-title", "Forced Orgasm"),
+        make("p", "oc-desc", "Trigger one orgasm through the Puppet's game API.")
       );
       const forceButton = make("button", "pc-button pc-button--primary", "Force Orgasm");
       forceButton.type = "button";
       const cancelButton = make("button", "pc-button pc-button--danger pc-button--compact", "Cancel Pending Request");
       cancelButton.type = "button";
       cancelButton.hidden = true;
-      cancelButton.title = "Cancel the orgasm request that is waiting for approval";
-      const forceStatus = make("p", "oc-status", "No forced orgasm request sent yet.");
+      cancelButton.title = "Cancel the pending orgasm request";
+      const forceActions = make("div", "oc-actions");
+      forceActions.append(forceButton, cancelButton);
+      const forceStatus = make("p", "oc-status", "No request sent.");
       forceStatus.setAttribute("data-tone", "");
       forceStatus.setAttribute("aria-live", "polite");
       const forceCapability = make("p", "oc-capability", "");
       forceCapability.hidden = true;
-      forceCard.append(forceHead, forceButton, cancelButton, forceStatus, forceCapability);
+      forceCard.append(forceHead, forceActions, forceStatus, forceCapability);
 
       // ---- Automatic Timer -------------------------------------------------
       const timerCard = make("section", "pc-feature-card oc-card");
-      const timerHead = make("div", "pc-feature-head");
+      const timerHead = make("div", "oc-head");
       timerHead.append(
-        make("div", "pc-feature-kicker", "Repeating schedule"),
-        make("h2", "pc-feature-title", "Automatic Timer"),
-        make("p", "pc-feature-desc", "Schedule a repeating orgasm on the Puppet. The Puppet owns the schedule and runs it even when this panel is closed.")
+        make("h2", "oc-title", "Automatic Timer"),
+        make("p", "oc-desc", "Run orgasms on a repeating schedule.")
       );
       const timerToggleRow = make("label", "oc-toggle-row");
       const timerToggleCopy = make("span", "oc-toggle-copy");
       timerToggleCopy.append(
-        make("span", "pc-control-value", "Enable automatic timer"),
-        make("span", "oc-caption", "Turning this off stops the timer and schedules no more events.")
+        make("span", "oc-toggle-title", "Enable automatic timer"),
+        make("span", "oc-caption", "Stopping the timer cancels future events.")
       );
       const timerToggle = make("input", "pc-toggle");
       timerToggle.type = "checkbox";
@@ -324,10 +337,6 @@
       intervalUnitField.appendChild(intervalUnitSelect);
       intervalGrid.append(intervalNumberField, intervalUnitField);
 
-      const timerStatus = make("p", "oc-status", "Automatic timer is disabled.");
-      timerStatus.setAttribute("data-tone", "");
-      timerStatus.setAttribute("aria-live", "polite");
-      const nextEvent = make("p", "oc-next", "No scheduled event");
       const timerActions = make("div", "oc-actions oc-actions--four");
       const startButton = make("button", "pc-button pc-button--primary pc-button--compact", "Start");
       startButton.type = "button";
@@ -335,26 +344,34 @@
       pauseButton.type = "button";
       const resumeButton = make("button", "pc-button pc-button--compact", "Resume");
       resumeButton.type = "button";
-      const stopButton = make("button", "pc-button pc-button--compact", "Stop");
+      const stopButton = make("button", "pc-button pc-button--danger pc-button--compact", "Stop");
       stopButton.type = "button";
       timerActions.append(startButton, pauseButton, resumeButton, stopButton);
-      timerCard.append(timerHead, timerToggleRow, intervalGrid, timerActions, nextEvent, timerStatus);
+
+      const timerReadout = make("div", "oc-readout");
+      const nextEvent = make("p", "oc-next", "No scheduled event");
+      const timerStatus = make("p", "oc-status", "Automatic timer is disabled.");
+      timerStatus.setAttribute("data-tone", "");
+      timerStatus.setAttribute("aria-live", "polite");
+      timerReadout.append(nextEvent, timerStatus);
+      timerCard.append(timerHead, timerToggleRow, intervalGrid, timerActions, timerReadout);
 
       // ---- Permission Settings --------------------------------------------
       const permissionCard = make("section", "pc-feature-card oc-card");
-      const permissionHead = make("div", "pc-feature-head");
+      const permissionHead = make("div", "oc-head");
       permissionHead.append(
-        make("div", "pc-feature-kicker", "Permission workflow"),
-        make("h2", "pc-feature-title", "Permission Settings"),
-        make("p", "pc-feature-desc", "Choose how the Puppet handles a forced or scheduled orgasm before it executes.")
+        make("h2", "oc-title", "Permissions"),
+        make("p", "oc-desc", "Choose who approves a forced or scheduled orgasm.")
       );
       const permissionList = make("div", "oc-permissions");
+      permissionList.setAttribute("role", "radiogroup");
+      permissionList.setAttribute("aria-label", "Orgasm approval mode");
       const permissionRadios = [];
       const permissionRadioName = "pc-orgasm-permission-" + Math.random().toString(36).slice(2, 8);
       for (const [value, title, description] of [
-        ["none", "No approval needed", "The Puppet executes a forced or scheduled orgasm immediately."],
-        ["ask-puppet", "Ask Puppet Before Orgasm", "The Puppet sees a popup and must Accept or Deny before anything executes."],
-        ["puppet-asks", "Puppet Asks Puppeteer", "The Puppet sees a popup and can ask you. You receive a second popup and must Accept or Deny. The Puppet then receives your decision."]
+        ["none", "No approval needed", "Runs immediately."],
+        ["ask-puppet", "Ask Puppet Before Orgasm", "The Puppet accepts or denies in a popup first."],
+        ["puppet-asks", "Puppet Asks Puppeteer", "The Puppet can ask you. You decide in a second popup."]
       ]) {
         const row = make("label", "oc-permission");
         row.setAttribute("data-checked", "false");
@@ -956,7 +973,7 @@
         }
         target.textContent = peer && peer.id
           ? "Controlling: " + (peer.label || peer.id) + " · ID " + peer.id
-          : "No Puppet selected. Choose one on Dashboard or press Open Control in Tethering.";
+          : "No Puppet selected. Choose one on Dashboard or in Tethering.";
 
         const connected = connectionState === "connected";
         const busy = hasPendingBlocking();

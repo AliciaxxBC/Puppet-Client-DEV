@@ -66,6 +66,9 @@
   }
 
   let stopped = false;
+  let popupOpen = false;
+  let previousFocus = null;
+  let pageInert = false;
   let styleNode = null;
   let root = null;
   let nameNode = null;
@@ -102,39 +105,119 @@
     return resolvedIds.includes(requestId);
   }
 
+  function getDialogById(id) {
+    try { return typeof document.getElementById === "function" ? document.getElementById(id) : null; } catch { return null; }
+  }
+  function isDialogOpen(el) { return !!(el && el.hidden !== true && el.isConnected !== false); }
+  function otherOpenDialog() {
+    const other = getDialogById("pc-tether-popup");
+    return isDialogOpen(other) ? other : null;
+  }
+  function syncPageInert() {
+    const anyOpen = isDialogOpen(root) || !!otherOpenDialog();
+    if (!anyOpen && !pageInert) return;
+    pageInert = anyOpen;
+    for (const id of ["pc-puppeteer", "pc-bubble"]) {
+      const el = getDialogById(id);
+      if (!el) continue;
+      try { el.inert = anyOpen; } catch {}
+      try {
+        if (anyOpen) {
+          el.setAttribute("inert", "");
+          el.setAttribute("aria-hidden", "true");
+        } else if (typeof el.removeAttribute === "function") {
+          el.removeAttribute("inert");
+          el.removeAttribute("aria-hidden");
+        }
+      } catch {}
+    }
+  }
+  function activeElementNow() {
+    try { return typeof document !== "undefined" && document.activeElement ? document.activeElement : null; } catch { return null; }
+  }
+  function dialogFocusables() {
+    if (!root || typeof root.querySelectorAll !== "function") return [];
+    try {
+      return Array.from(root.querySelectorAll("button:not([disabled]),[href],input:not([disabled]):not([type='hidden']),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex='-1'])"))
+        .filter(node => node.hidden !== true && node.getAttribute("aria-hidden") !== "true");
+    } catch { return []; }
+  }
+  function onDialogKeydown(event) {
+    if (!event || event.key !== "Tab") return;
+    const nodes = dialogFocusables();
+    if (!nodes.length) { try { event.preventDefault(); } catch {} return; }
+    const index = nodes.indexOf(activeElementNow());
+    if (event.shiftKey) {
+      if (index <= 0) {
+        try { event.preventDefault(); } catch {}
+        try { nodes[nodes.length - 1].focus(); } catch {}
+      }
+    } else if (index === -1 || index === nodes.length - 1) {
+      try { event.preventDefault(); } catch {}
+      try { nodes[0].focus(); } catch {}
+    }
+  }
+  function focusInsideRoot() {
+    if (!root) return false;
+    try {
+      const active = activeElementNow();
+      if (!active) return false;
+      if (active === root) return true;
+      if (typeof root.contains === "function") return root.contains(active);
+    } catch {}
+    return false;
+  }
+  function restoreFocusAfterClose(target) {
+    const other = otherOpenDialog();
+    if (other && typeof other.focus === "function") {
+      try { other.focus({ preventScroll: true }); return; } catch {}
+    }
+    if (target && target.isConnected !== false && typeof target.focus === "function") {
+      try { target.focus({ preventScroll: true }); } catch {}
+    }
+  }
+
   function ensureStyleAndDom() {
     if (root) return root;
     styleNode = make("style");
     styleNode.id = STYLE_ID;
     styleNode.textContent = `
-      .pc-orgasm-popup{position:fixed;z-index:${POPUP_Z};left:50%;top:50%;transform:translate(-50%,-50%);width:min(380px,92vw);max-height:88vh;overflow:auto;box-sizing:border-box;background:var(--pc-surface-2);color:var(--pc-text);border:1px solid var(--pc-border-accent);border-radius:var(--pc-radius-lg);padding:18px;box-shadow:var(--pc-shadow-dialog);font:13px/1.45 var(--pc-font)}
+      .pc-orgasm-popup{position:fixed;z-index:${POPUP_Z};left:50%;top:50%;transform:translate(-50%,-50%);width:min(368px,calc(100vw - 32px));max-height:88vh;overflow:auto;box-sizing:border-box;background:var(--pc-surface-2);color:var(--pc-text);border:1px solid var(--pc-border-strong);border-radius:var(--pc-radius-lg);padding:20px;box-shadow:var(--pc-shadow-dialog);font:13px/1.45 var(--pc-font);animation:pc-orgasm-pop-in 120ms ease-out}
       .pc-orgasm-popup[hidden]{display:none}
-      .pc-orgasm-popup.stacked{top:calc(50% + 170px);max-height:calc(50vh - 150px)}
+      .pc-orgasm-popup.stacked{top:calc(50% + 170px);max-height:calc(50vh - 150px);width:min(340px,calc(100vw - 32px))}
       .pc-orgasm-popup *{box-sizing:border-box}
-      .pc-orgasm-popup .pc-kicker{margin-bottom:4px}
-      .pc-orgasm-popup h2{font-size:16px;font-weight:700;letter-spacing:-.01em;color:var(--pc-text);margin:0 0 8px;line-height:1.3}
-      .pc-orgasm-popup p{font-size:11.5px;color:var(--pc-text-2);margin:6px 0;line-height:1.5}
-      .pc-orgasm-popup .oc-popup-name{font-size:14px;font-weight:700;color:var(--pc-text);overflow-wrap:anywhere;margin:2px 0 4px}
-      .pc-orgasm-popup .oc-popup-countdown{font-size:11.5px;font-weight:600;color:var(--pc-warning);background:var(--pc-warning-bg);border:1px solid var(--pc-warning-border);border-radius:var(--pc-radius-sm);padding:7px 9px;margin:10px 0}
-      .pc-orgasm-popup .oc-popup-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
-      .pc-orgasm-popup .oc-popup-actions .pc-button{flex:1 1 auto;min-height:36px}
-      .pc-orgasm-popup .oc-popup-error{color:var(--pc-danger);font-size:11.5px;margin:8px 0 0;min-height:0}
-      @media(max-width:420px){.pc-orgasm-popup{padding:15px}.pc-orgasm-popup.stacked{top:calc(50% + 150px)}}
+      .pc-orgasm-popup .pc-kicker{margin-bottom:6px;color:var(--pc-accent-text)}
+      .pc-orgasm-popup h2{font-size:17px;font-weight:700;letter-spacing:-.01em;color:var(--pc-text);margin:0 0 8px;line-height:1.3}
+      .pc-orgasm-popup p{font-size:12.5px;color:var(--pc-text-2);margin:8px 0 0;line-height:1.5}
+      .pc-orgasm-popup .oc-popup-name{font-size:14px;font-weight:700;color:var(--pc-text);overflow-wrap:anywhere;margin:0 0 2px;line-height:1.35}
+      .pc-orgasm-popup .oc-popup-countdown{font-size:12px;font-weight:600;color:var(--pc-warning);background:var(--pc-warning-bg);border:1px solid var(--pc-warning-border);border-radius:var(--pc-radius-sm);padding:8px 10px;margin:14px 0 0;line-height:1.45;font-variant-numeric:tabular-nums}
+      .pc-orgasm-popup .oc-popup-actions{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 0}
+      #pc-orgasm-popup .oc-popup-actions .pc-button{flex:1 1 120px;min-height:36px}
+      .pc-orgasm-popup .oc-popup-error{color:var(--pc-danger);font-size:12px;line-height:1.45;margin:10px 0 0;min-height:0}
+      @keyframes pc-orgasm-pop-in{from{opacity:0;transform:translate(-50%,-48%) scale(.98)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}
+      @media(max-width:420px){.pc-orgasm-popup{padding:16px}.pc-orgasm-popup.stacked{top:calc(50% + 150px)}}
+      @media(prefers-reduced-motion:reduce){.pc-orgasm-popup{animation:none}}
     `;
     (document.head || document.body).appendChild(styleNode);
     root = make("div", "pc-orgasm-popup");
     root.id = "pc-orgasm-popup";
     root.setAttribute("role", "dialog");
-    root.setAttribute("aria-modal", "false");
+    root.setAttribute("aria-modal", "true");
     root.setAttribute("aria-label", "Orgasm permission request from your Puppet");
+    root.setAttribute("aria-labelledby", "pc-orgasm-popup-title");
+    root.setAttribute("aria-describedby", "pc-orgasm-popup-desc");
+    root.tabIndex = -1;
     root.hidden = true;
+    root.addEventListener("keydown", onDialogKeydown);
 
     root.appendChild(make("div", "pc-kicker", "Permission request"));
     const heading = make("h2", "", "Your Puppet Asks Permission");
+    heading.id = "pc-orgasm-popup-title";
     root.appendChild(heading);
     nameNode = make("div", "oc-popup-name", "");
     root.appendChild(nameNode);
-    copyNode = make("p", "", "Your Puppet wants to have an orgasm. Accept or Deny. Nothing executes unless you Accept, and this request expires if nobody answers.");
+    copyNode = make("p", "", "Your Puppet wants to have an orgasm. Accept or Deny. Nothing happens unless you accept.");
+    copyNode.id = "pc-orgasm-popup-desc";
     root.appendChild(copyNode);
     countdownNode = make("div", "oc-popup-countdown", "");
     root.appendChild(countdownNode);
@@ -148,6 +231,7 @@
     actions.append(denyButton, acceptButton);
     root.appendChild(actions);
     errorNode = make("div", "oc-popup-error", "");
+    errorNode.setAttribute("role", "alert");
     root.appendChild(errorNode);
     document.body.appendChild(root);
     return root;
@@ -165,7 +249,24 @@
 
   function setHidden(hidden) {
     if (!root) return;
-    root.hidden = hidden === true;
+    const next = hidden === true;
+    if (next) {
+      const wasOpen = popupOpen;
+      popupOpen = false;
+      root.hidden = true;
+      syncPageInert();
+      if (wasOpen) { restoreFocusAfterClose(previousFocus); previousFocus = null; }
+      return;
+    }
+    if (!popupOpen) {
+      popupOpen = true;
+      previousFocus = activeElementNow();
+    }
+    root.hidden = false;
+    syncPageInert();
+    if (!focusInsideRoot() && typeof root.focus === "function") {
+      try { root.focus({ preventScroll: true }); } catch {}
+    }
   }
 
   function pickCandidate() {
@@ -227,7 +328,7 @@
       }
       current = candidate;
       nameNode.textContent = candidate.label + " · ID " + candidate.participantId;
-      copyNode.textContent = "Your Puppet wants to have an orgasm. Accept or Deny. Nothing executes unless you Accept, and this request expires if nobody answers.";
+      copyNode.textContent = "Your Puppet wants to have an orgasm. Accept or Deny. Nothing happens unless you accept.";
       refreshDecisionState();
     } else {
       current = candidate;
@@ -477,10 +578,17 @@
     decisionRequestId = null;
     decisionRecord = null;
     lastKey = "";
-    if (root) { try { root.remove(); } catch {} }
+    const wasOpen = popupOpen;
+    popupOpen = false;
+    if (root) {
+      try { root.removeEventListener("keydown", onDialogKeydown); } catch {}
+      try { root.remove(); } catch {}
+    }
     if (styleNode) { try { styleNode.remove(); } catch {} }
     root = null;
     styleNode = null;
+    syncPageInert();
+    if (wasOpen) { restoreFocusAfterClose(previousFocus); previousFocus = null; }
     nameNode = copyNode = countdownNode = errorNode = acceptButton = denyButton = null;
     if (ROOT.PuppetClientOrgasmPopup && ROOT.PuppetClientOrgasmPopup.stop === stop) {
       delete ROOT.PuppetClientOrgasmPopup;

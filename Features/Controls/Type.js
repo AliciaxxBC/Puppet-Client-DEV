@@ -11,7 +11,7 @@
   ROOT.PuppetClientControlPanel.registerControl({
     id: "type",
     title: "Type",
-    description: "Send a private on-screen sentence that the Puppet must type repeatedly.",
+    description: "Send a private sentence the Puppet must type on screen.",
     keywords: ["type", "typing", "sentence", "repeat", "blackout", "screen", "task", "strict"],
 
     mount(context, workspace) {
@@ -29,19 +29,25 @@
       const style = make("style");
       style.textContent = `
       .pc-type{display:grid;gap:10px;min-width:0}
-      .lt-card{display:grid;gap:10px;min-width:0}
-      .lt-field{display:grid;gap:5px;min-width:0}
-      .lt-field-label{font-size:11px;font-weight:600;color:var(--pc-text-2)}
+      .lt-card{gap:12px}
+      .lt-field{display:grid;gap:6px;min-width:0}
+      .lt-field-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+      .lt-field-label{font-size:12px;font-weight:600;color:var(--pc-text-2)}
+      .lt-sentence-count{font-size:11px;color:var(--pc-text-3);font-variant-numeric:tabular-nums}
       .lt-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
-      #pc-puppeteer .lt-number{width:100px;flex:0 0 100px}
-      .lt-hint{font-size:10px;color:var(--pc-text-3);line-height:1.45}
-      .lt-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 11px;background:var(--pc-surface-2);border:1px solid var(--pc-border);border-radius:8px;cursor:pointer}
-      .lt-toggle-copy{display:grid;gap:3px;min-width:0}
-      .lt-toggle-title{font-size:12px;font-weight:700;color:var(--pc-text)}
-      .lt-toggle-description{font-size:10.5px;color:var(--pc-text-3);line-height:1.45}
-      .lt-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-      .lt-actions .pc-button{min-height:34px}
-      @media(max-width:420px){.lt-actions{grid-template-columns:1fr}#pc-puppeteer .lt-number{width:88px;flex-basis:88px}}
+      .lt-repeat-copy{display:grid;gap:2px;min-width:0}
+      .pc-type .lt-number{width:96px;flex:0 0 96px}
+      .lt-hint{font-size:11.5px;color:var(--pc-text-3);line-height:1.45}
+      .lt-options{display:grid}
+      .lt-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--pc-border);cursor:pointer;min-width:0}
+      .lt-toggle-copy{display:grid;gap:2px;min-width:0}
+      .lt-toggle-title{font-size:12.5px;font-weight:600;color:var(--pc-text);line-height:1.35}
+      .lt-toggle-description{font-size:11.5px;color:var(--pc-text-3);line-height:1.45}
+      .lt-actions{display:flex;gap:8px;flex-wrap:wrap}
+      .lt-actions .pc-button{flex:1 1 140px}
+      .lt-status{margin:0;min-height:18px}
+      .lt-note{margin:0;font-size:11.5px;line-height:1.5;color:var(--pc-text-3)}
+      @media(max-width:420px){.lt-row{flex-wrap:wrap}.pc-type .lt-number{width:100%;flex:1 1 100%}}
       `;
 
       const shell = make("div", "pc-feature pc-type");
@@ -49,28 +55,29 @@
       const compose = make("section", "pc-feature-card lt-card");
       const composeHead = make("div", "pc-feature-head");
       composeHead.append(
-        make("div", "pc-feature-kicker", "On-screen task"),
         make("h2", "pc-feature-title", "Typing task"),
-        make("p", "pc-feature-desc", "Enter the sentence exactly as you want it displayed. Completion is detected automatically as the Puppet types; the sentence is never sent to game chat.")
+        make("p", "pc-feature-desc", "Shown on the Puppet's screen only; never sent to game chat.")
       );
       compose.append(composeHead);
 
       const sentenceField = make("label", "lt-field");
-      sentenceField.appendChild(make("span", "lt-field-label", "Sentence to type"));
+      const sentenceHead = make("span", "lt-field-head");
+      const sentenceCount = make("span", "lt-sentence-count", "0 / 2000");
+      sentenceHead.append(make("span", "lt-field-label", "Sentence to type"), sentenceCount);
       const sentence = make("textarea", "pc-textarea lt-sentence");
       sentence.rows = 3;
       sentence.maxLength = 2000;
       sentence.placeholder = "Write the sentence here…";
       sentence.setAttribute("aria-label", "Sentence the Puppet must type");
       sentence.spellcheck = false;
-      sentenceField.appendChild(sentence);
+      sentenceField.append(sentenceHead, sentence);
 
       const repeatField = make("label", "lt-field");
       const repeatRow = make("div", "lt-row");
-      const repeatCopy = make("div", "");
+      const repeatCopy = make("div", "lt-repeat-copy");
       repeatCopy.append(
-        make("div", "lt-field-label", "Number of repetitions"),
-        make("div", "lt-hint", "The same sentence must be entered this many times.")
+        make("span", "lt-field-label", "Repetitions"),
+        make("span", "lt-hint", "Times the Puppet must type it.")
       );
       const repetitions = make("input", "pc-input lt-number");
       repetitions.type = "number";
@@ -82,11 +89,12 @@
       repeatRow.append(repeatCopy, repetitions);
       repeatField.appendChild(repeatRow);
 
+      const options = make("div", "lt-options");
       const blackoutRow = make("label", "lt-toggle-row");
       const blackoutCopy = make("span", "lt-toggle-copy");
       blackoutCopy.append(
         make("span", "lt-toggle-title", "Full-screen blackout"),
-        make("span", "lt-toggle-description", "Makes the area behind the typing interface completely black.")
+        make("span", "lt-toggle-description", "Black out the area behind the typing interface.")
       );
       const blackout = make("input", "pc-toggle lt-toggle");
       blackout.type = "checkbox";
@@ -96,25 +104,27 @@
       const strictCopy = make("span", "lt-toggle-copy");
       strictCopy.append(
         make("span", "lt-toggle-title", "Strict mode"),
-        make("span", "lt-toggle-description", "One incorrect character immediately clears the Puppet's entry.")
+        make("span", "lt-toggle-description", "An incorrect character clears the entry immediately.")
       );
       const strictMode = make("input", "pc-toggle lt-toggle");
       strictMode.type = "checkbox";
       strictMode.setAttribute("aria-label", "Enable strict typing mode");
       strictRow.append(strictCopy, strictMode);
-
-      compose.append(sentenceField, repeatField, blackoutRow, strictRow);
+      options.append(blackoutRow, strictRow);
 
       const actions = make("div", "lt-actions");
-      const sendButton = make("button", "pc-button pc-button--primary", "Send typing task");
+      const sendButton = make("button", "pc-button pc-button--primary", "Send task");
       sendButton.type = "button";
       const clearButton = make("button", "pc-button", "Clear task");
       clearButton.type = "button";
       actions.append(sendButton, clearButton);
 
-      const status = make("p", "pc-feature-status lt-status", "Choose a verified Puppet tether to begin.");
-      const note = make("p", "pc-feature-note lt-note", "The Puppet sees a Puppet Client overlay, not a chat message. Exact matches complete automatically. In normal mode Enter clears the current entry; Strict mode clears it immediately after an incorrect character. You can also clear the whole task here.");
-      shell.append(target, compose, actions, status, note);
+      const status = make("p", "pc-feature-status pc-control-state lt-status", "Choose a verified Puppet tether to begin.");
+      status.setAttribute("aria-live", "polite");
+
+      compose.append(sentenceField, repeatField, options, actions, status);
+      const note = make("p", "pc-feature-note lt-note", "The Puppet types into a Puppet Client overlay, not chat. Exact matches complete automatically; Enter clears an entry, or Strict clears on the first wrong character.");
+      shell.append(target, compose, note);
       workspace.append(style, shell);
 
       function onlinePeer() {
@@ -126,7 +136,8 @@
         const peer = context.getSelectedParticipant();
         target.textContent = peer
           ? "Target Puppet: " + (peer.label || peer.id) + " · ID " + peer.id
-          : "No Puppet selected. Choose one on Dashboard or press Open Control in Tethering.";
+          : "No Puppet selected.";
+        sentenceCount.textContent = sentence.value.length + " / " + sentence.maxLength;
 
         sendButton.disabled = !peer?.bonded || !sentence.value.trim();
         clearButton.disabled = !peer?.bonded;

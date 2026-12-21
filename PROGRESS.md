@@ -648,3 +648,42 @@ A temporary `dev` branch (`dd783dd`) added a separate Development build channel,
 ## Task 21 — Separate Development repository loader (`main`, app 0.21.0, loader 0.18.0)
 
 Worked in the separate repository `https://github.com/AliciaxxBC/Puppet-Client-DEV` (remote `origin`). Created `Puppet-Client-DEV.user.js` by copying the Stable loader and changing only identity, repository constants and console text: name `Puppet Client DEV`, DEV namespace/homepage/install/update URLs, `REPOSITORY="AliciaxxBC/Puppet-Client-DEV"`, `PREFIX="[Puppet Client DEV]"` and DEV startup error badge. The Stable loader `Puppet-Client.user.js` was not modified. Updated `Core/Mod-SDK.js` repository metadata and the Blindness preview asset base to the DEV repository so the loaded DEV application does not fetch assets from Stable, then rebuilt `dist/`. Updated `Tests/Loader.test.js` for the two loader files and added DEV static + mocked-browser tests; updated README, VIOLENTMONKEY_LOADERS, AI_STATE and this log. Exact DEV install/update URL: `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/Puppet-Client-DEV.user.js`. Live Bondage Club: **NOT TESTED**.
+
+## Task 22 — Application-wide UI/UX professionalisation overhaul (main, app 0.21.0, loader 0.18.0)
+
+Worked exclusively in `C:\Users\mantr\Projects\Puppet-Client-DEV` (`origin` = `https://github.com/AliciaxxBC/Puppet-Client-DEV.git`, branch `main`). The Stable repository and `Puppet-Client.user.js` were not touched. The overhaul changed UI/CSS/markup/copy only: feature commands, payloads, storage keys, permissions, Safeword-block and control-restriction rules, timers, feature IDs and loader behavior are unchanged. App/userscript version stays 0.21.0 because `Tests/Loader.test.js` requires both loader headers to match `package.json` and the reference Stable loader must not change.
+
+**Agent activity (six genuine concurrent Freebuff coding agents + lead):**
+
+| Agent | Exclusive files | Main work |
+|---|---|---|
+| Design/Shell | `Core/Puppeteer-Core.js` | Refined tokens, shared component CSS, header/nav/footer, Dashboard hierarchy and copy |
+| Tethering/Dialogs | `UI/Tethering-Panel.js`, `Features/Orgasm-Request-Popup.js` | Flatter Tethering layout, concise safety copy, request/confirm/orgasm popup polish |
+| Catalog/Logs | `UI/Control-Panel.js`, `UI/Logs-Panel.js` | Control catalogue/detail header, shared `.pc-control-*` styles, Logs entries and states |
+| Everyday Controls | `Features/Controls/Luck.js`, `Sedate.js`, `Speech-Controls.js`, `Type.js`, `Words.js` | Compact consistent screens, flat restriction rows, accessible tab strip |
+| Overlay Controls | `Features/Controls/Blindness.js`, `Text-Overlay.js` | Paired Blur/Blackout, segmented coverage, editor-first overlay flow, compact colour swatches |
+| Controller Screens | `Features/Controls/Orgasm-Controller.js`, `Position-Controller.js` | Four clear Orgasm cards, native radio permissions, readable pose board and status strip |
+
+Lead owned the audit, shared design contract, all tests, `dist`, documentation, cross-file fixes, visual QA, commit and push.
+
+**Design system and component changes:**
+- `Core/Puppeteer-Core.js` (`pc-core-style`) now defines a more neutral charcoal-plum surface stack, a calmer rose accent, stronger muted-text contrast and new danger-hover tokens, while keeping every existing `--pc-*` token name and shared `pc-*` class valid. Shared buttons, inputs, toggles, ranges, cards, pills, notices, feedback, empty states and feature helpers were restyled; decorative accent bars and heavy glows were removed; body/meta sizes and 32px/28px controls were standardised; focus rings and 120ms transitions remain with reduced-motion handling.
+- Dashboard/header/navigation: "PUPPET CLIENT / Puppeteer console", `aria-current` navigation, compact target and connection cards, clearer Puppet card actions and a concise empty state.
+- Tethering: section headings without decorative bars, role/status pills, flat divided cards, concise safety explanations, unchanged permission toggles, locked/pending/blocked states, 3-second confirmation gates and popup z-index (`2147483400`).
+- Control catalogue owns the shared `.pc-control-*` component styles used by all feature screens (fields, toggles, values, scales, target bar) and gained a persistent Back header; Logs keeps read-only pair isolation and live updates with clearer entries.
+- Every feature workspace was brought onto the same surface/typography/action hierarchy: Luck single card, Sedate flat rows with collapsed blocked-action replies, Speech Controls ARIA tab strip (wraps at <=560px; counting rules in a collapsed details block), Type/Words compact cards, Blindness paired controls and clean previews, Text Overlay editor-first layout with compact swatches and preserved saved-row reuse, Orgasm Controller four cards with native radios, Position Controller grouped wide tiles with non-colour selection/pending/failed cues and a tidy summary bar.
+- Copy was shortened throughout (removed filler such as "MODULAR CLIENT FRAMEWORK", duplicated descriptions and repeated "Waiting" statuses) while retaining consent, safety, permission, timing and irreversibility facts and all test-required labels.
+
+**Lead integration fixes after the first visual pass:** narrow Speech tabs wrapped so "Forced Speech" is not hidden; Position summary split into facts + pills and its Full Body heading/note stacked cleanly; Text Overlay colour inputs became 72px swatches instead of full-width white bars; Luck duplicate card description removed; "exactly as before" timer copy simplified; Block Dom Client explanation shortened; target placeholders unified.
+
+**Independent audit and post-audit fixes:** A read-only `freebuff-auditor` review found no blockers in code, tests or build. Its own 360x780 browser run covered 17 states with 0 overflow, 0 console errors, 0 unlabelled controls and 0 targets under 28px. Lead fixed its findings: both consent dialogs are now genuinely modal (`aria-modal="true"`, labelled/described, background `inert` + `aria-hidden`, focus trap, focus restore, Orgasm popup takes focus on open); Text Overlay tabs gained `aria-controls`/`role="tabpanel"`/`aria-labelledby` and Home/End keys; silent specificity losses were fixed (Luck input 15px/600, popup buttons 36px, Safety buttons 34px, locked permission buttons); shared `.pc-control-*` field/toggle/scale/note/target styles moved from `UI/Control-Panel.js` into the core `pc-core-style` so the design system has one owner; Position tiles expose pending/failed/selected/unavailable states in `aria-label` and use the current accent-soft colour in SVG icons; unused core selectors were removed.
+
+**Verification:**
+- `node --check` passed on every changed module.
+- `npm run build:bundles` passed; `dist/manifest.json` = 0.21.0 build `56204d068435bdcd` (bootstrap 10,988; runtime-1 358,434; runtime-2 603,000; runtime-3 1,653,021 bytes).
+- `npm test` passed: 414 tests, 0 failed (41 files). No test was weakened or skipped.
+- `npm run benchmark` passed; speech result hash `c57f65ac...` matches the recorded baseline.
+- Temporary local headless-Chrome CDP harness (outside the repo, loaded the real `dist` bundles with mocked game/session data, not committed) captured 35 states at 1400x900, 480x820 and 380x780 covering Dashboard, Tethering, Control, Logs, all nine controls, Messages/Watermark, three popups, lower scrolled content and narrow layouts: 0 failed scenarios, 0 horizontal overflow/clipped containers, 0 console/page errors. Captures were inspected visually; fixed defects listed above. The post-audit re-run was also 35/35 clean, and 15 targeted browser checks passed (dialog semantics/inert/focus trap/close, tab ARIA + Home/End, Luck input 15px, Safety buttons 34px, Position label/icon colour). Final captures are committed in `Documentation/GUI-REDESIGN/`.
+- **Not tested:** live Bondage Club rendering (CSP, fonts, game layout, real mouse/touch/keyboard, GM storage) and browser CPU/memory profiling. Visual checks ran in a harness only.
+
+**Documentation:** `AI_STATE.txt` section AA, this task record and updated `Documentation/GUI-REDESIGN/` captures/README.
