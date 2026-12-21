@@ -19,19 +19,19 @@ This record compares the pre-Task-29 build (`main` at `a08b10e`, app 0.21.0, loa
 
 | Metric | Before (0.21.0) | After (0.22.0) | Change |
 |---|---:|---:|---:|
-| Required startup JS bytes | 1,039,448 | 573,719 | -465,729 (-44.8%) |
+| Required startup JS bytes | 1,039,448 | 573,733 | -465,715 (-44.8%) |
 | Optional/deferred JS bytes | 1,705,260 | 276,941 | -1,428,319 (-83.8%) |
-| Total executable JS bytes | 2,744,708 | 850,660 | -1,894,048 (-69.0%) |
+| Total executable JS bytes | 2,744,708 | 850,674 | -1,894,034 (-69.0%) |
 | Branding logo asset (binary PNG) | 0 (1,269,208 base64 inside runtime-3) | 951,428 | exact PNG bytes, no base64 in JS |
 | Opening full panel (incremental) | +1,705,260 JS (all UI + branding) | +952,244 (816 JS + 951,428 PNG) | -753,016 (-44.2%) |
 | Opening Control workspace (incremental) | 0 if panel already opened runtime-3; 1,705,260 from cold start | 0 (catalogue already in runtime-2) | control UI not loaded |
 | Opening one control (incremental) | 0 after runtime-3, otherwise all 1,705,260 | 9,780–54,340 | only that control bundle |
 
-Bundle sizes after build `c3d28e991ea8427d` (version 0.22.0):
+Bundle sizes after build `d49560bbf4562568` (version 0.22.0):
 
 - `dist/Puppet-Client.bootstrap.js`: 8,493 bytes (was 10,988)
 - `dist/Puppet-Client.runtime-1.js`: 235,826 bytes (was 398,563)
-- `dist/Puppet-Client.runtime-2.js`: 329,400 bytes (was 629,897)
+- `dist/Puppet-Client.runtime-2.js`: 329,414 bytes (was 629,897)
 - `dist/Puppet-Client.branding.js`: 816 bytes
 - `dist/Puppet-Client.control-luck.js`: 9,780 bytes
 - `dist/Puppet-Client.control-sedate.js`: 10,588 bytes
@@ -70,15 +70,15 @@ All shared tokens, CSS values and templates in `Core/Puppeteer-Core.js`, `UI/Con
 ## Compatibility and update path
 
 - DEV loader `Puppet-Client-DEV.user.js` is loader 0.19.0; userscript `@version` and app version are 0.22.0; manifest minimum loader is 0.19.0 and manifest format is 2.
-- Existing DEV installations auto-update the userscript through the unchanged `@updateURL`/`@downloadURL` metadata in Violentmonkey; no uninstall/reinstall is needed. An older 0.18.0 loader that reaches the new manifest stops safely with the existing "older than minimum compatible loader" message until the userscript manager completes the update. Fresh installations get loader 0.19.0 and load manifest v2 directly.
+- Existing DEV installations auto-update the userscript through the unchanged `@updateURL`/`@downloadURL` metadata in Violentmonkey; no uninstall/reinstall is needed. A 0.18.0 loader that reaches the new manifest fails closed with `Build manifest version 2 is incompatible with loader v0.18.0.` (category `manifest`) and executes nothing until the userscript manager completes the update. Fresh installations get loader 0.19.0 and load manifest v2 directly.
 - Stable `Puppet-Client.user.js` and the Stable repository were not modified.
 - The build now uses the `esbuild` devDependency (`package.json`, `package-lock.json`); runtime still has zero dependencies. CI runs `npm ci` before `npm run build:bundles`.
 
 ## Verification
 
-- `npm run build:bundles`: passed, manifest v2, build `c3d28e991ea8427d`.
+- `npm run build:bundles`: passed, manifest v2, build `d49560bbf4562568`.
 - `git diff --exit-code -- dist`: clean after the final commit.
-- `npm test`: 463 pass, 0 fail (45 files), including new `Tests/Branding.test.js`, `Tests/PerformanceOptimisation.test.js` and `Tests/RenderingPerformance.test.js`, plus loader cache/asset/control tests and lazy-workspace/UI reuse tests.
+- `npm test`: 464 pass, 0 fail (45 files), including new `Tests/Branding.test.js`, `Tests/PerformanceOptimisation.test.js` and `Tests/RenderingPerformance.test.js`, plus loader cache/asset/control tests and lazy-workspace/UI reuse tests. A Greek final/medial sigma cluster-normalisation regression test covers the post-audit Speech-Rules fix.
 - `node --check`: passed on changed modules and all 13 generated bundles.
 
 **Not tested:** live Bondage Club (real server transport, ExtensionSettings sync, real browser CSP/CacheStorage, real network), real browser rendering/profiling, Firefox/other browsers, Docker/Linux timing parity. No Web Worker was added: the remaining per-message/per-interaction work is small and transferring game/DOM state to a worker would add more latency and complexity than it removes.

@@ -29,7 +29,7 @@ Install the separate Development userscript from the Development repository:
 - Development file: `Puppet-Client-DEV.user.js` (loader 0.19.0, userscript `@version` 0.22.0 follows the application version).
 - DEV manifest: format version 2, minimum loader version 0.19.0, runtime contract 1, protocol `PUPPET/1`.
 - `@grant none`, `@run-at document-end`, `@inject-into page`, `@noframes`.
-- `@downloadURL` and `@updateURL` both target the main-branch installer. Userscript-manager auto-updates replace the installed DEV userscript in place; users do not uninstall or reinstall it. An older 0.18.0 DEV loader that reaches the manifest v2 release stops with the clear "older than the minimum compatible loader" message until Violentmonkey updates the userscript.
+- `@downloadURL` and `@updateURL` both target the main-branch installer. Userscript-manager auto-updates replace the installed DEV userscript in place; users do not uninstall or reinstall it. A 0.18.0 DEV loader that reaches manifest v2 fails closed with `Build manifest version 2 is incompatible with loader v0.18.0.` (category `manifest`) and executes nothing until Violentmonkey updates the userscript.
 - No third-party `@require`; Mod SDK 1.2.0 is bundled and loaded first.
 - Exactly one branch selector: `CHANNEL = "main"`.
 - A page-session guard stops a duplicate loader or application from starting twice.

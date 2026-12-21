@@ -508,7 +508,7 @@
       const record = getLocalRecord();
       return {
         record,
-        verifiedRecord: verifiedRecordFrom(getLocalRecord()),
+        verifiedRecord: verifiedRecordFrom(record),
         verifiedPeers: [...verifiedPeers],
         notice: lastNotice ? { ...lastNotice } : null,
         domBlocked: !!(record && record.domBlocked),
@@ -548,7 +548,8 @@
 
     function notifyChange() {
       // Do not build (and deep-clone) a full UI snapshot when nothing is
-      // listening. Tethering/Logs subscribe only while their UI is mounted.
+      // listening. Note that the Tethering popup controller subscribes from
+      // startup, so logged-in sessions normally have at least one listener.
       if (!changeListeners.size) return;
       const snapshot = changeSnapshot();
       for (const handler of [...changeListeners]) {

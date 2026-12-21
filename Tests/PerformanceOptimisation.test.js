@@ -330,6 +330,31 @@ test("speech rules keep exact normalisation, counts and counter semantics with t
   assert.deepEqual([...every.snapshotCounters().entries()], [...saved.entries()]);
 });
 
+test("speech cluster normalisation keeps context-sensitive Unicode lowercasing (Greek sigma)", () => {
+  const sandbox = vm.createContext({ window: { console }, console, Intl });
+  vm.runInContext(speechSource, sandbox, { filename: "Features/Speech-Rules.js" });
+  const RULES = sandbox.window.PuppetClientSpeechRules;
+  const blockedFinalSigma = RULES.createEngine({
+    ...RULES.defaultConfig(),
+    blockedWords: ["ος"]
+  });
+  const blocked = blockedFinalSigma.evaluate("Ο Σ");
+  assert.equal(blocked.ok, false, "spaced Greek tokens must re-form the blocked final-sigma word");
+  assert.equal(blocked.reason, "blocked-word");
+
+  const blockedMedialSigma = RULES.createEngine({
+    ...RULES.defaultConfig(),
+    blockedWords: ["οσ"]
+  });
+  assert.equal(blockedMedialSigma.evaluate("Ο Σ").ok, true, "joining token-level lowercase forms must not create a false medial-sigma match");
+
+  const greekReplace = RULES.createEngine({
+    ...RULES.defaultConfig(),
+    replacements: [{ from: "ος", to: "X" }]
+  });
+  assert.equal(greekReplace.evaluate("Ο Σ").output.includes("X"), true, "context-sensitive cluster normalisation applies to replacements");
+});
+
 test("puppet command routing cache returns first registration and invalidates on register and unregister", async () => {
   const window = { console };
   const context = vm.createContext({ window, console, Date, Math });

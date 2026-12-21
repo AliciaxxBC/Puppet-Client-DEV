@@ -402,14 +402,14 @@
       if (endIndex <= startIndex) return;
       const first = tokens[startIndex];
       const last = tokens[endIndex - 1];
-      // Tokens are already normalised (letters/digits only). Joining their
-      // normalised forms equals normalising the concatenated raw tokens, and
-      // avoids repeating NFKD, Unicode regexes and leet mapping for every
-      // sliding window.
-      let norm = "";
+      // Normalise the concatenated raw tokens as one string. Context-sensitive
+      // lowercasing (for example Greek final sigma) differs from joining the
+      // per-token normalised forms, so this must stay a single cluster pass.
+      let combinedRaw = "";
       for (let index = startIndex; index < endIndex; index += 1) {
-        norm += tokens[index].norm;
+        combinedRaw += tokens[index].raw;
       }
+      const norm = normaliseWord(combinedRaw);
       segments.push({
         tokenStart: startIndex,
         tokenEnd: endIndex,
