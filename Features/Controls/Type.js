@@ -28,8 +28,8 @@
 
       const style = make("style");
       style.textContent = `
-      .pc-type{display:grid;gap:10px;min-width:0}
-      .lt-card{gap:12px}
+      .pc-type{display:grid;gap:12px;min-width:0}
+      .lt-card{gap:14px}
       .lt-field{display:grid;gap:6px;min-width:0}
       .lt-field-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
       .lt-field-label{font-size:12px;font-weight:600;color:var(--pc-text-2)}
@@ -38,14 +38,17 @@
       .lt-repeat-copy{display:grid;gap:2px;min-width:0}
       .pc-type .lt-number{width:96px;flex:0 0 96px}
       .lt-hint{font-size:11.5px;color:var(--pc-text-3);line-height:1.45}
-      .lt-options{display:grid}
-      .lt-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--pc-border);cursor:pointer;min-width:0}
+      .lt-options{display:grid;margin:0 -8px}
+      .lt-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 8px;border-top:1px solid var(--pc-border);cursor:pointer;min-width:0;transition:background var(--pc-ease)}
+      .lt-toggle-row:hover{background:rgba(var(--pc-soft-rgb),.04)}
+      .lt-toggle-row:focus-within{background:var(--pc-accent-tint);box-shadow:inset 2px 0 0 var(--pc-accent)}
+      .lt-toggle-row:has(.pc-toggle:checked) .lt-toggle-title{color:var(--pc-accent-soft)}
       .lt-toggle-copy{display:grid;gap:2px;min-width:0}
-      .lt-toggle-title{font-size:12.5px;font-weight:600;color:var(--pc-text);line-height:1.35}
+      .lt-toggle-title{font-size:12.5px;font-weight:600;color:var(--pc-text);line-height:1.35;transition:color var(--pc-ease)}
       .lt-toggle-description{font-size:11.5px;color:var(--pc-text-3);line-height:1.45}
       .lt-actions{display:flex;gap:8px;flex-wrap:wrap}
       .lt-actions .pc-button{flex:1 1 140px}
-      .lt-status{margin:0;min-height:18px}
+      .lt-status{margin:0;min-height:18px;font-size:12px}
       .lt-note{margin:0;font-size:11.5px;line-height:1.5;color:var(--pc-text-3)}
       @media(max-width:420px){.lt-row{flex-wrap:wrap}.pc-type .lt-number{width:100%;flex:1 1 100%}}
       `;

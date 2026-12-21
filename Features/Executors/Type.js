@@ -147,23 +147,24 @@
 
         style = make("style");
         style.textContent = [
-          "#pc-type-overlay{position:fixed;inset:0;z-index:" + TYPE_OVERLAY_Z + ";display:flex;align-items:center;justify-content:center;box-sizing:border-box;padding:24px;overflow:auto;background:rgba(12,7,15,.82);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);pointer-events:auto;font-family:Arial,Helvetica,sans-serif;color:#fff1f8}",
-          "#pc-type-overlay.lt-blackout{background:#000;backdrop-filter:none;-webkit-backdrop-filter:none}",
+          "#pc-type-overlay{position:fixed;inset:0;z-index:" + TYPE_OVERLAY_Z + ";display:flex;align-items:center;justify-content:center;box-sizing:border-box;padding:24px;overflow:auto;background:radial-gradient(120% 90% at 50% 0%,rgba(191,61,126,.16),transparent 58%),rgba(10,6,13,.9);pointer-events:auto;font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;color:#f7eff9}",
+          "#pc-type-overlay.lt-blackout{background:#000}",
           "#pc-type-overlay *{box-sizing:border-box}",
-          ".lt-panel{width:min(660px,100%);padding:clamp(22px,4vw,38px);border:1px solid rgba(255,164,211,.62);border-radius:26px;background:linear-gradient(145deg,rgba(49,20,43,.98),rgba(22,12,25,.99));box-shadow:0 24px 90px rgba(0,0,0,.62),0 0 42px rgba(226,91,157,.16);text-align:center}",
-          ".lt-bubble{display:inline-flex;align-items:center;gap:8px;margin:0 auto 15px;padding:7px 13px;border:1px solid rgba(255,178,218,.35);border-radius:999px;background:rgba(236,115,177,.13);color:#ffc1df;font-size:11px;font-weight:800;letter-spacing:1.7px;text-transform:uppercase}",
-          ".lt-title{margin:0 0 9px;color:#ffb1d5;font-size:clamp(25px,4vw,36px);font-weight:900;letter-spacing:-.7px;text-shadow:0 2px 18px rgba(255,117,185,.24)}",
-          ".lt-description{margin:0 auto 23px;color:#d9bdcd;font-size:14px;line-height:1.55}",
-          ".lt-prompt{width:100%;margin:0 0 20px;padding:20px 21px;border:1px solid rgba(255,170,213,.42);border-radius:17px;background:linear-gradient(135deg,rgba(255,151,204,.16),rgba(120,49,94,.20));color:#fff3fa;font-size:clamp(18px,2.7vw,25px);font-weight:800;line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap;box-shadow:inset 0 1px 0 rgba(255,255,255,.07)}",
-          ".lt-input{display:block;width:100%;min-height:54px;padding:14px 17px;border:2px solid #c75c96;border-radius:14px;outline:none;background:#fff7fb;color:#341629;font-size:16px;font-weight:600;box-shadow:0 5px 22px rgba(0,0,0,.20);transition:border-color .15s,box-shadow .15s}",
-          ".lt-input:focus{border-color:#ffacd3;box-shadow:0 0 0 4px rgba(255,160,207,.18),0 5px 22px rgba(0,0,0,.20)}",
-          ".lt-input::placeholder{color:#aa879a;font-weight:400}",
-          ".lt-progress-row{display:flex;justify-content:space-between;gap:12px;margin:18px 1px 8px;color:#e7c7d9;font-size:12px;font-weight:700}",
-          ".lt-progress-track{height:8px;overflow:hidden;border-radius:99px;background:rgba(255,255,255,.12)}",
-          ".lt-progress-fill{height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,#d65b9d,#ffb2d8);box-shadow:0 0 14px rgba(255,132,191,.45);transition:width .18s ease}",
-          ".lt-feedback{min-height:20px;margin:13px 0 0;color:#ffcae4;font-size:12px;font-weight:700}",
-          ".lt-feedback-error{color:#ff9fbd}",
-          "@media(max-width:480px){#pc-type-overlay{padding:12px}.lt-panel{border-radius:19px;padding:22px 16px}.lt-prompt{padding:16px;font-size:18px}}"
+          ".lt-panel{width:min(660px,100%);padding:clamp(22px,4vw,36px);border:1px solid #b24b82;border-radius:18px;background:radial-gradient(120% 100% at 50% 0%,rgba(191,61,126,.16),transparent 58%),linear-gradient(180deg,#2b1a31,#1c1221);box-shadow:0 32px 90px rgba(4,2,7,.72),0 6px 22px rgba(4,2,7,.5),inset 0 1px 0 rgba(252,225,238,.07);text-align:center}",
+          ".lt-bubble{display:inline-flex;align-items:center;gap:8px;margin:0 auto 14px;padding:6px 12px;border:1px solid #b24b82;border-radius:999px;background:rgba(191,61,126,.16);color:#f6b7d4;font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}",
+          ".lt-title{margin:0 0 9px;color:#fce1ee;font-size:clamp(24px,3.6vw,32px);font-weight:700;letter-spacing:-.02em;line-height:1.2}",
+          ".lt-description{margin:0 auto 22px;max-width:52ch;color:#d8cadd;font-size:14px;line-height:1.55}",
+          ".lt-prompt{width:100%;margin:0 0 20px;padding:20px 22px;border:1px solid #b24b82;border-radius:12px;background:radial-gradient(120% 150% at 0% 0%,rgba(191,61,126,.24),transparent 58%),linear-gradient(180deg,#241728,#1c1221);color:#f7eff9;font-size:clamp(18px,2.6vw,24px);font-weight:700;line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap;box-shadow:inset 0 1px 0 rgba(252,225,238,.06)}",
+          ".lt-input{display:block;width:100%;min-height:54px;padding:14px 16px;border:1px solid #785a86;border-radius:10px;outline:none;background:#120b17;color:#f7eff9;font-size:16px;font-weight:600;box-shadow:inset 0 1px 2px rgba(0,0,0,.35);transition:border-color .14s,box-shadow .14s}",
+          ".lt-input:focus{border-color:#bf3d7e;box-shadow:0 0 0 2px #120b17,0 0 0 4px #f6b7d4}",
+          ".lt-input::placeholder{color:#ad9fb8;font-weight:400}",
+          ".lt-progress-row{display:flex;justify-content:space-between;gap:12px;margin:18px 1px 8px;color:#d8cadd;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}",
+          ".lt-progress-track{height:9px;overflow:hidden;border-radius:99px;background:#120b17;border:1px solid #38273f;box-shadow:inset 0 1px 2px rgba(0,0,0,.35)}",
+          ".lt-progress-fill{height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,#9c2c65,#bf3d7e);transition:width .18s ease}",
+          ".lt-feedback{min-height:20px;margin:13px 0 0;color:#f6b7d4;font-size:12px;font-weight:600}",
+          ".lt-feedback-error{color:#f590a2}",
+          "@media(prefers-reduced-motion:reduce){.lt-progress-fill{transition:none}}",
+          "@media(max-width:480px){#pc-type-overlay{padding:12px}.lt-panel{border-radius:14px;padding:22px 16px}.lt-prompt{padding:16px;font-size:18px}}"
         ].join("");
 
         overlay = make("div", "");

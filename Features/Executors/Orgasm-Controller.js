@@ -303,9 +303,9 @@
         node.style.cssText =
           "position:fixed;left:50%;top:16px;transform:translateX(-50%);" +
           "z-index:" + (POPUP_Z + 2) + ";max-width:min(420px,92vw);box-sizing:border-box;" +
-          "background:#1d1822;color:#f5edf2;border:1px solid #e85a9e;border-radius:10px;" +
-          "padding:10px 14px;box-shadow:0 10px 24px rgba(0,0,0,.5);" +
-          "font:600 12px/1.45 sans-serif;";
+          "background:linear-gradient(180deg,#2b1a31,#1c1221);color:#f7eff9;border:1px solid #b24b82;border-radius:10px;" +
+          "padding:10px 14px;box-shadow:0 10px 24px rgba(6,3,10,.55),inset 0 1px 0 rgba(252,225,238,.07);" +
+          "font:600 12px/1.45 system-ui,sans-serif;";
         doc.body.appendChild(node);
         noticeEl = node;
         if (setTimer) {
@@ -325,10 +325,10 @@
         button.className = "pc-button" + (primary ? " pc-button--primary" : "");
         button.textContent = label;
         button.style.cssText =
-          "appearance:none;border:1px solid " + (primary ? "#e85a9e" : "#594a63") + ";" +
-          "background:" + (primary ? "#e85a9e" : "#2c2336") + ";" +
-          "color:" + (primary ? "#1a1017" : "#f5edf2") + ";" +
-          "font:700 12px/1.2 sans-serif;padding:9px 12px;border-radius:8px;cursor:pointer;";
+          "appearance:none;border:1px solid " + (primary ? "#a32e69" : "#785a86") + ";" +
+          "background:" + (primary ? "linear-gradient(180deg,#b63777,#9c2c65)" : "linear-gradient(180deg,#241728,#1c1221)") + ";" +
+          "color:" + (primary ? "#fffafc" : "#f7eff9") + ";" +
+          "font:600 12px/1.2 system-ui,sans-serif;padding:9px 12px;border-radius:8px;cursor:pointer;box-shadow:" + (primary ? "inset 0 1px 0 rgba(255,235,245,.24),0 4px 12px rgba(122,35,82,.45)" : "inset 0 1px 0 rgba(252,225,238,.07)") + ";";
         button.addEventListener("click", handler);
         return button;
       }
@@ -358,27 +358,27 @@
           ";transform:translate(-50%,-50%);" +
           "z-index:" + (POPUP_Z + 1) + ";width:min(360px,92vw);box-sizing:border-box;" +
           "max-height:" + (stacked ? "calc(50vh - 150px)" : "88vh") + ";overflow:auto;" +
-          "background:#1d1822;color:#f5edf2;border:1px solid #e85a9e;border-radius:12px;" +
-          "padding:16px;box-shadow:0 12px 32px rgba(0,0,0,.55);" +
-          "font:13px/1.45 sans-serif;";
+          "background:linear-gradient(180deg,#2b1a31,#1c1221);color:#f7eff9;border:1px solid #b24b82;border-radius:12px;" +
+          "padding:16px;box-shadow:0 18px 48px rgba(4,2,7,.72),0 6px 22px rgba(4,2,7,.5),inset 0 1px 0 rgba(252,225,238,.07);" +
+          "font:13px/1.45 system-ui,sans-serif;";
 
         const kicker = doc.createElement("div");
         kicker.textContent = "ORGASM CONTROLLER";
         kicker.style.cssText =
-          "font-size:9.5px;letter-spacing:.09em;font-weight:700;color:#e85a9e;margin-bottom:4px;";
+          "font-size:10px;letter-spacing:.11em;font-weight:700;color:#f6b7d4;margin-bottom:4px;text-transform:uppercase;";
         const title = doc.createElement("div");
         title.textContent = "Orgasm requested";
-        title.style.cssText = "font-size:16px;font-weight:700;margin-bottom:6px;";
+        title.style.cssText = "font-size:17px;font-weight:700;letter-spacing:-.01em;line-height:1.3;color:#f7eff9;margin-bottom:6px;";
         const message = doc.createElement("p");
         message.textContent = isPuppetAsks
           ? "An orgasm has been requested. You can ask your Puppeteer for permission, or deny the request."
           : "Your Puppeteer requested an orgasm. Accept or deny this request.";
-        message.style.cssText = "margin:0 0 8px;font-size:12px;color:#d8cedd;";
+        message.style.cssText = "margin:0 0 8px;font-size:12px;line-height:1.5;color:#d8cadd;";
         const expiry = doc.createElement("p");
         expiry.textContent = "This request expires automatically after " +
           Math.round(SHARED.LIMITS.PERMISSION_TIMEOUT_MS / 1000) +
           " seconds if no answer is given.";
-        expiry.style.cssText = "margin:0 0 12px;font-size:11px;color:#b6a7be;";
+        expiry.style.cssText = "margin:0 0 12px;font-size:11px;line-height:1.45;color:#ad9fb8;";
         const actions = doc.createElement("div");
         actions.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;";
 

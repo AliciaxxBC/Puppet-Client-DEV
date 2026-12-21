@@ -182,18 +182,19 @@
     styleNode = make("style");
     styleNode.id = STYLE_ID;
     styleNode.textContent = `
-      .pc-orgasm-popup{position:fixed;z-index:${POPUP_Z};left:50%;top:50%;transform:translate(-50%,-50%);width:min(368px,calc(100vw - 32px));max-height:88vh;overflow:auto;box-sizing:border-box;background:var(--pc-surface-2);color:var(--pc-text);border:1px solid var(--pc-border-strong);border-radius:var(--pc-radius-lg);padding:20px;box-shadow:var(--pc-shadow-dialog);font:13px/1.45 var(--pc-font);animation:pc-orgasm-pop-in 120ms ease-out}
+      .pc-orgasm-popup{position:fixed;z-index:${POPUP_Z};left:50%;top:50%;transform:translate(-50%,-50%);width:min(368px,calc(100vw - 32px));max-height:88vh;overflow:auto;box-sizing:border-box;background:linear-gradient(180deg,var(--pc-surface-elevated),var(--pc-surface-1));color:var(--pc-text);border:1px solid var(--pc-border-accent);border-radius:var(--pc-radius-lg);padding:20px;box-shadow:0 0 0 100vmax rgba(6,3,10,.62),var(--pc-shadow-dialog),inset 0 1px 0 var(--pc-highlight);font:13px/1.45 var(--pc-font);animation:pc-orgasm-pop-in 120ms ease-out}
       .pc-orgasm-popup[hidden]{display:none}
-      .pc-orgasm-popup.stacked{top:calc(50% + 170px);max-height:calc(50vh - 150px);width:min(340px,calc(100vw - 32px))}
+      .pc-orgasm-popup:focus{outline:none}
+      .pc-orgasm-popup.stacked{top:calc(50% + 170px);max-height:calc(50vh - 150px);width:min(340px,calc(100vw - 32px));box-shadow:var(--pc-shadow-dialog),inset 0 1px 0 var(--pc-highlight)}
       .pc-orgasm-popup *{box-sizing:border-box}
       .pc-orgasm-popup .pc-kicker{margin-bottom:6px;color:var(--pc-accent-text)}
-      .pc-orgasm-popup h2{font-size:17px;font-weight:700;letter-spacing:-.01em;color:var(--pc-text);margin:0 0 8px;line-height:1.3}
+      .pc-orgasm-popup h2{font-size:17px;font-weight:700;letter-spacing:-.012em;color:var(--pc-text);margin:0 0 8px;line-height:1.3}
       .pc-orgasm-popup p{font-size:12.5px;color:var(--pc-text-2);margin:8px 0 0;line-height:1.5}
       .pc-orgasm-popup .oc-popup-name{font-size:14px;font-weight:700;color:var(--pc-text);overflow-wrap:anywhere;margin:0 0 2px;line-height:1.35}
-      .pc-orgasm-popup .oc-popup-countdown{font-size:12px;font-weight:600;color:var(--pc-warning);background:var(--pc-warning-bg);border:1px solid var(--pc-warning-border);border-radius:var(--pc-radius-sm);padding:8px 10px;margin:14px 0 0;line-height:1.45;font-variant-numeric:tabular-nums}
+      .pc-orgasm-popup .oc-popup-countdown{font-size:12px;font-weight:600;color:var(--pc-warning);background:var(--pc-warning-bg);border:1px solid var(--pc-warning-border);border-left:3px solid var(--pc-warning);border-radius:var(--pc-radius-sm);padding:8px 10px;margin:14px 0 0;line-height:1.45;font-variant-numeric:tabular-nums;box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.04)}
       .pc-orgasm-popup .oc-popup-actions{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 0}
       #pc-orgasm-popup .oc-popup-actions .pc-button{flex:1 1 120px;min-height:36px}
-      .pc-orgasm-popup .oc-popup-error{color:var(--pc-danger);font-size:12px;line-height:1.45;margin:10px 0 0;min-height:0}
+      .pc-orgasm-popup .oc-popup-error{color:var(--pc-danger-soft);font-size:12px;line-height:1.45;margin:10px 0 0;min-height:0}
       @keyframes pc-orgasm-pop-in{from{opacity:0;transform:translate(-50%,-48%) scale(.98)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}
       @media(max-width:420px){.pc-orgasm-popup{padding:16px}.pc-orgasm-popup.stacked{top:calc(50% + 150px)}}
       @media(prefers-reduced-motion:reduce){.pc-orgasm-popup{animation:none}}
