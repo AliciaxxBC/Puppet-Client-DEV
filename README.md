@@ -2,6 +2,14 @@
 
 Puppet Client is one shared Bondage Club userscript. Every player installs the same client and can be a Puppeteer, a Puppet, or both through consented, saved tethers.
 
+## Development loader (Puppet-Client-DEV)
+
+This repository is the separate Development copy. Install the Development userscript from:
+
+`https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/Puppet-Client-DEV.user.js`
+
+The userscript name is **Puppet Client DEV**. It loads the manifest and bundles only from `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/` and logs with the `[Puppet Client DEV]` prefix. The Stable loader `Puppet-Client.user.js` and its `AliciaxxBC/Puppet-Client` URLs are kept unchanged in this repository. Do not enable the Stable and DEV loaders together on the same page.
+
 ## Install once
 
 Install this single userscript:

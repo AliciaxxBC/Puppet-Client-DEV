@@ -38,7 +38,7 @@
       const coverageGroups = {};
       const percentControls = {};
       const timerInputs = [];
-      const previewBase = "https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client/reform/Features/Controls/assets/";
+      const previewBase = "https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/Features/Controls/assets/";
       const positionLabels = { "top-left": "Top left", "top-center": "Top centre", "top-right": "Top right", "middle-left": "Middle left", "center": "Centre", "middle-right": "Middle right", "bottom-left": "Bottom left", "bottom-center": "Bottom centre", "bottom-right": "Bottom right" };
 
       function refreshPreviews() {

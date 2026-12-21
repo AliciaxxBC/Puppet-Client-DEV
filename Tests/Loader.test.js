@@ -10,6 +10,8 @@ const vm = require("node:vm");
 const root = path.resolve(__dirname, "..");
 const loaderPath = path.join(root, "Puppet-Client.user.js");
 const source = fs.readFileSync(loaderPath, "utf8");
+const devLoaderPath = path.join(root, "Puppet-Client-DEV.user.js");
+const devSource = fs.readFileSync(devLoaderPath, "utf8");
 const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "dist/manifest.json"), "utf8"));
 const allowedPaths = [
@@ -36,6 +38,30 @@ test("the single permanent userscript parses and advertises the expected install
   assert.equal((source.match(/const CHANNEL\s*=/g) || []).length, 1);
   assert.match(source, /const CHANNEL\s*=\s*"main";/);
   assert.match(source, /const LOADER_VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)";/);
+});
+
+test("the separate DEV loader targets only the DEV repository and identifies itself", () => {
+  assert.doesNotThrow(() => new vm.Script(devSource, { filename: "Puppet-Client-DEV.user.js" }));
+  assert.match(devSource, /^\/\/ ==UserScript==/);
+  assert.equal(devSource.includes("// @name         Puppet Client DEV"), true);
+  assert.equal(devSource.includes("// @version      " + packageJson.version), true);
+  assert.match(devSource, /^\/\/ @namespace\s+https:\/\/github\.com\/AliciaxxBC\/Puppet-Client-DEV$/m);
+  assert.match(devSource, /^\/\/ @homepageURL\s+https:\/\/github\.com\/AliciaxxBC\/Puppet-Client-DEV$/m);
+  assert.match(devSource, /^\/\/ @downloadURL\s+https:\/\/raw\.githubusercontent\.com\/AliciaxxBC\/Puppet-Client-DEV\/main\/Puppet-Client-DEV\.user\.js$/m);
+  assert.match(devSource, /^\/\/ @updateURL\s+https:\/\/raw\.githubusercontent\.com\/AliciaxxBC\/Puppet-Client-DEV\/main\/Puppet-Client-DEV\.user\.js$/m);
+  assert.equal(devSource.includes('const REPOSITORY="AliciaxxBC/Puppet-Client-DEV";'), true);
+  assert.equal(devSource.includes('const CHANNEL="main";'), true);
+  assert.equal(devSource.includes('const PREFIX="[Puppet Client DEV]";'), true);
+  assert.equal(devSource.includes('"[Puppet Client]"'), false);
+  assert.equal(/AliciaxxBC\/Puppet-Client(?!-DEV)/.test(devSource), false, "DEV loader must not reference the Stable repository");
+  const manifestStart = devSource.indexOf("const ALLOWED_BUNDLES=");
+  const arrayStart = devSource.indexOf("[", manifestStart);
+  const arrayEnd = devSource.indexOf("];", arrayStart);
+  assert.deepEqual(JSON.parse(devSource.slice(arrayStart, arrayEnd + 1)), allowedPaths);
+  const optionalStart = devSource.indexOf("const OPTIONAL_BUNDLES=");
+  const optionalArrayStart = devSource.indexOf("[", optionalStart);
+  const optionalArrayEnd = devSource.indexOf("];", optionalArrayStart);
+  assert.deepEqual(JSON.parse(devSource.slice(optionalArrayStart, optionalArrayEnd + 1)), optionalPaths);
 });
 
 test("the loader validates a pinned manifest and all bundles before executing any code", () => {
@@ -98,9 +124,9 @@ test("the committed build manifest matches the committed bundles and package ver
   assert.equal(manifest.buildId, expectedBuildId);
 });
 
-test("the installable userscript is the only userscript loader in the repository root", () => {
+test("the repository root contains only the Stable and DEV userscript loaders", () => {
   const files = fs.readdirSync(root).filter(name => name.endsWith(".user.js"));
-  assert.deepEqual(files, ["Puppet-Client.user.js"]);
+  assert.deepEqual(files.sort(), ["Puppet-Client-DEV.user.js", "Puppet-Client.user.js"]);
 });
 
 function walk(directory, extensions = [".js"]) {
@@ -203,7 +229,7 @@ function mockElement(tagName) {
   };
 }
 
-function createLoaderEnvironment({ manifestValue, bundles, rawFailures = 0, apiFailure = false, manifestText = null, scriptError = false, scriptErrorPath = null }) {
+function createLoaderEnvironment({ manifestValue, bundles, rawFailures = 0, apiFailure = false, manifestText = null, scriptError = false, scriptErrorPath = null, loaderSource = source }) {
   const requests = [];
   const executionOrder = [];
   const logs = [];
@@ -325,7 +351,7 @@ function createLoaderEnvironment({ manifestValue, bundles, rawFailures = 0, apiF
   sandbox.PuppetClientLayers = {};
 
   const context = vm.createContext(sandbox);
-  vm.runInContext(source, context, { filename: "Puppet-Client.user.js" });
+  vm.runInContext(loaderSource, context, { filename: "loader-under-test.user.js" });
   return { sandbox, context, requests, executionOrder, logs, cryptoSubtle };
 }
 
@@ -487,6 +513,25 @@ test("an unchanged installed loader starts a newer published build without reins
     assert.equal(secondState.executed, 3);
   } finally {
     stopRuntime(secondEnv.sandbox);
+  }
+});
+
+test("DEV loader downloads only from the DEV repository and logs with the DEV prefix", async () => {
+  const bundles = makeBundles("dev");
+  const manifestValue = makeManifest("0.21.0", bundles);
+  const env = createLoaderEnvironment({ manifestValue, bundles, loaderSource: devSource });
+  try {
+    const state = await waitForLoader(env.sandbox);
+    assert.equal(state.status, "ready", state.error);
+    assert.equal(state.executed, 3);
+    assert.ok(env.requests.length > 0);
+    for (const url of env.requests) {
+      assert.match(url, /^https:\/\/(?:api\.github\.com\/repos\/AliciaxxBC\/Puppet-Client-DEV\/git\/ref\/heads\/main|raw\.githubusercontent\.com\/AliciaxxBC\/Puppet-Client-DEV\/)/);
+    }
+    assert.ok(env.logs.some(args => args[0] === "[Puppet Client DEV]"));
+    assert.equal(env.logs.some(args => args[0] === "[Puppet Client]"), false);
+  } finally {
+    stopRuntime(env.sandbox);
   }
 });
 
