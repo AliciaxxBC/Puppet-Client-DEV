@@ -249,7 +249,7 @@
           .pc-tether-popup:focus{outline:none}
           .pc-tether-popup[hidden]{display:none}
           .pc-tether-popup *{box-sizing:border-box}
-          .pc-tether-popup .pc-kicker{margin-bottom:6px;color:var(--pc-accent-text)}
+          .pc-tether-popup .pc-kicker{margin-bottom:6px;color:var(--pc-accent-muted)}
           .pc-tether-popup h2{font-size:17px;font-weight:700;letter-spacing:-.012em;color:var(--pc-text);margin:0 0 8px;line-height:1.3}
           .pc-tether-popup p{font-size:12.5px;color:var(--pc-text-2);margin:8px 0 0;line-height:1.5}
           .pc-tether-popup .pc-tether-name{font-size:14px;font-weight:700;color:var(--pc-text);overflow-wrap:anywhere;margin:0 0 2px;line-height:1.35}
@@ -424,7 +424,7 @@
         if (refs.countdown) {
           refs.countdown.textContent = tx.kind === "swap"
             ? "Accept or Decline now."
-            : "Yes opens the separate confirmation screen.";
+            : "Yes opens the confirmation step.";
         }
       } else {
         const readyAt = Number.isFinite(tx.confirmReadyAt) ? tx.confirmReadyAt : Date.now() + 3000;
@@ -541,45 +541,58 @@
     const style = make("style");
     style.id = STYLE_ID;
     style.textContent = `
-      .pc-tether{display:grid;gap:14px;min-width:0}
+      .pc-tether{display:grid;gap:12px;min-width:0}
       .pc-tether-head{display:flex;flex-direction:column;gap:4px;min-width:0}
       .pc-tether-heading{font-size:20px;font-weight:700;letter-spacing:-.015em;color:var(--pc-text);margin:0;line-height:1.25}
       .pc-tether-intro{color:var(--pc-text-3);font-size:12px;line-height:1.5;margin:0}
       .pc-tether-notice{margin:0}
       .pc-tether-notice[hidden]{display:none}
       .pc-tether-main{display:grid;gap:12px;min-width:0}
-      .pc-tether-section{background:linear-gradient(180deg,rgba(var(--pc-soft-rgb),.035),rgba(var(--pc-soft-rgb),0) 48%),var(--pc-surface-1);border:1px solid var(--pc-border);border-radius:var(--pc-radius-md);padding:14px 16px;box-shadow:var(--pc-shadow-card);min-width:0}
-      .pc-tether-section > h3{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:700;color:var(--pc-text);letter-spacing:0;margin:0 0 8px;line-height:1.3}
+      .pc-tether-section{background:var(--pc-card-bg);border:1px solid var(--pc-border);border-radius:var(--pc-radius-md);padding:14px 16px;box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.04);min-width:0}
+      .pc-tether-main > .pc-tether-section:first-child{background:radial-gradient(110% 120% at 0% 0%,rgba(var(--pc-accent-rgb),.12),transparent 62%),var(--pc-card-bg);border-color:var(--pc-border-strong);box-shadow:var(--pc-shadow-card),inset 0 1px 0 var(--pc-highlight)}
+      .pc-tether-main > .pc-tether-section + .pc-tether-section{border:0;border-top:1px solid var(--pc-border);border-radius:0;background:transparent;box-shadow:none;padding:14px 16px 0}
+      .pc-tether-section > h3{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:var(--pc-text);letter-spacing:0;margin:0 0 8px;line-height:1.3}
       .pc-tether-section > h3::before{content:"";flex:0 0 auto;width:3px;height:12px;border-radius:2px;background:linear-gradient(180deg,var(--pc-accent-text),var(--pc-accent));box-shadow:0 0 0 1px rgba(var(--pc-soft-rgb),.05)}
-      .pc-tether-section-note{font-size:12px;line-height:1.45;color:var(--pc-text-3);margin:-2px 0 10px}
-      .pc-tether-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:8px 12px;padding:12px 0;border-top:1px solid var(--pc-border)}
+      .pc-tether-main > .pc-tether-section + .pc-tether-section > h3{font-size:12.5px;font-weight:600;color:var(--pc-text-2);letter-spacing:.005em}
+      .pc-tether-main > .pc-tether-section + .pc-tether-section > h3::before{display:none}
+      .pc-tether-section-note{font-size:11.5px;line-height:1.5;color:var(--pc-text-3);margin:0 0 12px 10px;max-width:62ch}
+      .pc-tether-main > .pc-tether-section + .pc-tether-section > .pc-tether-section-note{margin-left:0}
+      .pc-tether-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:6px 12px;padding:11px 0;border-top:1px solid var(--pc-border)}
       .pc-tether-row:first-of-type{border-top:0;padding-top:0}
       .pc-tether-row:last-of-type{padding-bottom:0}
-      .pc-tether-row .pc-tether-actions{grid-column:1 / -1;margin-top:4px}
+      .pc-tether-row .pc-tether-actions{grid-column:1 / -1;margin-top:5px}
       .pc-tether-name{font-size:14px;font-weight:700;color:var(--pc-text);overflow-wrap:anywhere;line-height:1.35}
       .pc-tether-status-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0}
       .pc-tether-status-head .pc-tether-name{min-width:0}
-      .pc-tether-meta{font-size:12px;color:var(--pc-text-2);line-height:1.5;margin:4px 0 0;overflow-wrap:anywhere}
+      .pc-tether-meta{font-size:12px;color:var(--pc-text-2);line-height:1.48;margin:4px 0 0;overflow-wrap:anywhere}
+      .pc-tether-meta + .pc-tether-meta{margin-top:5px}
+      .pc-tether-status-head + .pc-tether-meta{margin-top:8px}
       .pc-tether-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
-      .pc-tether-status{font-size:11px}
-      .pc-tether-empty{display:block;font-size:12px;color:var(--pc-text-2);line-height:1.5;padding:12px 14px;border:1px dashed var(--pc-border-strong);border-radius:var(--pc-radius-md);background:var(--pc-well);margin:4px 0 0}
+      .pc-tether-status{font-size:11.5px}
+      .pc-tether-empty{display:block;font-size:12px;color:var(--pc-text-2);line-height:1.5;padding:10px 12px;border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);background:var(--pc-well);margin:4px 0 0}
       .pc-tether-countdown{font-size:12px;font-weight:600;color:var(--pc-warning);background:var(--pc-warning-bg);border:1px solid var(--pc-warning-border);border-left:3px solid var(--pc-warning);border-radius:var(--pc-radius-sm);padding:8px 10px;margin:8px 0 0;line-height:1.45;box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.04)}
       .pc-tether-select{margin:0 0 2px}
       .pc-tether-safety{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:2px}
       #pc-puppeteer .pc-tether-safety .pc-button{min-height:34px}
       .pc-tether-perm-wrap{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
-      #pc-puppeteer .pc-button.pc-tether-perm-toggle.locked{opacity:1;border-color:var(--pc-border);background:linear-gradient(180deg,var(--pc-surface-2),var(--pc-surface-1));color:var(--pc-text-3);cursor:not-allowed;box-shadow:none}
-      .pc-tether-perm-state{font-size:11px}
+      #pc-puppeteer .pc-button.pc-tether-perm-toggle.locked{opacity:1;border-color:var(--pc-border);background:var(--pc-surface-1);color:var(--pc-text-3);cursor:not-allowed;box-shadow:none}
+      .pc-tether-perm-state{font-size:11.5px}
+      #pc-puppeteer .pc-tether .pc-button:disabled:not(.locked):not(.pc-tether-safeword-block){opacity:1;background:var(--pc-surface-1);border-color:var(--pc-border);color:var(--pc-text-3);box-shadow:none}
+      #pc-puppeteer .pc-tether .pc-button[aria-pressed="true"]:not(.locked):not(.pc-button--primary){background:var(--pc-selected-bg);border-color:var(--pc-border-accent);color:var(--pc-accent-soft);box-shadow:inset 0 1px 0 var(--pc-highlight)}
+      #pc-puppeteer .pc-tether-actions .pc-button[aria-pressed="true"]:not(.locked):not(.pc-button--primary){box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight)}
+      #pc-puppeteer .pc-tether .pc-button[aria-pressed="true"]:not(.locked):not(.pc-button--primary):hover:not(:disabled){background:linear-gradient(180deg,rgba(var(--pc-accent-rgb),.22),var(--pc-selected-to));border-color:var(--pc-border-accent);color:var(--pc-accent-soft)}
       .pc-tether-restriction-note{margin-top:10px}
       .pc-tether-restriction-error{color:var(--pc-danger)}
       #pc-puppeteer .pc-button.pc-button--danger.pc-tether-safeword-block{opacity:1;border-color:var(--pc-danger-border);background:var(--pc-surface-2);color:var(--pc-text-3);cursor:not-allowed;box-shadow:none}
-      .pc-tether-sub{margin-top:12px;padding:10px 12px;border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);background:linear-gradient(180deg,var(--pc-surface-2),var(--pc-well))}
-      .pc-tether-sub h3{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--pc-text-3);margin:0 0 6px}
+      .pc-tether-sub{margin-top:12px;padding:10px 12px;border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);background:var(--pc-well)}
+      .pc-tether-sub h3{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--pc-text-3);margin:0 0 6px}
       .pc-tether-sub .pc-tether-name{font-size:13px}
       .pc-tether-sub .pc-tether-actions{margin-top:8px}
       .pc-tether-sub > .pc-button{margin-top:8px}
       @media(max-width:460px){
         .pc-tether-section{padding:12px}
+        .pc-tether-main > .pc-tether-section:first-child{padding:13px 12px}
+        .pc-tether-main > .pc-tether-section + .pc-tether-section{padding:12px 12px 0}
         .pc-tether-row{gap:6px 10px}
         .pc-tether-actions .pc-button{flex:1 1 auto}
         .pc-tether-safety{align-items:stretch}
@@ -717,20 +730,38 @@
       }
     }
 
+    function paintPanelActionGateButtons() {
+      const nowMs = Date.now();
+      let waiting = false;
+      for (const [key, gate] of [...actionGates]) {
+        const button = gate.button;
+        if (nowMs - gate.startedAt > 60000) {
+          actionGates.delete(key);
+          if (button) {
+            if (button.textContent !== gate.label) button.textContent = gate.label;
+            button.disabled = !!gate.baseDisabled;
+          }
+          continue;
+        }
+        if (gate.readyAt > nowMs) waiting = true;
+        if (!button) continue;
+        if (gate.readyAt > nowMs) {
+          const text = gate.label + " (" + Math.ceil((gate.readyAt - nowMs) / 1000) + ")";
+          if (button.textContent !== text) button.textContent = text;
+          button.disabled = true;
+        } else {
+          if (button.textContent !== gate.readyLabel) button.textContent = gate.readyLabel;
+          button.disabled = !!gate.baseDisabled;
+        }
+      }
+      return waiting;
+    }
+
     function ensurePanelActionTicker() {
       if (actionTickTimer !== null || stopped) return;
       actionTickTimer = setInterval(() => {
         if (stopped) return;
-        const nowMs = Date.now();
-        let waiting = false;
-        for (const [key, gate] of [...actionGates]) {
-          if (nowMs - gate.startedAt > 60000) {
-            actionGates.delete(key);
-            continue;
-          }
-          if (gate.readyAt > nowMs) waiting = true;
-        }
-        render();
+        const waiting = paintPanelActionGateButtons();
         if (!waiting && actionTickTimer !== null) {
           clearInterval(actionTickTimer);
           actionTickTimer = null;
@@ -743,6 +774,8 @@
       button.type = "button";
       const gate = actionGates.get(key);
       if (gate) {
+        gate.button = button;
+        gate.baseDisabled = !!baseDisabled;
         const remaining = gate.readyAt - Date.now();
         if (remaining > 0) {
           button.disabled = true;
@@ -760,10 +793,13 @@
         const nowMs = Date.now();
         const current = actionGates.get(key);
         if (!current) {
-          actionGates.set(key, {
-            startedAt: nowMs, readyAt: nowMs + 3000, label, readyLabel
-          });
-          render();
+          const nextGate = {
+            startedAt: nowMs, readyAt: nowMs + 3000, label, readyLabel,
+            button, baseDisabled: !!baseDisabled
+          };
+          actionGates.set(key, nextGate);
+          button.disabled = true;
+          button.textContent = label + " (" + Math.ceil((nextGate.readyAt - nowMs) / 1000) + ")";
           ensurePanelActionTicker();
           return;
         }
@@ -1103,7 +1139,7 @@
 
       // Your Puppets.
       const puppetsSection = section("Your Puppets",
-        "Block Dom Client hides this Puppet's Dom controls. Available only when they have no Puppets of their own.");
+        "Hides this Puppet's Dom controls. Only available when they have no Puppets of their own.");
       const puppets = Array.isArray(record?.children) ? record.children : [];
       const world = typeof current?.getWorld === "function" ? current.getWorld() : null;
       if (!puppets.length) {
@@ -1378,7 +1414,7 @@
           if (result) {
             setFeedback("Tether request sent",
               "Request sent to " + playerLabel(player.name, player.memberNumber) +
-              ". No tether exists until they click Yes and then Confirm on the separate three-second-gated screen.", false);
+              ". No tether exists until they click Yes, then Confirm on the next screen.", false);
           }
         });
         actions.appendChild(request);

@@ -43,10 +43,12 @@
         .pc-sedate-pill{flex:0 0 auto;margin-top:1px}
         .pc-sedate-rows{display:grid;margin:12px -8px 0}
         .pc-sedate-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 8px;border-top:1px solid var(--pc-border);cursor:pointer;min-width:0;transition:background var(--pc-ease)}
-        .pc-sedate-row:hover{background:rgba(var(--pc-soft-rgb),.04)}
+        .pc-sedate-row:not(:has(.pc-sedate-toggle:disabled)):hover{background:rgba(var(--pc-soft-rgb),.04)}
         .pc-sedate-row:focus-within{background:var(--pc-accent-tint);box-shadow:inset 2px 0 0 var(--pc-accent)}
+        #pc-puppeteer .pc-sedate-row:focus-within .pc-toggle:focus-visible{box-shadow:none}
         .pc-sedate-row:has(.pc-sedate-toggle:checked) .pc-sedate-row-title{color:var(--pc-accent-soft)}
-        .pc-sedate-row:has(.pc-sedate-toggle:disabled){opacity:.6;cursor:not-allowed}
+        .pc-sedate-row:has(.pc-sedate-toggle:disabled){cursor:not-allowed}
+        .pc-sedate-row:has(.pc-sedate-toggle:disabled) .pc-sedate-row-title{color:var(--pc-text-3)}
         .pc-sedate-row:has(.pc-sedate-toggle:disabled):hover{background:transparent}
         .pc-sedate-row-copy{display:grid;gap:2px;min-width:0}
         .pc-sedate-row-title{font-size:12.5px;font-weight:600;color:var(--pc-text);line-height:1.35;transition:color var(--pc-ease)}
@@ -58,10 +60,11 @@
         .pc-sedate-feedback-label::after{content:"+";color:var(--pc-text-3);font-size:14px;font-weight:600;line-height:1}
         .pc-sedate-feedback[open] .pc-sedate-feedback-label::after{content:"−";color:var(--pc-accent-text)}
         .pc-sedate-feedback-label:hover{color:var(--pc-text);background:rgba(var(--pc-soft-rgb),.04)}
+        .pc-sedate-feedback-label:active{background:rgba(var(--pc-soft-rgb),.07)}
         .pc-sedate-feedback-label:focus-visible{outline:none;box-shadow:var(--pc-ring);border-radius:var(--pc-radius-sm)}
         .pc-sedate-feedback-message{font-size:11.5px;line-height:1.5;color:var(--pc-text-3);margin:8px 0 0;overflow-wrap:anywhere}
-        .pc-sedate .pc-control-state{margin:0;min-height:18px;font-size:12px}
-        .pc-sedate-note{font-size:11.5px;line-height:1.5;color:var(--pc-text-3);margin:0}
+        .pc-sedate .pc-control-state{margin:0;min-height:18px;font-size:12px;line-height:1.5}
+        .pc-sedate-note{font-size:11.5px;line-height:1.5;color:var(--pc-text-3);margin:-4px 0 0;max-width:62ch}
         @media(max-width:420px){.pc-sedate-row{align-items:flex-start}}
       `;
 
@@ -73,7 +76,7 @@
       const heading = make("div", "pc-sedate-heading");
       heading.append(
         make("h2", "pc-feature-title", "Restrictions"),
-        make("p", "pc-feature-desc", "Block unwanted actions on the Puppet.")
+        make("p", "pc-feature-desc", "Stop escape attempts, tying others and outgoing messages.")
       );
       const activePill = make("span", "pc-pill pc-pill--muted pc-sedate-pill", "None active");
       header.append(heading, activePill);
@@ -169,7 +172,7 @@
         const payload = { ...state };
         if (save) context.setSetting("state", payload, peer.id);
 
-        status.textContent = "Sending Sedate settings…";
+        status.textContent = "Sending restriction settings…";
         try {
           context.sendCommand("sedate.set", payload, peer.id);
         } catch (error) {
@@ -187,7 +190,7 @@
         if (peer?.bonded) {
           const info = context.getControlStatus?.("sedate", peer.id);
           status.textContent = !info || info.status === "none"
-            ? "No saved Sedate state on this Puppet yet."
+            ? "No saved restriction settings yet."
             : info.status === "pending"
               ? "Saved locally — pending delivery to the Puppet."
               : info.status === "failed"
@@ -206,11 +209,11 @@
             String(message.from) !== String(selectedId)) return;
 
         if (message.status === "ok") {
-          status.textContent = "Sedate restrictions saved and confirmed on Puppet.";
+          status.textContent = "Restrictions saved and confirmed on Puppet."
         } else if (["queued", "pending", "timeout"].includes(message.status)) {
           status.textContent = "Saved locally — pending delivery. Waiting for Puppet confirmation; delivery retries automatically.";
         } else {
-          status.textContent = "Puppet could not apply Sedate settings: " +
+          status.textContent = "Puppet could not apply restrictions: " +
             (message.error?.message || message.status || "unknown error");
         }
       });

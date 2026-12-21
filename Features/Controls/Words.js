@@ -29,14 +29,14 @@
       const style = make("style");
       style.textContent = `
       .pc-words{display:grid;gap:12px;min-width:0}
-      .lw-card{gap:14px}
+      .lw-card{gap:12px}
       .lw-field{display:grid;gap:6px;min-width:0}
       .lw-label{font-size:12px;font-weight:600;color:var(--pc-text-2)}
       .pc-words .lw-input{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
       .lw-hint{font-size:11.5px;line-height:1.45;color:var(--pc-text-3)}
       .lw-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-      .lw-stat{padding:11px 13px;background:linear-gradient(180deg,var(--pc-well),var(--pc-surface-1));border:1px solid var(--pc-border);border-left:3px solid var(--pc-border-accent);border-radius:var(--pc-radius-sm);box-shadow:inset 0 1px 0 var(--pc-highlight),inset 0 1px 2px rgba(0,0,0,.22);min-width:0}
-      .lw-stat-label{display:block;color:var(--pc-text-3);font-size:10.5px;text-transform:uppercase;letter-spacing:.09em;font-weight:700;margin-bottom:4px}
+      .lw-stat{padding:12px 14px;background:linear-gradient(180deg,var(--pc-well),var(--pc-surface-1));border:1px solid var(--pc-border);border-left:3px solid var(--pc-border-accent);border-radius:var(--pc-radius-sm);box-shadow:inset 0 1px 0 var(--pc-highlight);min-width:0}
+      .lw-stat-label{display:block;color:var(--pc-text-2);font-size:11px;text-transform:uppercase;letter-spacing:.08em;font-weight:600;margin-bottom:4px}
       .lw-stat-value{display:block;color:var(--pc-text);font-size:24px;line-height:1.15;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
       .lw-stat-value.lw-stat-remaining{color:var(--pc-accent-soft)}
       .lw-progress{height:7px;overflow:hidden;border-radius:99px;background:var(--pc-well);border:1px solid var(--pc-border);box-shadow:inset 0 1px 2px rgba(0,0,0,.35)}
@@ -47,8 +47,11 @@
       .lw-lock-active::before{background:var(--pc-warning)}
       .lw-actions{display:flex;gap:8px;flex-wrap:wrap}
       .lw-actions .pc-button{flex:1 1 140px}
-      .lw-status{margin:0;min-height:18px;font-size:12px}
-      .lw-note{margin:0;font-size:11.5px;line-height:1.5;color:var(--pc-text-3)}
+      .lw-actions .pc-button--primary{flex:2 1 160px}
+      .lw-actions .pc-button--ghost{flex:1 1 110px}
+      #pc-puppeteer .pc-words .lw-input:disabled{opacity:1;color:var(--pc-text-3);-webkit-text-fill-color:var(--pc-text-3);background:var(--pc-surface-2);border-color:var(--pc-border);cursor:not-allowed}
+      .lw-status{margin:0;min-height:18px;font-size:12px;line-height:1.5}
+      .lw-note{margin:-4px 0 0;font-size:11.5px;line-height:1.5;color:var(--pc-text-3);max-width:62ch}
       @media(max-width:420px){.lw-stats{grid-template-columns:1fr}}
       `;
 
@@ -89,13 +92,13 @@
       progress.setAttribute("aria-hidden", "true");
       const progressFill = make("div", "lw-progress-fill");
       progress.appendChild(progressFill);
-      const lock = make("div", "lw-lock", "Automatic communication lock: inactive");
+      const lock = make("div", "lw-lock", "Communication lock: off");
       compose.append(stats, progress, lock);
 
       const actions = make("div", "lw-actions");
       const setButton = make("button", "pc-button pc-button--primary", "Set word allowance");
       setButton.type = "button";
-      const clearButton = make("button", "pc-button", "Clear word count");
+      const clearButton = make("button", "pc-button pc-button--ghost", "Clear word count");
       clearButton.type = "button";
       actions.append(setButton, clearButton);
 
@@ -126,7 +129,7 @@
           remainingValue.textContent = "—";
           totalValue.textContent = "—";
           progressFill.style.width = "0%";
-          lock.textContent = "Automatic communication lock: inactive";
+          lock.textContent = "Communication lock: off";
           lock.classList.remove("lw-lock-active");
           return;
         }
@@ -143,8 +146,8 @@
 
         const locked = currentWords.locked === true || remaining === 0;
         lock.textContent = locked
-          ? "Automatic communication lock: active"
-          : "Automatic communication lock: inactive";
+          ? "Communication lock: on (Sedate)"
+          : "Communication lock: off";
         lock.classList.toggle("lw-lock-active", locked);
       }
 
@@ -157,7 +160,7 @@
             ? Math.max(0, snapshot.remaining)
             : 0;
           status.textContent = remaining === 0 || snapshot.locked === true
-            ? "Word allowance exhausted. Sedate's automatic communication lock is active."
+            ? "Word allowance used up. Sedate's communication lock is on."
             : remaining + " words remaining.";
         } else {
           status.textContent = "No active word allowance.";
@@ -189,7 +192,7 @@
           }
           status.textContent = currentWords?.enabled
             ? (currentWords.locked || currentWords.remaining === 0
-              ? "Word allowance exhausted. Sedate's automatic communication lock is active."
+              ? "Word allowance used up. Sedate's communication lock is on."
               : currentWords.remaining + " words remaining.")
             : (context.getControlStatus?.("words", peer.id)?.label || "Saved on Puppet — disabled") + ".";
         } else {

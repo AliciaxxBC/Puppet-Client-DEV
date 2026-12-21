@@ -187,7 +187,7 @@
       .pc-orgasm-popup:focus{outline:none}
       .pc-orgasm-popup.stacked{top:calc(50% + 170px);max-height:calc(50vh - 150px);width:min(340px,calc(100vw - 32px));box-shadow:var(--pc-shadow-dialog),inset 0 1px 0 var(--pc-highlight)}
       .pc-orgasm-popup *{box-sizing:border-box}
-      .pc-orgasm-popup .pc-kicker{margin-bottom:6px;color:var(--pc-accent-text)}
+      .pc-orgasm-popup .pc-kicker{margin-bottom:6px;color:var(--pc-accent-muted)}
       .pc-orgasm-popup h2{font-size:17px;font-weight:700;letter-spacing:-.012em;color:var(--pc-text);margin:0 0 8px;line-height:1.3}
       .pc-orgasm-popup p{font-size:12.5px;color:var(--pc-text-2);margin:8px 0 0;line-height:1.5}
       .pc-orgasm-popup .oc-popup-name{font-size:14px;font-weight:700;color:var(--pc-text);overflow-wrap:anywhere;margin:0 0 2px;line-height:1.35}

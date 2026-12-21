@@ -64,6 +64,7 @@
       const unregisterCommands = [];
       let stopPresence = null;
       let popupEl = null;
+      let popupStyleEl = null;
       let popupButtons = [];
       let popupRequestId = null;
       let noticeEl = null;
@@ -263,7 +264,11 @@
         if (popupEl) {
           try { popupEl.remove(); } catch {}
         }
+        if (popupStyleEl) {
+          try { popupStyleEl.remove(); } catch {}
+        }
         popupEl = null;
+        popupStyleEl = null;
         popupButtons = [];
         popupRequestId = null;
       }
@@ -303,7 +308,7 @@
         node.style.cssText =
           "position:fixed;left:50%;top:16px;transform:translateX(-50%);" +
           "z-index:" + (POPUP_Z + 2) + ";max-width:min(420px,92vw);box-sizing:border-box;" +
-          "background:linear-gradient(180deg,#2b1a31,#1c1221);color:#f7eff9;border:1px solid #b24b82;border-radius:10px;" +
+          "background:linear-gradient(180deg,#2e1a2d,#1f1321);color:#f7eff9;border:1px solid #b24b82;border-radius:10px;" +
           "padding:10px 14px;box-shadow:0 10px 24px rgba(6,3,10,.55),inset 0 1px 0 rgba(252,225,238,.07);" +
           "font:600 12px/1.45 system-ui,sans-serif;";
         doc.body.appendChild(node);
@@ -325,10 +330,11 @@
         button.className = "pc-button" + (primary ? " pc-button--primary" : "");
         button.textContent = label;
         button.style.cssText =
-          "appearance:none;border:1px solid " + (primary ? "#a32e69" : "#785a86") + ";" +
-          "background:" + (primary ? "linear-gradient(180deg,#b63777,#9c2c65)" : "linear-gradient(180deg,#241728,#1c1221)") + ";" +
+          "appearance:none;border:1px solid " + (primary ? "#a32e69" : "#876795") + ";" +
+          "background:" + (primary ? "linear-gradient(180deg,#b63777,#9c2c65)" : "linear-gradient(180deg,#281727,#1f1321)") + ";" +
           "color:" + (primary ? "#fffafc" : "#f7eff9") + ";" +
-          "font:600 12px/1.2 system-ui,sans-serif;padding:9px 12px;border-radius:8px;cursor:pointer;box-shadow:" + (primary ? "inset 0 1px 0 rgba(255,235,245,.24),0 4px 12px rgba(122,35,82,.45)" : "inset 0 1px 0 rgba(252,225,238,.07)") + ";";
+          "font:600 12px/1.2 system-ui,sans-serif;padding:9px 14px;min-height:36px;border-radius:8px;cursor:pointer;box-shadow:" + (primary ? "inset 0 1px 0 rgba(255,235,245,.24),0 4px 12px rgba(122,35,82,.45)" : "inset 0 1px 0 rgba(252,225,238,.07)") + ";";
+        button.style.transition = "background .12s ease,border-color .12s ease,color .12s ease,box-shadow .12s ease,transform .12s ease";
         button.addEventListener("click", handler);
         return button;
       }
@@ -349,7 +355,7 @@
         } catch {}
         const root = doc.createElement("div");
         root.id = "pc-orgasm-popup";
-        root.className = "pc-orgasm-popup";
+        root.className = "pc-orgasm-popup pc-orgasm-exec-popup";
         root.setAttribute("role", "dialog");
         root.setAttribute("aria-modal", "false");
         root.setAttribute("aria-label", "Orgasm request");
@@ -358,27 +364,27 @@
           ";transform:translate(-50%,-50%);" +
           "z-index:" + (POPUP_Z + 1) + ";width:min(360px,92vw);box-sizing:border-box;" +
           "max-height:" + (stacked ? "calc(50vh - 150px)" : "88vh") + ";overflow:auto;" +
-          "background:linear-gradient(180deg,#2b1a31,#1c1221);color:#f7eff9;border:1px solid #b24b82;border-radius:12px;" +
-          "padding:16px;box-shadow:0 18px 48px rgba(4,2,7,.72),0 6px 22px rgba(4,2,7,.5),inset 0 1px 0 rgba(252,225,238,.07);" +
+          "background:linear-gradient(180deg,#2e1a2d,#1f1321);color:#f7eff9;border:1px solid #b24b82;border-radius:14px;" +
+          "padding:18px;box-shadow:0 18px 48px rgba(4,2,7,.72),0 6px 22px rgba(4,2,7,.5),inset 0 1px 0 rgba(252,225,238,.07);" +
           "font:13px/1.45 system-ui,sans-serif;";
 
         const kicker = doc.createElement("div");
         kicker.textContent = "ORGASM CONTROLLER";
         kicker.style.cssText =
-          "font-size:10px;letter-spacing:.11em;font-weight:700;color:#f6b7d4;margin-bottom:4px;text-transform:uppercase;";
+          "font-size:10.5px;letter-spacing:.1em;font-weight:600;color:#e28fb7;margin-bottom:5px;text-transform:uppercase;";
         const title = doc.createElement("div");
         title.textContent = "Orgasm requested";
-        title.style.cssText = "font-size:17px;font-weight:700;letter-spacing:-.01em;line-height:1.3;color:#f7eff9;margin-bottom:6px;";
+        title.style.cssText = "font-size:17px;font-weight:700;letter-spacing:-.012em;line-height:1.3;color:#f7eff9;margin-bottom:6px;";
         const message = doc.createElement("p");
         message.textContent = isPuppetAsks
-          ? "An orgasm has been requested. You can ask your Puppeteer for permission, or deny the request."
-          : "Your Puppeteer requested an orgasm. Accept or deny this request.";
-        message.style.cssText = "margin:0 0 8px;font-size:12px;line-height:1.5;color:#d8cadd;";
+          ? "An orgasm was requested. Ask your Puppeteer for permission, or deny it."
+          : "Your Puppeteer requested an orgasm. Accept or deny it.";
+        message.style.cssText = "margin:0 0 8px;font-size:12.5px;line-height:1.5;color:#d8cadd;";
         const expiry = doc.createElement("p");
-        expiry.textContent = "This request expires automatically after " +
+        expiry.textContent = "This request expires in " +
           Math.round(SHARED.LIMITS.PERMISSION_TIMEOUT_MS / 1000) +
-          " seconds if no answer is given.";
-        expiry.style.cssText = "margin:0 0 12px;font-size:11px;line-height:1.45;color:#ad9fb8;";
+          " seconds without an answer.";
+        expiry.style.cssText = "margin:0 0 14px;font-size:11.5px;line-height:1.5;color:#b3a2b2;";
         const actions = doc.createElement("div");
         actions.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;";
 
@@ -418,6 +424,22 @@
         }
 
         root.append(kicker, title, message, expiry, actions);
+        const styleEl = doc.createElement("style");
+        styleEl.textContent =
+          ".pc-orgasm-exec-popup{animation:pc-orgasm-exec-in 120ms ease-out}" +
+          "@keyframes pc-orgasm-exec-in{from{opacity:0}to{opacity:1}}" +
+          ".pc-orgasm-exec-popup .pc-button{transition:background .12s ease,border-color .12s ease,color .12s ease,box-shadow .12s ease,transform .12s ease}" +
+          ".pc-orgasm-exec-popup .pc-button:hover:not(:disabled){border-color:#876795!important;background:linear-gradient(180deg,#301e2f,#281727)!important;box-shadow:inset 0 1px 0 rgba(252,225,238,.07)!important}" +
+          ".pc-orgasm-exec-popup .pc-button--primary:hover:not(:disabled){border-color:#c44183!important;background:linear-gradient(180deg,#c44183,#a32e69)!important;box-shadow:inset 0 1px 0 rgba(255,235,245,.24),0 4px 12px rgba(122,35,82,.45)!important}" +
+          ".pc-orgasm-exec-popup .pc-button:active:not(:disabled){transform:translateY(1px)!important;background:linear-gradient(180deg,#281727,#1f1321)!important;box-shadow:inset 0 1px 3px rgba(5,2,9,.4)!important}" +
+          ".pc-orgasm-exec-popup .pc-button--primary:active:not(:disabled){background:linear-gradient(180deg,#a32e69,#8b2558)!important;box-shadow:inset 0 2px 3px rgba(90,20,55,.45)!important}" +
+          ".pc-orgasm-exec-popup .pc-button:disabled{opacity:1!important;cursor:not-allowed!important;background:linear-gradient(180deg,#281727,#1f1321)!important;border-color:#38273f!important;color:#b3a2b2!important;box-shadow:none!important}" +
+          "@media(prefers-reduced-motion:reduce){.pc-orgasm-exec-popup{animation:none}.pc-orgasm-exec-popup .pc-button{transition:none!important}.pc-orgasm-exec-popup .pc-button:active:not(:disabled){transform:none!important}}";
+        const styleHost = doc.head || doc.documentElement || doc.body;
+        if (styleHost) {
+          styleHost.appendChild(styleEl);
+          popupStyleEl = styleEl;
+        }
         doc.body.appendChild(root);
         popupEl = root;
         popupRequestId = requestId;

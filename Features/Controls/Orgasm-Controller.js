@@ -206,12 +206,17 @@
       const style = make("style");
       style.textContent = `
         .pc-orgasm{display:grid;gap:12px;min-width:0;color:var(--pc-text)}
-        .oc-card{display:grid;gap:12px;min-width:0}
+        .oc-card{display:grid;gap:12px;min-width:0;background:var(--pc-card-bg);border-color:var(--pc-border);box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.04)}
         .oc-head{display:grid;gap:4px;min-width:0}
-        .oc-title{font-size:14px;font-weight:700;letter-spacing:-.005em;color:var(--pc-text);margin:0;line-height:1.3}
+        .oc-title{font-size:14px;font-weight:600;letter-spacing:-.003em;color:var(--pc-text);margin:0;line-height:1.3}
         .oc-desc{font-size:12px;line-height:1.5;color:var(--pc-text-3);margin:0}
-        .oc-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 12px;background:var(--pc-well);border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);cursor:pointer;box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.03);transition:border-color var(--pc-ease),background var(--pc-ease),box-shadow var(--pc-ease)}
-        .oc-toggle-row:hover{border-color:var(--pc-border-strong);background:var(--pc-surface-1)}.oc-toggle-row:has(input:focus-visible){border-color:var(--pc-accent);box-shadow:var(--pc-ring)}.oc-toggle-row:has(.pc-toggle:checked){border-color:var(--pc-border-accent);background:linear-gradient(180deg,rgba(var(--pc-accent-rgb),.22),rgba(60,28,49,.9))}
+        .oc-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 12px 11px 14px;background:var(--pc-well);border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);cursor:pointer;box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.03);transition:border-color var(--pc-ease),background var(--pc-ease),box-shadow var(--pc-ease)}
+        .oc-toggle-row:hover:not(:has(input:disabled)){border-color:var(--pc-border-strong);background:var(--pc-surface-1)}
+        .oc-toggle-row:has(input:disabled){cursor:not-allowed}
+        .oc-toggle-row:has(.pc-toggle:checked){border-color:var(--pc-border-accent);background:var(--pc-selected-bg);box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight)}
+        .oc-toggle-row:has(.pc-toggle:checked):hover:not(:has(input:disabled)){border-color:var(--pc-border-accent);background:linear-gradient(180deg,rgba(var(--pc-accent-rgb),.22),var(--pc-selected-to))}
+        .oc-toggle-row:has(input:focus-visible),.oc-toggle-row:hover:has(input:focus-visible){border-color:var(--pc-accent);box-shadow:var(--pc-ring)}
+        .oc-toggle-row:has(.pc-toggle:checked):has(input:focus-visible),.oc-toggle-row:has(.pc-toggle:checked):hover:has(input:focus-visible){box-shadow:var(--pc-ring),inset 3px 0 0 var(--pc-accent)}
         .oc-toggle-copy{display:grid;gap:2px;min-width:0}
         .oc-toggle-title{font-size:12.5px;font-weight:600;line-height:1.35;color:var(--pc-text)}.oc-toggle-row:has(.pc-toggle:checked) .oc-toggle-title{color:var(--pc-accent-soft)}
         .oc-caption{font-size:12px;line-height:1.45;color:var(--pc-text-3);margin:0}
@@ -229,12 +234,27 @@
         .oc-interval .pc-control-field>span{font-size:11.5px;font-weight:600;color:var(--pc-text-2)}
         .oc-interval .pc-input,.oc-interval .pc-select{width:100%;min-width:0}
         .oc-readout{display:grid;gap:4px;padding:10px 12px;background:var(--pc-well);border:1px solid var(--pc-border);border-left:3px solid var(--pc-border-accent);border-radius:var(--pc-radius-sm);min-width:0;box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.03)}
-        .oc-next{font-size:12px;font-weight:700;color:var(--pc-accent-text);font-variant-numeric:tabular-nums;margin:0;line-height:1.45}
+        .oc-next{font-size:14px;font-weight:700;color:var(--pc-accent-text);font-variant-numeric:tabular-nums;margin:0;line-height:1.4}
         .oc-permissions{display:grid;gap:8px;min-width:0}
-        .oc-permission{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:start;padding:11px 12px;background:var(--pc-well);border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);cursor:pointer;box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.03);transition:border-color var(--pc-ease),background var(--pc-ease),box-shadow var(--pc-ease)}
-        .oc-permission:hover{border-color:var(--pc-border-strong);background:var(--pc-surface-1)}.oc-permission:has(input:focus-visible){border-color:var(--pc-accent);box-shadow:var(--pc-ring)}
-        .oc-permission[data-checked="true"]{border-color:var(--pc-border-accent);background:linear-gradient(180deg,rgba(var(--pc-accent-rgb),.24),rgba(60,28,49,.92));box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight)}
-        .oc-permission input{accent-color:var(--pc-accent);margin:2px 0 0;flex:0 0 auto}
+        .oc-permission{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:start;padding:11px 12px 11px 14px;background:var(--pc-well);border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);cursor:pointer;box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.03);transition:border-color var(--pc-ease),background var(--pc-ease),box-shadow var(--pc-ease)}
+        .oc-permission:hover:not(:has(input:disabled)){border-color:var(--pc-border-strong);background:var(--pc-surface-1)}
+        .oc-permission:has(input:disabled){cursor:not-allowed}
+        .oc-permission[data-checked="true"]{border-color:var(--pc-border-accent);background:var(--pc-selected-bg);box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight)}
+        .oc-permission[data-checked="true"]:hover:not(:has(input:disabled)){border-color:var(--pc-border-accent);background:linear-gradient(180deg,rgba(var(--pc-accent-rgb),.22),var(--pc-selected-to));box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight)}
+        .oc-permission:has(input:focus-visible),.oc-permission:hover:has(input:focus-visible){border-color:var(--pc-accent);box-shadow:var(--pc-ring)}
+        .oc-permission[data-checked="true"]:has(input:focus-visible),.oc-permission[data-checked="true"]:hover:has(input:focus-visible){border-color:var(--pc-accent);box-shadow:var(--pc-ring),inset 3px 0 0 var(--pc-accent)}
+        .oc-permission input{appearance:none;-webkit-appearance:none;width:16px;height:16px;margin:1px 0 0;flex:0 0 16px;border-radius:50%;border:1.5px solid var(--pc-border-strong);background:var(--pc-well);box-shadow:inset 0 1px 2px rgba(0,0,0,.35);cursor:pointer;transition:border-color var(--pc-ease),background var(--pc-ease),box-shadow var(--pc-ease)}
+        .oc-permission:hover:not(:has(input:disabled)) input:not(:checked){border-color:var(--pc-border-accent)}
+        .oc-permission input:checked{border-color:var(--pc-accent-strong);background:radial-gradient(circle,var(--pc-accent-ink) 0 3.5px,transparent 4px),linear-gradient(180deg,var(--pc-accent-grad-from),var(--pc-accent-grad-to));box-shadow:inset 0 1px 0 rgba(255,235,245,.2)}
+        #pc-puppeteer .oc-permission input:focus-visible{box-shadow:inset 0 1px 2px rgba(0,0,0,.35)}
+        #pc-puppeteer .oc-permission input:checked:focus-visible{box-shadow:inset 0 1px 0 rgba(255,235,245,.2)}
+        #pc-puppeteer .oc-permission input:disabled{opacity:.55;cursor:not-allowed}
+        @media(forced-colors:active){
+          .oc-permission input{appearance:auto;-webkit-appearance:auto;width:16px;height:16px;border:initial;border-radius:initial;background:initial;box-shadow:none}
+          .oc-permission input:checked{background:initial;border-color:initial;box-shadow:none}
+          #pc-puppeteer .oc-permission input:focus-visible,#pc-puppeteer .oc-permission input:checked:focus-visible{box-shadow:none}
+          .oc-permission:has(input:focus-visible){outline:2px solid Highlight;outline-offset:2px}
+        }
         .oc-permission-title{display:block;font-size:12.5px;font-weight:600;color:var(--pc-text);line-height:1.35}
         .oc-permission[data-checked="true"] .oc-permission-title{color:var(--pc-accent-soft)}
         .oc-permission-desc{display:block;font-size:12px;line-height:1.45;color:var(--pc-text-3);margin-top:2px}
@@ -278,7 +298,7 @@
       const forceHead = make("div", "oc-head");
       forceHead.append(
         make("h2", "oc-title", "Forced Orgasm"),
-        make("p", "oc-desc", "Trigger one orgasm through the Puppet's game API.")
+        make("p", "oc-desc", "Trigger one orgasm on the Puppet.")
       );
       const forceButton = make("button", "pc-button pc-button--primary", "Force Orgasm");
       forceButton.type = "button";
@@ -288,7 +308,7 @@
       cancelButton.title = "Cancel the pending orgasm request";
       const forceActions = make("div", "oc-actions");
       forceActions.append(forceButton, cancelButton);
-      const forceStatus = make("p", "oc-status", "No request sent.");
+      const forceStatus = make("p", "oc-status", "Nothing sent yet.");
       forceStatus.setAttribute("data-tone", "");
       forceStatus.setAttribute("aria-live", "polite");
       const forceCapability = make("p", "oc-capability", "");
@@ -370,7 +390,7 @@
       const permissionRadioName = "pc-orgasm-permission-" + Math.random().toString(36).slice(2, 8);
       for (const [value, title, description] of [
         ["none", "No approval needed", "Runs immediately."],
-        ["ask-puppet", "Ask Puppet Before Orgasm", "The Puppet accepts or denies in a popup first."],
+        ["ask-puppet", "Ask Puppet Before Orgasm", "The Puppet accepts or denies first."],
         ["puppet-asks", "Puppet Asks Puppeteer", "The Puppet can ask you. You decide in a second popup."]
       ]) {
         const row = make("label", "oc-permission");
@@ -884,7 +904,7 @@
           }
         }
         switch (forceState.status) {
-          case "idle": return { text: "No forced orgasm request sent yet.", tone: "" };
+          case "idle": return { text: "Nothing sent yet.", tone: "" };
           case "sending": return { text: "Sending forced orgasm request…", tone: "" };
           case "awaiting-confirm": return { text: forceState.message || "Awaiting confirmation from the Puppet…", tone: "warn" };
           case "pending-approval": return { text: forceState.message || "Waiting for the Puppet to Accept or Deny.", tone: "warn" };
@@ -893,7 +913,7 @@
           case "denied": return { text: forceState.message ? (/denied by the puppet/i.test(forceState.message) ? forceState.message : "Denied by the Puppet. " + forceState.message) : "Denied by the Puppet. Nothing executed.", tone: "warn" };
           case "expired": return { text: forceState.message || "Expired — no approval arrived in time. Nothing executed.", tone: "warn" };
           case "cancelled": return { text: forceState.message || "Cancelled. Nothing executed.", tone: "warn" };
-          case "busy": return { text: forceState.message || "The Puppet already has an orgasm request pending.", tone: "warn" };
+          case "busy": return { text: forceState.message || "An orgasm request is already pending.", tone: "warn" };
           case "failed": return { text: "Failed: " + (forceState.message || "the Puppet could not execute the action."), tone: "error" };
           default: return { text: "Waiting for the Puppet's confirmation…", tone: "warn" };
         }
