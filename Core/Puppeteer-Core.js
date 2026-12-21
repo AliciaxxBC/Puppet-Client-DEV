@@ -87,6 +87,7 @@
     const Controls = ROOT.PuppetClientControls || null;
     const lastControlRequests = new Map();
     const lastControlSyncAt = new Map();
+    const peerRetireEpochs = new Map();
 
     const requestTimeoutMs = Math.max(
       1000,
@@ -190,6 +191,16 @@
 
     const idFor = value => String(value);
 
+    function normalizePeerId(value) {
+      const peer = String(value ?? "").trim();
+      if (!peer || peer === "undefined" || peer === "null") return null;
+      return peer;
+    }
+
+    function peerRetireEpoch(peer) {
+      return peerRetireEpochs.get(peer) || 0;
+    }
+
     function participantIsAuthorized(memberNumber) {
       try { return authorizeParticipant(String(memberNumber)) === true; }
       catch (error) {
@@ -206,6 +217,8 @@
       for (const id of [...participants.keys()]) {
         if (!participantIsAuthorized(id)) {
           participants.delete(id);
+          cancelPendingForPeer(id, "NOT_AUTHORIZED");
+          clearPeerActionGates(id);
           if (selectedId === id) setSelected(null);
         }
       }
@@ -370,8 +383,7 @@
       for (const [id, previous] of participants) {
         if (next.has(id)) continue;
         cancelPendingForPeer(id, "BOND_REVOKED");
-        clearActionGate("release:" + id);
-        clearActionGate("transfer:" + id);
+        clearPeerActionGates(id);
         notifyStatus({ ...previous, bonded: false, lastResponse: "Relationship no longer verified" });
       }
       participants.clear();
@@ -477,6 +489,8 @@
       if (!sender || sender === puppeteerId || sender === "undefined") return;
       if (!participantIsAuthorized(sender)) {
         participants.delete(sender);
+        cancelPendingForPeer(sender, "NOT_AUTHORIZED");
+        clearPeerActionGates(sender);
         if (selectedId === sender) setSelected(null);
         renderDashboard();
         return;
@@ -499,6 +513,8 @@
       if (!requestId) return;
       const request = pending.get(requestId);
       if (!request || String(request.packet.to) !== sender) return;
+      if (request.peerEpoch !== undefined &&
+          request.peerEpoch !== peerRetireEpoch(sender)) return;
       if (String(packet.to || "") !== puppeteerId ||
           String(packet.feature || "") !== request.packet.feature ||
           String(packet.command || "") !== request.packet.command ||
@@ -736,6 +752,8 @@
       const timer = setTimeout(() => {
         const request = pending.get(requestId);
         if (!request) return;
+        if (request.peerEpoch !== undefined &&
+            request.peerEpoch !== peerRetireEpoch(String(request.packet.to))) return;
         request.timer = null;
         const synthetic = {
           protocol: PROTOCOL, version: MESSAGE_VERSION, kind: "response",
@@ -768,6 +786,7 @@
         timer,
         packet,
         requestId,
+        peerEpoch: peerRetireEpoch(targetId),
         persistent: !!(spec && spec.persistent),
         controlId: requestedRecord ? requestedRecord.controlId : null,
         controlRevision: requestedRecord ? requestedRecord.revision : null,
@@ -923,6 +942,8 @@
       const timer = setTimeout(() => {
         const request = pending.get(requestId);
         if (!request) return;
+        if (request.peerEpoch !== undefined &&
+            request.peerEpoch !== peerRetireEpoch(targetId)) return;
         pending.delete(requestId);
         emitResponse({
           protocol: PROTOCOL, version: MESSAGE_VERSION, kind: "response",
@@ -932,42 +953,79 @@
           error: { code: "TIMEOUT", message: "No control-state snapshot arrived." }
         });
       }, requestTimeoutMs);
-      pending.set(requestId, { timer, packet, requestId, controlSync: true });
+      pending.set(requestId, {
+        timer, packet, requestId, controlSync: true,
+        peerEpoch: peerRetireEpoch(targetId)
+      });
       if (!sendPacket(packet)) {
         clearTimeout(timer);
         pending.delete(requestId);
+        if (lastControlSyncAt.get(targetId) === current) lastControlSyncAt.delete(targetId);
         return false;
       }
       return true;
     }
 
-    function cancelPendingForPeer(peerRaw, reason = "RELATIONSHIP_ENDED") {
-      const peer = String(peerRaw || "");
-      if (!peer) return false;
+    // Shared cancellation path for ended relationships and role swaps. Pending
+    // timers are cleared before the entries are removed so a late timeout can
+    // never fire, emit status, or retry a queued control command.
+    function cancelPeerPendingRequests(peer, reason, options = {}) {
+      const cancelledIds = new Set();
+      const cancelQueued = id => {
+        if (!id || cancelledIds.has(id)) return;
+        cancelledIds.add(id);
+        try { ROOT.PuppetBondSession?.cancelControlCommand?.(id, peer); } catch {}
+      };
       for (const [key, id] of [...lastControlRequests]) {
-        if (key.startsWith(peer + ":")) {
-          try { ROOT.PuppetBondSession?.cancelControlCommand?.(id, peer); } catch {}
-          lastControlRequests.delete(key);
-        }
+        if (!key.startsWith(peer + ":")) continue;
+        cancelQueued(id);
+        lastControlRequests.delete(key);
       }
       for (const [requestId, request] of [...pending]) {
         if (String(request.packet.to) !== peer) continue;
         if (request.timer) clearTimeout(request.timer);
         pending.delete(requestId);
-        if (request.persistent) {
-          try { ROOT.PuppetBondSession?.cancelControlCommand?.(requestId, peer); } catch {}
-        }
+        if (request.persistent) cancelQueued(requestId);
+        if (request.controlSync && options.emitSyncErrors !== true) continue;
         emitResponse({
           protocol: PROTOCOL, version: MESSAGE_VERSION, kind: "response",
           from: peer, to: puppeteerId, requestId,
           feature: request.packet.feature, command: request.packet.command,
           status: "error", result: null,
-          error: { code: reason, message: "The tether ended; this control change was not confirmed." },
+          error: {
+            code: reason,
+            message: options.message || "The tether ended; this control change was not confirmed."
+          },
           controlId: request.controlId || undefined,
           controlRevision: request.controlRevision || undefined
         });
       }
       lastControlSyncAt.delete(peer);
+    }
+
+    function cancelPendingForPeer(peerRaw, reason = "RELATIONSHIP_ENDED") {
+      const peer = normalizePeerId(peerRaw);
+      if (!peer) return false;
+      cancelPeerPendingRequests(peer, reason, { emitSyncErrors: true });
+      return true;
+    }
+
+    // Role swap cleanup for the old counterpart on both accounts: cancel old
+    // pending commands, control sync requests, journal retries, action-gate
+    // countdowns and the old selection. Other Puppets stay untouched, and the
+    // peer remains available for the new relationship after Session sync.
+    function retirePeerForRoleSwap(peerRaw, options = {}) {
+      const peer = normalizePeerId(peerRaw);
+      if (!peer) return false;
+      const reason = typeof options.reason === "string" && options.reason.trim()
+        ? options.reason.trim().slice(0, 80) : "ROLE_SWAPPED";
+      peerRetireEpochs.set(peer, peerRetireEpoch(peer) + 1);
+      cancelPeerPendingRequests(peer, reason, {
+        message: "The tether roles changed; this control request was cancelled."
+      });
+      clearPeerActionGates(peer);
+      if (selectedId === peer) setSelected(null);
+      renderDashboard();
       return true;
     }
 
@@ -1041,6 +1099,28 @@
         clearTimeout(gateTickTimer);
         gateTickTimer = null;
       }
+    }
+
+    function clearPeerActionGates(peerRaw) {
+      const peer = normalizePeerId(peerRaw);
+      if (!peer) return false;
+      const suffix = ":" + peer;
+      let cleared = false;
+      for (const [key, gate] of [...actionGates]) {
+        if (!key.endsWith(suffix)) continue;
+        if (gate && gate.timer) clearTimeout(gate.timer);
+        actionGates.delete(key);
+        if (gate && gate.button) {
+          gate.button.disabled = !!gate.baseDisabled;
+          gate.button.textContent = gate.label;
+        }
+        cleared = true;
+      }
+      if (!actionGates.size && gateTickTimer) {
+        clearTimeout(gateTickTimer);
+        gateTickTimer = null;
+      }
+      return cleared;
     }
 
     function paintActionGate(gate, button) {
@@ -2178,6 +2258,9 @@
 
       pending.clear();
       clearAllActionGates();
+      lastControlRequests.clear();
+      lastControlSyncAt.clear();
+      peerRetireEpochs.clear();
       controlsRestricted = false;
       if (restrictionNotice) restrictionNotice.hidden = true;
 
@@ -2267,6 +2350,7 @@
         sendCommand(command, payload, participantId),
       syncControlsForParticipant,
       cancelPendingForPeer,
+      retirePeerForRoleSwap,
       getControlStatus: controlStatusFor,
 
       onResponse,

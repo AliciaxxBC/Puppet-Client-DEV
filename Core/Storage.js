@@ -898,6 +898,105 @@
         mutate(next => { delete next.controls[peer]; });
         return removed;
       },
+      // Persistently switch every control imposed by one previous Puppeteer to
+      // OFF without deleting the records or unrelated saved account data.
+      // All tombstones and reset history entries commit in one atomic mutate.
+      resetImposedControlsForPeer(puppeteerRaw, options = {}) {
+        const peer = validMember(puppeteerRaw);
+        const opts = isObject(options) ? options : {};
+        if (!peer || peer === memberNumber) return { reset: [], unchanged: [] };
+        const records = data.controls?.[peer];
+        if (!isObject(records)) return { reset: [], unchanged: [] };
+        const entries = Object.entries(records);
+        if (!entries.length) return { reset: [], unchanged: [] };
+        const updatedAt = Number.isFinite(opts.updatedAt) ? opts.updatedAt : Date.now();
+        const updatedBy = validMember(opts.updatedBy) || memberNumber;
+        const rawPrefix = opts.operationPrefix
+          ? opts.operationPrefix
+          : (opts.transactionId != null && String(opts.transactionId)
+            ? "swap-" + opts.transactionId : "role-swap");
+        let base = String(rawPrefix).replace(/[^A-Za-z0-9._:-]+/g, "-").slice(0, 100);
+        if (!base) base = "role-swap";
+        const planned = [];
+        const unchanged = [];
+        for (const [controlKey, record] of entries) {
+          if (!validControlRecord(record) || record.controlId !== controlKey) {
+            throw new TypeError("Stored imposed control '" + controlKey + "' is invalid and cannot be reset.");
+          }
+          const payloadEmpty = isObject(record.payload) && Object.keys(record.payload).length === 0;
+          const alreadyOff = record.enabled === false && record.status === "disabled" &&
+            record.applied === false && payloadEmpty &&
+            (record.appliedAt === null || record.appliedAt === undefined) &&
+            (record.lastError === null || record.lastError === undefined);
+          if (alreadyOff) {
+            unchanged.push(controlKey);
+            continue;
+          }
+          const nextRevision = record.revision + 1;
+          const operationId = (base + "-" + controlKey + "-r" + nextRevision).slice(0, 200);
+          const nextRecord = {
+            schemaVersion: record.schemaVersion,
+            controlId: record.controlId,
+            enabled: false,
+            puppetAccountId: record.puppetAccountId,
+            puppeteerAccountId: record.puppeteerAccountId,
+            relationshipId: record.relationshipId,
+            revision: nextRevision,
+            updatedAt,
+            updatedBy,
+            source: "restore",
+            status: "disabled",
+            payload: {},
+            applied: false,
+            appliedAt: null,
+            lastError: null,
+            operationId
+          };
+          if (!validControlRecord(nextRecord)) {
+            throw new TypeError("Stored imposed control '" + controlKey + "' cannot be reset to a valid tombstone.");
+          }
+          let historyId = ("rswap-" + base + "-" + controlKey + "-r" + nextRevision).slice(0, 200);
+          if (!/^[A-Za-z0-9._:-]{1,200}$/.test(historyId)) {
+            historyId = ("rswap-" + controlKey + "-r" + nextRevision).slice(0, 200);
+          }
+          const historyEntry = {
+            id: historyId,
+            ts: updatedAt,
+            controlId: controlKey,
+            puppet: memberNumber,
+            puppeteer: peer,
+            relationshipId: record.relationshipId,
+            revision: nextRevision,
+            enabled: false,
+            action: "reset",
+            status: "disabled",
+            operationId
+          };
+          if (!validControlHistoryEntry(historyEntry)) {
+            throw new TypeError("Could not build a valid control history entry for '" + controlKey + "'.");
+          }
+          planned.push({ controlKey, nextRecord, historyEntry });
+        }
+        if (!planned.length) return { reset: [], unchanged };
+        mutate(next => {
+          if (!isObject(next.controls)) next.controls = {};
+          if (!isObject(next.controls[peer])) next.controls[peer] = {};
+          for (const item of planned) {
+            next.controls[peer][item.controlKey] = clone(item.nextRecord);
+          }
+          const history = Array.isArray(next.controlHistory) ? next.controlHistory : [];
+          const knownIds = new Set(history.map(entry => entry && entry.id));
+          let historyChanged = false;
+          for (const item of planned) {
+            if (knownIds.has(item.historyEntry.id)) continue;
+            knownIds.add(item.historyEntry.id);
+            history.push(clone(item.historyEntry));
+            historyChanged = true;
+          }
+          if (historyChanged) next.controlHistory = history.slice(-MAX_CONTROL_HISTORY);
+        });
+        return { reset: planned.map(item => item.controlKey), unchanged };
+      },
       // ---- Requested controls (this account is the Puppeteer) ----
       getRequestedControls(puppetRaw) {
         const peer = puppetRaw == null ? null : validMember(puppetRaw);

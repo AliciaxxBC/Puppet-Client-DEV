@@ -208,6 +208,7 @@
     const peerRetryAt = new Map();
     const seenMessages = new Map();
     const journalRetryAt = new Map();
+    const completedSwapHandled = new Set();
     const pendingRestrictions = new Map();
     const restrictionErrors = new Map();
     const knownRestrictionPeers = new Set();
@@ -560,7 +561,7 @@
       return () => changeListeners.delete(handler);
     }
 
-    function saveWorld(nextWorld = world) {
+    function saveWorld(nextWorld = world, options = {}) {
       if (!nextWorld || !nextWorld.accounts || !nextWorld.accounts[ownId]) {
         throw new Error("Cannot save a relationship graph without this account's record.");
       }
@@ -571,7 +572,10 @@
       store.saveWorldRecords(own, peers);
       world = nextWorld;
       syncSealedState();
-      notifyChange();
+      // Swap completion defers subscriber notification until reset/retirement
+      // and completion packets are done, so new-role participant/control sync
+      // cannot race the old role or run before cleanup.
+      if (!options || options.notify !== false) notifyChange();
       return true;
     }
 
@@ -757,6 +761,133 @@
       syncRestrictionRuntime();
       if (changed) notifyChange();
       return changed;
+    }
+
+    // A successful Transfer Control swaps the two roles. The original Puppet
+    // becomes the new Puppeteer with a clean control state, while the original
+    // Puppeteer becomes the new Puppet without their own configuration being
+    // reset. Run once per completed swap on each account; failures and
+    // cancellations never reach this function.
+    function handleCompletedSwap(tx) {
+      if (!active || !tx || tx.kind !== "swap" || tx.phase !== "completed") return false;
+      const txId = String(tx.id || "");
+      if (!txId || (String(tx.requester) !== ownId && String(tx.target) !== ownId)) return false;
+      if (completedSwapHandled.has(txId)) return false;
+      completedSwapHandled.add(txId);
+      while (completedSwapHandled.size > 64) {
+        completedSwapHandled.delete(completedSwapHandled.values().next().value);
+      }
+      const peer = memberNumber(tx.requester === ownId ? tx.target : tx.requester);
+      if (!peer) return false;
+      const originalPuppet = memberNumber(tx.originalBond && tx.originalBond.puppet);
+      const isOriginalPuppet = !!originalPuppet && ownId === originalPuppet;
+      let changed = false;
+      // Stop old Puppet-side pending commands, timers, gates and late responses
+      // for this relationship before publishing the swapped state.
+      try {
+        const retire = ROOT.PuppetClientPuppeteer?.retirePeerForRoleSwap;
+        if (typeof retire === "function") {
+          retire.call(ROOT.PuppetClientPuppeteer, peer, { transactionId: txId });
+        } else {
+          ROOT.PuppetClientPuppeteer?.cancelPendingForPeer?.(peer, "ROLE_SWAPPED");
+        }
+      } catch (error) {
+        console.warn("[Puppet Client] Could not retire pending controls after a role swap.", error);
+      }
+      // Queued control commands for the old relationship must not retry into
+      // the swapped roles. Relationship journal entries are left untouched.
+      try {
+        const pending = typeof store.getJournal === "function" ? store.getJournal() : [];
+        const ids = pending.filter(entry => entry && entry.kind === "control-set" &&
+          String(entry.peer) === peer).map(entry => entry.id);
+        if (ids.length && typeof store.ackJournal === "function") {
+          store.ackJournal(ids);
+          for (const id of ids) journalRetryAt.delete(id);
+          changed = true;
+        }
+      } catch (error) {
+        console.warn("[Puppet Client] Could not cancel queued controls after a role swap.", error);
+      }
+      // Both accounts drop old requested-control records for this relationship
+      // so stale Puppeteer state cannot reappear after reconnect. Imposed
+      // control records on the original Puppet are kept as OFF tombstones by
+      // the central reset below (never deleted here).
+      try {
+        if (typeof store.clearRequestedControls === "function") {
+          const cleared = store.clearRequestedControls(peer);
+          if (Array.isArray(cleared) ? cleared.length > 0 : !!cleared) changed = true;
+        }
+      } catch (error) {
+        console.warn("[Puppet Client] Could not clear requested controls after a role swap.", error);
+      }
+      // Only the original Puppet's runtime and persisted imposed controls are
+      // reset. The original Puppeteer's own settings/libraries stay intact.
+      if (isOriginalPuppet) {
+        const reset = ROOT.PuppetClientPuppet?.resetControlsForRoleSwap;
+        if (typeof reset === "function") {
+          try {
+            const result = reset.call(ROOT.PuppetClientPuppet, {
+              previousPuppeteerId: peer,
+              transactionId: txId,
+              reason: "role-swap"
+            });
+            if (result && typeof result.then === "function") {
+              result.catch(error =>
+                console.warn("[Puppet Client] Role-swap control reset failed.", error));
+            }
+          } catch (error) {
+            console.warn("[Puppet Client] Role-swap control reset failed.", error);
+          }
+        } else if (typeof ROOT.PuppetClientPuppet?.resetPuppetControls === "function") {
+          try {
+            const fallback = ROOT.PuppetClientPuppet.resetPuppetControls(peer);
+            if (fallback && typeof fallback.then === "function") {
+              fallback.catch(error =>
+                console.warn("[Puppet Client] Role-swap control reset failed.", error));
+            }
+          } catch (error) {
+            console.warn("[Puppet Client] Role-swap control reset failed.", error);
+          }
+        }
+      }
+      // Restriction and Safeword-handshake state belongs to the old roles.
+      pendingOutgoing.delete(peer);
+      knownRestrictionPeers.add(peer);
+      if (pendingRestrictions.delete(peer)) changed = true;
+      if (restrictionErrors.delete(peer)) changed = true;
+      knownSafewordBlockPeers.add(peer);
+      if (pendingSafewordBlocks.delete(peer)) changed = true;
+      if (safewordBlockErrors.delete(peer)) changed = true;
+      if (pendingPermission) { pendingPermission = null; changed = true; }
+      if (restrictionFailure) { restrictionFailure = null; changed = true; }
+      if (pendingSafewordPermission) { pendingSafewordPermission = null; changed = true; }
+      if (safewordBlockFailure) { safewordBlockFailure = null; changed = true; }
+      syncRestrictionRuntime();
+      // The new Puppeteer must re-verify the new Puppet in the swapped roles
+      // before participant/control-state sync can start. The old verification
+      // belonged to the old role; keeping it would let the new Puppeteer send
+      // controlState.get before the peer has finished its own swap. The new
+      // Puppet keeps the existing peer verification so it can authorize the
+      // new Puppeteer's first control-state request immediately.
+      if (isOriginalPuppet) {
+        verifiedPeers.delete(peer);
+        waitingForRecords.delete(peer);
+        lastPeerSyncAt.delete(peer);
+      }
+      lastNotice = isOriginalPuppet
+        ? {
+            title: "Control transferred",
+            message: "You are now the Puppeteer. Every control previously imposed on your account was switched off.",
+            isError: false,
+            at: now()
+          }
+        : {
+            title: "Control transferred",
+            message: "You are now the Puppet. " + nameFor(peer) + " is now your Puppeteer.",
+            isError: false,
+            at: now()
+          };
+      return true;
     }
 
     // Durable outbox used by Puppeteer-Core for control commands. The journal
@@ -1146,17 +1277,19 @@
           saveWorld(result.state || world);
           return;
         }
-        saveWorld(result.state);
+        const swapCompleted = !!(result.active && result.transaction.kind === "swap");
+        saveWorld(result.state, { notify: !swapCompleted });
+        if (swapCompleted) {
+          // Run cleanup/reset before notifying the peer so synchronously
+          // delivered responses cannot observe or revive old controls.
+          handleCompletedSwap(result.transaction);
+        }
         sendTransactionEvent("finalize", peerId, txId);
         if (result.active) {
           publishCompleted(result.transaction);
           logTransactionCompleted(result.transaction);
-          if (result.transaction.kind === "swap") {
-            const tx = result.transaction;
-            const other = tx.requester === ownId ? tx.target : tx.requester;
-            if (other) clearPeerControls(other);
-          }
         }
+        if (swapCompleted) notifyChange();
       }
     }
 
@@ -2489,7 +2622,9 @@
         }, now());
         if (!result.ok) return;
         world = result.state;
-        saveWorld();
+        const incomingSwapCompleted = !!(result.transaction &&
+          result.transaction.kind === "swap" && result.transaction.phase === "completed");
+        saveWorld(world, { notify: !incomingSwapCompleted });
         const currentTx = result.transaction ||
           (packet.transactionId && world.transactions[packet.transactionId]);
         // The Tethering tab renders the next gate from the persisted pending
@@ -2518,18 +2653,9 @@
         }
         if (currentTx && currentTx.phase === "completed") {
           pendingOutgoing.delete(sender);
-          if (currentTx.kind === "swap") {
-            pendingPermission = null;
-            pendingRestrictions.clear();
-            restrictionErrors.clear();
-            restrictionFailure = null;
-            pendingSafewordPermission = null;
-            pendingSafewordBlocks.clear();
-            safewordBlockErrors.clear();
-            safewordBlockFailure = null;
-            syncRestrictionRuntime();
-          }
+          const handledSwap = currentTx.kind === "swap" ? handleCompletedSwap(currentTx) : false;
           publishCompleted(currentTx);
+          if (currentTx.kind === "swap" && (incomingSwapCompleted || handledSwap)) notifyChange();
         }
         if (currentTx && currentTx.kind === "swap") syncRestrictionRuntime();
         return;
@@ -3271,6 +3397,7 @@
       peerRetryAt.clear();
       seenMessages.clear();
       journalRetryAt.clear();
+      completedSwapHandled.clear();
       pendingRestrictions.clear();
       restrictionErrors.clear();
       knownRestrictionPeers.clear();

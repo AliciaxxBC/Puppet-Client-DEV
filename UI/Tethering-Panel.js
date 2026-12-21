@@ -502,6 +502,8 @@
     let boundSession = null;
     const actionGates = new Map();
     let actionTickTimer = null;
+    let lastRoleSignature = null;
+    let lastNoticeSeen = null;
     const controlButtons = new Map();
     let selectionUnsubscribe = null;
 
@@ -727,11 +729,41 @@
       }
     }
 
+    function relationshipSignature(record) {
+      const parent = record?.parent
+        ? String(record.parent.memberNumber || "") + ":" + String(record.parent.bondId || "")
+        : "";
+      const children = (Array.isArray(record?.children) ? record.children : [])
+        .map(child => String(child?.memberNumber || "") + ":" + String(child?.bondId || ""))
+        .sort()
+        .join(",");
+      return parent + "|" + children;
+    }
+
     function prunePanelActionGates(record, pending) {
-      const ids = new Set((record?.children || []).map(child => String(child.memberNumber)));
+      // Any relationship/role change (including Transfer Control) makes
+      // pending old-role transfer/release confirmations stale immediately.
+      const signature = relationshipSignature(record);
+      if (lastRoleSignature !== null && signature !== lastRoleSignature) {
+        actionGates.clear();
+      }
+      lastRoleSignature = signature;
+      const ids = new Set((Array.isArray(record?.children) ? record.children : [])
+        .map(child => String(child.memberNumber)));
+      const related = new Set(ids);
+      const parentId = record?.parent && record.parent.memberNumber != null
+        ? String(record.parent.memberNumber) : null;
+      if (parentId) related.add(parentId);
       for (const key of [...actionGates.keys()]) {
+        const kind = key.slice(0, key.indexOf(":"));
         const id = key.slice(key.indexOf(":") + 1);
-        if (pending || !ids.has(id)) actionGates.delete(key);
+        // Transfer/Release gates belong to a controlled Puppet only. They
+        // must not survive if that peer becomes the parent, leaves, or the
+        // pending transaction changes.
+        if (pending || !related.has(id) || !ids.has(id) ||
+            (kind !== "transfer" && kind !== "release")) {
+          actionGates.delete(key);
+        }
       }
       if (!actionGates.size && actionTickTimer !== null) {
         clearInterval(actionTickTimer);
@@ -1487,14 +1519,32 @@
       const record = snapshot?.record || null;
       const pending = currentPending(snapshot, own);
 
+      const snapshotNotice = snapshot?.notice && snapshot.notice.message ? snapshot.notice : null;
+      const noticeTitleText = snapshotNotice && snapshotNotice.title != null
+        ? String(snapshotNotice.title).trim() : "";
+      const noticeKey = snapshotNotice
+        ? [noticeTitleText, String(snapshotNotice.message), snapshotNotice.isError ? "1" : "0"].join("\n")
+        : null;
+      if (noticeKey === null) {
+        lastNoticeSeen = null;
+      } else if (noticeKey !== lastNoticeSeen && feedback) {
+        // A new authoritative notice (for example the role-swap reset notice)
+        // replaces stale local success/error text from the old role.
+        feedback = null;
+      }
+      if (noticeKey !== null) lastNoticeSeen = noticeKey;
+
       if (feedback) {
         notice.hidden = false;
         notice.className = "pc-notice pc-tether-notice" + (feedback.isError ? " pc-notice--error" : " pc-notice--success");
-        notice.textContent = feedback.title + ": " + feedback.message;
-      } else if (snapshot?.notice && snapshot.notice.message) {
+        const feedbackTitle = feedback.title == null ? "" : String(feedback.title).trim();
+        notice.textContent = feedbackTitle ? feedbackTitle + ": " + feedback.message : String(feedback.message || "");
+      } else if (snapshotNotice) {
         notice.hidden = false;
-        notice.className = "pc-notice pc-tether-notice" + (snapshot.notice.isError ? " pc-notice--error" : " pc-notice--success");
-        notice.textContent = snapshot.notice.title + ": " + snapshot.notice.message;
+        notice.className = "pc-notice pc-tether-notice" + (snapshotNotice.isError ? " pc-notice--error" : " pc-notice--success");
+        notice.textContent = noticeTitleText
+          ? noticeTitleText + ": " + String(snapshotNotice.message)
+          : String(snapshotNotice.message);
       } else {
         notice.hidden = true;
         notice.textContent = "";

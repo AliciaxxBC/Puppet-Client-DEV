@@ -8,6 +8,7 @@ const vm = require("node:vm");
 
 const root = path.resolve(__dirname, "..");
 const panelSource = fs.readFileSync(path.join(root, "UI/Tethering-Panel.js"), "utf8");
+const controlPanelSource = fs.readFileSync(path.join(root, "UI/Control-Panel.js"), "utf8");
 
 function plain(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -198,7 +199,7 @@ function createHarness() {
   }
   return {
     window, document, workspace, clock, advance, buttons, button, allTexts,
-    mount, statuses, popupRoot, controlCalls,
+    mount, statuses, popupRoot, controlCalls, timers,
     get selectedParticipant() { return selectedParticipant; },
     setSelectedParticipant(id) {
       selectedParticipant = id == null ? null : String(id);
@@ -692,4 +693,355 @@ test("journal health warning is shown without deleting events or exposing a manu
   assert.ok(texts.some(text => text.includes("No event was deleted")));
   assert.equal(env.buttons("Reconcile Now").length, 0);
   mounted.unmount();
+});
+
+function tetheringNotice(env) {
+  return collect(env.workspace).find(node =>
+    String(node.className || "").split(/\s+/).includes("pc-tether-notice")
+  );
+}
+
+function tetheringRolePill(env) {
+  return collect(env.workspace).find(node => node.className === "pc-pill pc-tether-status pc-pill--accent");
+}
+
+test("Transfer Control role swap updates both Tethering interfaces and shows the reset notice", () => {
+  // Original Puppet becomes the new Puppeteer.
+  const newPuppeteer = createHarness();
+  const puppeteerSession = createFakeSession({
+    memberNumber: "2",
+    snapshot: baseSnapshot({
+      parent: null,
+      children: [{ memberNumber: "1", name: "Me", bondId: "bond:swap-new" }]
+    }, {
+      verifiedPeers: ["1"],
+      names: { "1": "Me" },
+      notice: {
+        title: "Control transferred",
+        message: "You are now the Puppeteer. All controls previously imposed on your account were switched off.",
+        isError: false
+      }
+    }),
+    world: { accounts: { "1": { children: [], domBlocked: null } } }
+  });
+  newPuppeteer.window.PuppetBondSession = puppeteerSession.api;
+  const mountedPuppeteer = newPuppeteer.mount();
+  assert.equal(tetheringRolePill(newPuppeteer).textContent, "Puppeteer");
+  assert.ok(newPuppeteer.allTexts().includes("Your Puppets"));
+  assert.ok(newPuppeteer.allTexts().some(text => text.includes("Active tether · Puppet")));
+  assert.ok(newPuppeteer.allTexts().some(text => text.includes("Me · 1")));
+  assert.ok(newPuppeteer.allTexts().includes("You are not tethered to a Puppeteer."));
+  assert.equal(newPuppeteer.buttons("Transfer Control").length, 1);
+  const puppeteerNotice = tetheringNotice(newPuppeteer);
+  assert.equal(puppeteerNotice.hidden, false);
+  assert.equal(puppeteerNotice.textContent,
+    "Control transferred: You are now the Puppeteer. All controls previously imposed on your account were switched off.");
+  assert.ok(puppeteerNotice.className.includes("pc-notice--success"));
+  mountedPuppeteer.unmount();
+
+  // Original Puppeteer becomes the new Puppet and no longer sees old child controls.
+  const newPuppet = createHarness();
+  const puppetSession = createFakeSession({
+    memberNumber: "1",
+    snapshot: baseSnapshot({
+      parent: { memberNumber: "2", name: "Alice", bondId: "bond:swap-new" },
+      children: []
+    }, {
+      verifiedPeers: ["2"],
+      names: { "2": "Alice" },
+      notice: {
+        title: "Control transferred",
+        message: "You are now the Puppet. Alice is now your Puppeteer.",
+        isError: false
+      }
+    }),
+    world: { accounts: { "2": { children: [{ memberNumber: "1", bondId: "bond:swap-new" }], domBlocked: null } } }
+  });
+  newPuppet.window.PuppetBondSession = puppetSession.api;
+  const mountedPuppet = newPuppet.mount();
+  assert.equal(tetheringRolePill(newPuppet).textContent, "Puppet");
+  assert.ok(newPuppet.allTexts().some(text => text.includes("Active tether · Puppeteer")));
+  assert.ok(newPuppet.allTexts().some(text => text.includes("Alice · 2")));
+  assert.ok(newPuppet.allTexts().includes("No Puppets yet. Saved Puppets reappear when Puppet Client is re-enabled."));
+  assert.equal(newPuppet.buttons("Transfer Control").length, 0,
+    "the new Puppet has no old role controls for the former Puppet");
+  assert.equal(newPuppet.buttons("Release").length, 0);
+  const puppetNotice = tetheringNotice(newPuppet);
+  assert.equal(puppetNotice.hidden, false);
+  assert.ok(puppetNotice.textContent.includes("You are now the Puppet. Alice is now your Puppeteer."));
+  mountedPuppet.unmount();
+});
+
+test("role swap clears stale old-role confirm gates and stops their ticker", () => {
+  const env = createHarness();
+  const session = createFakeSession({
+    snapshot: baseSnapshot({
+      parent: null,
+      children: [{ memberNumber: "2", name: "Alice", bondId: "bond:old" }]
+    }, { verifiedPeers: ["2"] }),
+    world: { accounts: { "2": { children: [], domBlocked: null } } }
+  });
+  env.window.PuppetBondSession = session.api;
+  const mounted = env.mount();
+  env.button("Release").click();
+  assert.equal(env.button("Release (3)").disabled, true);
+  assert.ok([...env.timers.values()].some(timer => timer.repeat === 250),
+    "the old-role confirm gate starts its action ticker");
+
+  session.api.emit(baseSnapshot({
+    parent: { memberNumber: "2", name: "Alice", bondId: "bond:new" },
+    children: []
+  }, {
+    verifiedPeers: ["2"],
+    notice: {
+      title: "Control transferred",
+      message: "You are now the Puppet.",
+      isError: false
+    }
+  }));
+
+  assert.equal(env.buttons("Release").length, 0);
+  assert.equal(env.buttons("Confirm Release").length, 0);
+  assert.equal(env.buttons("Release (3)").length, 0);
+  assert.equal([...env.timers.values()].some(timer => timer.repeat === 250), false,
+    "the stale old-role action ticker is stopped after the swap");
+  env.advance(5000);
+  assert.equal(session.actions.some(action => action.type === "release"), false,
+    "no stale old-role action fires after the swap");
+  mounted.unmount();
+});
+
+test("a new swap notice replaces stale local feedback and renders without a title", () => {
+  const env = createHarness();
+  const session = createFakeSession({
+    snapshot: baseSnapshot({
+      parent: null,
+      children: [{ memberNumber: "2", name: "Alice", bondId: "bond:old" }]
+    }, { verifiedPeers: ["2"] }),
+    world: { accounts: { "2": { children: [], domBlocked: null } } }
+  });
+  env.window.PuppetBondSession = session.api;
+  const mounted = env.mount();
+
+  env.button("Release").click();
+  env.advance(3000);
+  env.button("Confirm Release").click();
+  assert.equal(session.actions.at(-1).type, "release");
+  assert.ok(tetheringNotice(env).textContent.includes("Tether released"),
+    "local action feedback is shown before the swap notice arrives");
+
+  session.api.emit(baseSnapshot({
+    parent: { memberNumber: "2", name: "Alice", bondId: "bond:new" },
+    children: []
+  }, {
+    verifiedPeers: ["2"],
+    notice: { message: "Role swapped cleanly." }
+  }));
+  const notice = tetheringNotice(env);
+  assert.equal(notice.hidden, false);
+  assert.equal(notice.textContent, "Role swapped cleanly.");
+  assert.equal(notice.textContent.includes("undefined"), false);
+  assert.equal(notice.textContent.includes("Tether released"), false);
+
+  session.api.emit(baseSnapshot({
+    parent: { memberNumber: "2", name: "Alice", bondId: "bond:new" },
+    children: []
+  }, {
+    verifiedPeers: ["2"],
+    notice: { title: "Control transferred", message: "You are now the Puppet.", isError: false }
+  }));
+  assert.equal(tetheringNotice(env).textContent, "Control transferred: You are now the Puppet.");
+  mounted.unmount();
+});
+
+function createControlHarness() {
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.children = [];
+      this.parent = null;
+      this.attributes = {};
+      this.listeners = {};
+      this.className = "";
+      this.id = "";
+      this.hidden = false;
+      this.disabled = false;
+      this.textContent = "";
+      this.title = "";
+      this.type = "";
+      this.value = "";
+      this.dataset = {};
+      this.classList = { add() {}, remove() {} };
+    }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name]; }
+    addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); }
+    removeEventListener(type, handler) {
+      const list = this.listeners[type];
+      if (list) this.listeners[type] = list.filter(item => item !== handler);
+    }
+    dispatch(type, event = {}) {
+      for (const handler of [...(this.listeners[type] || [])]) {
+        handler({ target: this, preventDefault() {}, ...event });
+      }
+    }
+    click() {
+      if (this.disabled) return;
+      this.dispatch("click");
+    }
+    append(...nodes) { for (const node of nodes) this.appendChild(node); }
+    appendChild(node) {
+      if (node.parent) node.remove();
+      node.parent = this;
+      this.children.push(node);
+      return node;
+    }
+    replaceChildren(...nodes) {
+      for (const child of [...this.children]) child.parent = null;
+      this.children = [];
+      for (const node of nodes) this.appendChild(node);
+    }
+    remove() {
+      if (!this.parent) return;
+      this.parent.children = this.parent.children.filter(item => item !== this);
+      this.parent = null;
+    }
+    focus() {}
+  }
+
+  const head = new FakeElement("head");
+  const body = new FakeElement("body");
+  const workspace = new FakeElement("section");
+  const document = {
+    head,
+    body,
+    createElement(tag) { return new FakeElement(tag); },
+    getElementById(id) {
+      return [...head.children, ...body.children].find(node => node.id === id) || null;
+    }
+  };
+  let controlFeature = null;
+  let selectedId = "3";
+  const selectionHandlers = new Set();
+  const statusHandlers = new Set();
+  const window = {
+    console,
+    document,
+    PuppetClientPuppeteer: {
+      registerFeature(definition) {
+        if (definition && definition.id === "control") controlFeature = definition;
+        return () => { if (controlFeature === definition) controlFeature = null; };
+      }
+    }
+  };
+  const context = vm.createContext({ window, document, console, Math });
+  vm.runInContext(controlPanelSource, context, { filename: "UI/Control-Panel.js" });
+  const apiRef = {
+    getSelectedParticipant() {
+      return selectedId == null ? null : { id: selectedId, label: "Player " + selectedId, bonded: true };
+    },
+    getParticipants() {
+      return selectedId == null ? [] : [{ id: selectedId, label: "Player " + selectedId, bonded: true }];
+    },
+    onSelectionChange(handler) { selectionHandlers.add(handler); return () => selectionHandlers.delete(handler); },
+    onParticipantStatus(handler) { statusHandlers.add(handler); return () => statusHandlers.delete(handler); },
+    sendCommand() { return Promise.resolve({ ok: true }); },
+    getSetting() { return undefined; },
+    setSetting() {},
+    getControlSetting() { return undefined; },
+    setControlSetting() {},
+    getControlStatus() { return null; },
+    getControlState() { return null; },
+    getLibrary() { return null; },
+    setLibrary() {},
+    setStatus() {}
+  };
+  function emitSelection() {
+    const participant = apiRef.getSelectedParticipant();
+    for (const handler of [...selectionHandlers]) handler(participant);
+  }
+  function emitStatus() {
+    const participant = apiRef.getSelectedParticipant();
+    for (const handler of [...statusHandlers]) handler(participant);
+  }
+  function nodesByClass(name, scope = workspace) {
+    return collect(scope).filter(node =>
+      String(node.className || "").split(/\s+/).includes(name)
+    );
+  }
+  return {
+    window, document, workspace, apiRef,
+    get feature() { return controlFeature; },
+    get controlPanel() { return window.PuppetClientControlPanel; },
+    select(id) {
+      selectedId = id == null ? null : String(id);
+      emitSelection();
+    },
+    emitStatus,
+    nodesByClass,
+    setSelectedSilently(id) { selectedId = id == null ? null : String(id); }
+  };
+}
+
+test("Control workspace closes stale open control state when the selected Puppet changes or is removed", () => {
+  const env = createControlHarness();
+  assert.ok(env.feature, "Control feature registers");
+  assert.ok(env.controlPanel, "Control panel API is exposed");
+  let mountCount = 0;
+  let cleanupCount = 0;
+  env.controlPanel.registerControl({
+    id: "demo",
+    title: "Demo Control",
+    description: "Demo control for role-swap stale-state coverage.",
+    keywords: [],
+    mount(context, mountPoint) {
+      mountCount += 1;
+      const label = env.document.createElement("p");
+      label.textContent = "Demo mounted:" + (context.getSelectedParticipant()?.id || "none");
+      mountPoint.appendChild(label);
+      return () => { cleanupCount += 1; };
+    }
+  });
+  const unmount = env.feature.mount(env.apiRef, env.workspace);
+  assert.equal(env.nodesByClass("pc-control-target-name")[0].textContent, "Player 3");
+  const card = env.nodesByClass("pc-control-card")[0];
+  assert.ok(card, "registered control renders a card");
+  card.click();
+  assert.equal(mountCount, 1);
+  assert.equal(cleanupCount, 0);
+  const detail = env.nodesByClass("pc-control-detail")[0];
+  const index = env.nodesByClass("pc-control-index")[0];
+  assert.equal(detail.hidden, false);
+  assert.equal(index.hidden, true);
+  assert.ok(collect(detail).some(node => node.textContent === "Demo mounted:3"));
+
+  // A participant status update for the same selected Puppet keeps the open
+  // control mounted.
+  env.emitStatus();
+  assert.equal(cleanupCount, 0);
+  assert.equal(detail.hidden, false);
+
+  // Removing the selected Puppet (role swap/reconnect clears selection)
+  // cleans up the old control and returns to the catalogue.
+  env.select(null);
+  assert.equal(cleanupCount, 1);
+  assert.equal(detail.hidden, true);
+  assert.equal(index.hidden, false);
+  assert.equal(env.nodesByClass("pc-control-target-name")[0].textContent, "No Puppet selected");
+  assert.equal(collect(detail).some(node => node.textContent === "Demo mounted:3"), false);
+
+  // Changing to a different Puppet also clears the previous control state.
+  env.select("4");
+  assert.equal(env.nodesByClass("pc-control-target-name")[0].textContent, "Player 4");
+  env.nodesByClass("pc-control-card")[0].click();
+  assert.equal(mountCount, 2);
+  assert.equal(detail.hidden, false);
+  env.select("5");
+  assert.equal(cleanupCount, 2);
+  assert.equal(detail.hidden, true);
+  assert.equal(index.hidden, false);
+  assert.equal(env.nodesByClass("pc-control-target-name")[0].textContent, "Player 5");
+
+  unmount();
+  env.controlPanel.stop();
 });

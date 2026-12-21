@@ -23,6 +23,7 @@
         "getFeatureState", "setFeatureState", "removeFeatureState",
         "getControlSettings", "setControlSettings", "getControlLibrary", "setControlLibrary",
         "getImposedControls", "getImposedControl", "saveImposedControl", "removeImposedControl", "clearImposedControls",
+        "resetImposedControlsForPeer",
         "getRequestedControls", "getRequestedControl", "saveRequestedControl", "removeRequestedControl", "clearRequestedControls",
         "clearControlsForPeer", "getControlHistory", "appendControlHistory",
         "getActivityLog", "appendActivityLog", "getJournal", "appendJournal", "ackJournal", "getJournalHealth",

@@ -745,23 +745,6 @@
         }
       }
 
-      function pendingRollbackMatchesStore(rollback) {
-        if (!rollback) return false;
-        const record = storedRecord();
-        if (!record) return rollback.previousRevision === null;
-        if (rollback.previousRevision === null) return false;
-        if (record.revision !== rollback.previousRevision) return false;
-        if (rollback.previousPayload &&
-            JSON.stringify(record.payload) !== JSON.stringify(rollback.previousPayload)) {
-          return false;
-        }
-        if (rollback.relationshipId && record.relationshipId &&
-            record.relationshipId !== rollback.relationshipId) {
-          return false;
-        }
-        return true;
-      }
-
       // Native Bondage Club Safeword can restore its own saved pose while a
       // tether still exists. Release enforcement immediately, persist a
       // disabled tombstone when possible, and never reconcile the old lock back
@@ -1379,32 +1362,34 @@
 
       function onClear(payload, context) {
         updateIdentity(context);
-        const rollbackContext = !!(context && context.isRestore && !context.puppeteerId);
-        if (rollbackContext && pendingRollback && relationshipStillValid() &&
-            pendingRollbackMatchesStore(pendingRollback)) {
-          const previous = pendingRollback;
+        const resetContext = !!(context && context.isRestore && !context.puppeteerId);
+        if (resetContext && pendingRollback && isObject(pendingRollback.previousActive)) {
+          // Generic release/reset semantics: remove the forced pose effect as
+          // well as the lock. Do not depend on the old relationship still
+          // being valid (it is already gone during a role swap or untether).
+          const previousActive = pendingRollback.previousActive;
           pendingRollback = null;
-          if (isObject(previous.previousActive) &&
-              mappingSignature(effectiveMapping()) !== mappingSignature(previous.previousActive)) {
-            if (restoreActiveMapping(previous.previousActive)) {
-              if (ROOT.CurrentScreen === "ChatRoom" && typeof ROOT.ServerSend === "function") {
-                try {
-                  ROOT.ServerSend("ChatRoomCharacterPoseUpdate", { Pose: activePoseList() });
-                } catch (error) {
-                  console.warn("[Puppet Client Position Controller] Rolled-back pose sync failed.", error);
-                }
+          if (mappingSignature(effectiveMapping()) !== mappingSignature(previousActive) &&
+              restoreActiveMapping(previousActive)) {
+            if (ROOT.CurrentScreen === "ChatRoom" && typeof ROOT.ServerSend === "function") {
+              try {
+                ROOT.ServerSend("ChatRoomCharacterPoseUpdate", { Pose: activePoseList() });
+              } catch (error) {
+                console.warn("[Puppet Client Position Controller] Cleared-pose sync failed.", error);
               }
             }
+            if (typeof ROOT.CharacterLoadCanvas === "function") {
+              try { ROOT.CharacterLoadCanvas(playerCharacter()); } catch {}
+            }
           }
-          config = SHARED.sanitisePayload(previous.previousConfig || SHARED.defaultPayload());
-          setRuntimeState(config.lockEnabled ? "active" : "disabled", null, false);
-          lastResult = null;
-          lastReconcileFailure = null;
-          currentRevision = previous.previousRevision !== null ? previous.previousRevision : null;
-          writeControlPayload(context, config);
-          return snapshot();
         }
         pendingRollback = null;
+        if (resetContext) {
+          // A full restore/reset/role-swap release ends the old control
+          // identity as well as the lock and forced pose.
+          activePuppeteerId = null;
+          activeRelationshipId = null;
+        }
         config = SHARED.sanitisePayload(SHARED.defaultPayload());
         config.lockEnabled = false;
         setRuntimeState("disabled", null, false);

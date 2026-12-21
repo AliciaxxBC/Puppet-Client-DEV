@@ -266,3 +266,190 @@ test("an unrelated or wrong relationship sender cannot impose controls even if t
   assert.equal(env.store.getImposedControl("2", "sedate"), null);
   env.puppet.stop();
 });
+
+function controlRecord(overrides = {}) {
+  const record = {
+    schemaVersion: 1,
+    controlId: "sedate",
+    enabled: true,
+    puppetAccountId: "1",
+    puppeteerAccountId: "2",
+    relationshipId: "bond:r1",
+    revision: 1,
+    updatedAt: 1000,
+    updatedBy: "2",
+    source: "puppeteer",
+    status: "active",
+    payload: plain(VALID),
+    applied: true,
+    appliedAt: 1000,
+    lastError: null,
+    operationId: "op-initial",
+    ...overrides
+  };
+  return record;
+}
+
+test("role-swap reset persists disabled tombstones and history atomically and is idempotent", () => {
+  const env = createEnv();
+  env.store.saveImposedControl(controlRecord());
+  const first = env.store.resetImposedControlsForPeer("2", {
+    operationPrefix: "swap/tx 9",
+    transactionId: "tx-9",
+    updatedAt: 123456,
+    updatedBy: "1"
+  });
+  assert.deepEqual(plain(first), { reset: ["sedate"], unchanged: [] });
+  const tombstone = env.store.getImposedControl("2", "sedate");
+  assert.ok(tombstone, "the imposed record is retained, not deleted");
+  assert.equal(tombstone.enabled, false);
+  assert.equal(tombstone.status, "disabled");
+  assert.equal(tombstone.applied, false);
+  assert.equal(tombstone.appliedAt, null);
+  assert.equal(tombstone.lastError, null);
+  assert.deepEqual(plain(tombstone.payload), {});
+  assert.equal(tombstone.revision, 2);
+  assert.equal(tombstone.source, "restore");
+  assert.equal(tombstone.updatedAt, 123456);
+  assert.equal(tombstone.updatedBy, "1");
+  assert.equal(tombstone.operationId, "swap-tx-9-sedate-r2");
+  assert.match(tombstone.operationId, /^[A-Za-z0-9._:-]{1,200}$/);
+  assert.equal(tombstone.relationshipId, "bond:r1");
+  assert.equal(tombstone.puppetAccountId, "1");
+  assert.equal(tombstone.puppeteerAccountId, "2");
+
+  const history = env.store.getControlHistory();
+  assert.equal(history.length, 1);
+  const entry = history[0];
+  assert.equal(entry.id, "rswap-swap-tx-9-sedate-r2");
+  assert.equal(entry.ts, 123456);
+  assert.equal(entry.controlId, "sedate");
+  assert.equal(entry.puppet, "1");
+  assert.equal(entry.puppeteer, "2");
+  assert.equal(entry.relationshipId, "bond:r1");
+  assert.equal(entry.revision, 2);
+  assert.equal(entry.enabled, false);
+  assert.equal(entry.action, "reset");
+  assert.equal(entry.status, "disabled");
+  assert.equal(entry.operationId, tombstone.operationId);
+
+  const snapshotAfterFirst = env.snapshot();
+  const syncAfterFirst = env.syncCalls();
+  const second = env.store.resetImposedControlsForPeer("2", {
+    operationPrefix: "swap/tx 9", transactionId: "tx-9", updatedAt: 999999
+  });
+  assert.deepEqual(plain(second), { reset: [], unchanged: ["sedate"] });
+  assert.equal(env.store.getImposedControl("2", "sedate").revision, 2);
+  assert.equal(env.store.getControlHistory().length, 1, "no duplicate history entry");
+  assert.equal(env.snapshot().revision, snapshotAfterFirst.revision,
+    "idempotent second reset does not bump account data revision");
+  assert.equal(env.syncCalls(), syncAfterFirst, "idempotent second reset does not sync");
+  env.puppet.stop();
+});
+
+test("role-swap reset keeps unrelated controls, requested state, libraries, settings and account data intact", () => {
+  const env = createEnv();
+  env.store.saveImposedControl(controlRecord());
+  env.store.saveImposedControl(controlRecord({
+    controlId: "luck", puppetAccountId: "1", puppeteerAccountId: "3",
+    relationshipId: "bond:r3", payload: { enabled: true }, operationId: "op-luck"
+  }));
+  env.store.saveRequestedControl(controlRecord({
+    puppetAccountId: "2", puppeteerAccountId: "1", relationshipId: "bond:r1",
+    operationId: "op-requested"
+  }));
+  env.store.setControlLibrary("text-overlay", { items: [{ id: "saved", text: "keep me" }] });
+  env.store.setControlSettings("type", "2", { strict: true, speed: 5 });
+  env.store.flush();
+  env.store.setFeatureState("preferences", { theme: "aubergine" });
+  env.store.setPanelPositions({ x: 12, y: 34 });
+  env.store.flush();
+  const peerRecord = plain(env.store.getRelationshipRecord());
+  peerRecord.memberNumber = "3";
+  peerRecord.parent = null;
+  peerRecord.children = [];
+  env.store.savePeerRecord("3", peerRecord);
+
+  const before = env.snapshot();
+  const result = env.store.resetImposedControlsForPeer("2", { transactionId: "tx-preserve" });
+  assert.deepEqual(plain(result), { reset: ["sedate"], unchanged: [] });
+  const after = env.snapshot();
+  assert.deepEqual(plain(after.controlRequests), plain(before.controlRequests),
+    "requested controls are not deleted by the tombstone reset");
+  assert.deepEqual(plain(after.libraries), plain(before.libraries));
+  assert.deepEqual(plain(after.controlSettings), plain(before.controlSettings));
+  assert.deepEqual(plain(after.features), plain(before.features));
+  assert.deepEqual(plain(after.relationship), plain(before.relationship));
+  assert.deepEqual(plain(after.peers), plain(before.peers));
+  assert.deepEqual(plain(after.panelPositions), plain(before.panelPositions));
+  assert.deepEqual(plain(after.journal), plain(before.journal));
+  assert.deepEqual(plain(after.controls["3"]), plain(before.controls["3"]),
+    "another Puppeteer's imposed controls are untouched");
+  assert.equal(env.store.getImposedControl("3", "luck").enabled, true);
+  assert.equal(env.store.getImposedControl("3", "luck").payload.enabled, true);
+  assert.equal(env.store.getRequestedControl("2", "sedate").enabled, true);
+  assert.equal(env.store.getControlHistory().length, 1);
+  env.puppet.stop();
+});
+
+test("role-swap reset rolls back all tombstones and history when account sync fails", () => {
+  const env = createEnv();
+  env.store.saveImposedControl(controlRecord());
+  env.store.saveImposedControl(controlRecord({
+    controlId: "luck", puppetAccountId: "1", puppeteerAccountId: "3",
+    relationshipId: "bond:r3", payload: { enabled: true }, operationId: "op-luck"
+  }));
+  const before = env.snapshot();
+  const syncBefore = env.syncCalls();
+  env.setFailures(3);
+  assert.throws(() => env.store.resetImposedControlsForPeer("2", { transactionId: "tx-fail" }),
+    /simulated account sync failure/);
+  const afterFailure = env.snapshot();
+  assert.deepEqual(plain(afterFailure.controls), plain(before.controls),
+    "failed sync leaves all control records unchanged");
+  assert.deepEqual(plain(afterFailure.controlHistory), plain(before.controlHistory),
+    "failed sync leaves history unchanged");
+  assert.equal(env.snapshot().revision, before.revision);
+  assert.equal(env.store.getImposedControl("2", "sedate").enabled, true);
+  assert.equal(env.store.getImposedControl("2", "sedate").payload.blockCommunication, true);
+  assert.equal(env.store.getControlHistory().length, 0);
+  assert.equal(env.syncCalls(), syncBefore + 3, "all configured sync attempts ran before rollback");
+  env.setFailures(0);
+  assert.deepEqual(plain(env.store.resetImposedControlsForPeer("2", { transactionId: "tx-fail" })),
+    { reset: ["sedate"], unchanged: [] });
+  assert.equal(env.store.getImposedControl("2", "sedate").enabled, false);
+  assert.equal(env.store.getControlHistory().length, 1);
+  env.puppet.stop();
+});
+
+test("role-swap reset is a no-op for invalid or missing peers and converts disabled records with active payloads", () => {
+  const env = createEnv();
+  env.store.saveImposedControl(controlRecord());
+  const before = env.snapshot();
+  const syncBefore = env.syncCalls();
+  for (const peer of ["not-a-member", "0", "1", "99", null]) {
+    assert.deepEqual(plain(env.store.resetImposedControlsForPeer(peer, { transactionId: "noop" })),
+      { reset: [], unchanged: [] });
+  }
+  assert.equal(env.snapshot().revision, before.revision);
+  assert.equal(env.syncCalls(), syncBefore);
+
+  env.store.saveImposedControl(controlRecord({
+    controlId: "luck", puppetAccountId: "1", puppeteerAccountId: "3",
+    relationshipId: "bond:r3", enabled: false, status: "disabled",
+    payload: { enabled: true }, applied: false, appliedAt: null,
+    lastError: null, operationId: "op-disabled-stale"
+  }));
+  const result = env.store.resetImposedControlsForPeer("3", {
+    operationPrefix: "", transactionId: "tx-disabled", updatedAt: 555
+  });
+  assert.deepEqual(plain(result), { reset: ["luck"], unchanged: [] });
+  const cleaned = env.store.getImposedControl("3", "luck");
+  assert.equal(cleaned.enabled, false);
+  assert.equal(cleaned.status, "disabled");
+  assert.deepEqual(plain(cleaned.payload), {});
+  assert.equal(cleaned.revision, 2);
+  assert.equal(cleaned.operationId, "swap-tx-disabled-luck-r2");
+  assert.equal(env.store.getControlHistory().length, 1);
+  env.puppet.stop();
+});

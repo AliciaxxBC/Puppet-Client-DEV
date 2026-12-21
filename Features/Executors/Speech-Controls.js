@@ -196,6 +196,8 @@
         unregisterCommands.push(Puppet.registerCommand("speech-controls.clear", () => {
           config = RULES.defaultConfig();
           engine = RULES.createEngine(config);
+          operations.clear();
+          recentFeedback.clear();
           return { cleared: true };
         }, {
           controlId: "speech-controls",

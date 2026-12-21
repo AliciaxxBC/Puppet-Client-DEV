@@ -7,6 +7,7 @@
   const puppeteer=ROOT.PuppetClientPuppeteer;
   let unregisterFeature=null, activeControl=null, activeCleanup=null, api=null;
   let featureApi=null, indexView=null, detailView=null, grid=null, gridScroll=null, search=null;
+  let lastSelectedId=null;
   let optionalLoading=false, optionalError="";
   function loadOptionalControls(force=false){
     if(optionalLoading||controls.size)return;
@@ -29,6 +30,9 @@
   function updateTarget(){
     if(!targetNameEl)return;
     const p=selected();
+    const nextSelectedId=p&&p.id!=null?String(p.id):null;
+    const selectionChanged=lastSelectedId!==nextSelectedId;
+    lastSelectedId=nextSelectedId;
     if(p){
       targetNameEl.textContent=p.label||p.id;
       targetMetaEl.textContent="Player ID "+p.id+" · "+(p.bonded?"Verified connection":"Tether not verified");
@@ -41,6 +45,10 @@
       targetPillEl.className="pc-pill pc-pill--muted";
     }
     if(targetNameEl.title!==undefined)targetNameEl.title=targetNameEl.textContent||"";
+    // An open control is bound to the previously selected Puppet. If the
+    // selection is removed or changes (for example after a role swap), close
+    // it so the old Puppet's control state is not left on screen.
+    if(selectionChanged && activeControl) close();
   }
   function render(){
     if(!grid)return;
@@ -193,11 +201,11 @@
     const targetPanel=make("section","pc-card pc-control-target-panel");
     const targetTop=make("div","pc-control-target-top");
     targetTop.append(make("span","pc-kicker","Current target"));
-    targetPillEl=make("span","No target","pc-pill pc-pill--muted");
+    targetPillEl=make("span","pc-pill pc-pill--muted","No target");
     targetPillEl.dataset.targetState="";
     targetTop.appendChild(targetPillEl);
-    targetNameEl=make("div","No Puppet selected","pc-control-target-name");
-    targetMetaEl=make("p","Select a Puppet on Dashboard or in Tethering.","pc-control-target-meta");
+    targetNameEl=make("div","pc-control-target-name","No Puppet selected");
+    targetMetaEl=make("p","pc-control-target-meta","Select a Puppet on Dashboard or in Tethering.");
     targetMetaEl.setAttribute("aria-live","polite");
     targetPanel.append(targetNameEl,targetMetaEl,targetTop);
     search=make("input","pc-control-search");search.type="search";search.placeholder="Search controls…";search.setAttribute("aria-label","Search controls");search.addEventListener("input",render);search.addEventListener("keydown",event=>{if(event&&event.key==="Escape"&&search.value){search.value="";render();}});
@@ -215,10 +223,11 @@
     detailHead.append(backButton,detailTitle,detailDescription);
     detailBody=make("div","pc-control-detail-inner");
     detailView.append(detailHead,detailBody);workspace.append(indexView,detailView);
+    lastSelectedId=null;
     updateTarget();render();
     const off=apiRef.onSelectionChange(updateTarget);
     const offStatus=apiRef.onParticipantStatus?.(updateTarget);
-    return()=>{close();off?.();offStatus?.();style.remove();workspace.classList?.remove?.("pc-control-workspace");featureApi=null;indexView=detailView=grid=gridScroll=search=detailBody=detailTitle=detailDescription=targetNameEl=targetMetaEl=targetPillEl=backButton=null;};
+    return()=>{close();off?.();offStatus?.();style.remove();workspace.classList?.remove?.("pc-control-workspace");featureApi=null;lastSelectedId=null;indexView=detailView=grid=gridScroll=search=detailBody=detailTitle=detailDescription=targetNameEl=targetMetaEl=targetPillEl=backButton=null;};
   }
   function registerControl(def){
     if(!def||typeof def.id!=="string"||!/^[a-z0-9][a-z0-9._-]*$/i.test(def.id))throw new TypeError("Control requires a valid id.");

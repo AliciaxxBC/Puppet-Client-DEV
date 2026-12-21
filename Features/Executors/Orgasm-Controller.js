@@ -833,6 +833,11 @@
 
       function onClear(payload, context) {
         updateActivePuppeteer(context);
+        // Restore/role-swap clears are not addressed to the old Puppeteer.
+        if (context && context.isRestore && !context.puppeteerId) {
+          activePuppeteerId = null;
+          activeRelationshipId = null;
+        }
         if (pending) finishPending("cancelled", "The orgasm request was cancelled.");
         clearPendingTimeout();
         closePopup();

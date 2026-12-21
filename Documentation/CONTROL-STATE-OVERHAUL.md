@@ -52,7 +52,7 @@ This document records the control-state architecture, audit findings, authority 
 | Release (authorised Puppeteer) | Ended for that pair | Cleared for that pair only; runtime reset; unrelated puppets kept |
 | Safeword (Puppet) | Ended for that pair | Cleared; runtime reset |
 | Dom Client block | Tether preserved; Dom commands blocked | Cleared for that pair and runtime reset |
-| Legitimate transfer/swap | Old pair replaced with new bond ID | Old controller records do not authorise the new relationship; mismatch clears on reconciliation |
+| Legitimate transfer/swap | Old pair replaced with new bond ID; roles exchange | On successful completion, original Puppet's previously imposed controls are reset to OFF through the central registry and persisted as disabled tombstones (empty payload, revision + 1, reset history) so they cannot return after relog; original Puppeteer is not reset; libraries/control settings/account data preserved; failed/cancelled swaps leave controls unchanged |
 | One-sided stale record removed by reconciliation | Pair ended | Cleared for that pair |
 
 ## Stage 1 — Storage foundation (complete)
@@ -66,6 +66,8 @@ All existing controls use metadata registration: `luck`, `blindness`, `sedate` (
 ## Stage 3 — Reliable delivery and lifecycle (complete)
 
 The Puppeteer persists a requested record before sending. Control commands are queued as durable Session journal entries (`ctrl-<requestId>`) carrying the exact packet, and retry through existing room/beep routing until acknowledged. Exact replay is idempotent via `operationId`; stale revisions are rejected; superseded queued requests are cancelled. Release, Safeword, Dom Client block and one-sided reconciliation clear only that relationship's controls, cancel its queued controls and reset its runtime enforcement (after capturing its records and before deleting them from storage). Temporary disconnects and room changes preserve controls.
+
+Task 28 role-swap reset: successful Transfer Control completion calls the central `Puppet-Core.resetControlsForRoleSwap` on the original Puppet only. It enumerates all registered controls via command metadata plus persisted/applied IDs, bumps a control epoch, persists OFF tombstones atomically (`Storage.resetImposedControlsForPeer`), and invokes each control's generic clear/default reset (including strict Type, Orgasm lock/permission/timer, Position lock/pose restore, Blindness timers/overlays, Text Overlay/Watermark, Speech, Words, Sedate, Luck) so future registered controls participate automatically. In-flight commands that finish after the epoch or relationship change reset runtime to OFF and respond `ROLE_CHANGED` without persisting. Session retires old-role requested controls, queued control commands, pending timers/requests, action gates and handshake state on both sides; old tombstones remain disabled with higher revisions so reconnect/relog cannot restore them. Unrelated data and the original Puppeteer's configuration are untouched.
 
 ## Stage 4 — UI diagnostics and adversarial tests (complete)
 

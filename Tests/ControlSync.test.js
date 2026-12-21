@@ -18,7 +18,30 @@ function plain(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
-function createPuppeteerHarness() {
+function createTimerTracker() {
+  const scheduled = new Map();
+  const setTimeoutTracked = (fn, ms, ...args) => {
+    const id = setTimeout(() => {
+      scheduled.delete(id);
+      fn(...args);
+    }, ms);
+    scheduled.set(id, { fn, ms });
+    return id;
+  };
+  const clearTimeoutTracked = id => {
+    scheduled.delete(id);
+    clearTimeout(id);
+  };
+  return {
+    setTimeout: setTimeoutTracked,
+    clearTimeout: clearTimeoutTracked,
+    scheduled,
+    count: () => scheduled.size
+  };
+}
+
+function createPuppeteerHarness(options = {}) {
+  const timers = createTimerTracker();
   const player = { MemberNumber: 1, ExtensionSettings: {} };
   const window = {
     console,
@@ -28,7 +51,10 @@ function createPuppeteerHarness() {
     PuppetClientAccountStore: null,
     PuppetBondSession: null
   };
-  const context = vm.createContext({ window, console, Date, Math, setTimeout, clearTimeout });
+  const context = vm.createContext({
+    window, console, Date, Math,
+    setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout
+  });
   vm.runInContext(sources.layers, context, { filename: "Core/Layers.js" });
   vm.runInContext(sources.controls, context, { filename: "Core/Control-State.js" });
   vm.runInContext(sources.storage, context, { filename: "Core/Storage.js" });
@@ -64,7 +90,11 @@ function createPuppeteerHarness() {
       return journal.delete("ctrl-" + requestId);
     }
   };
-  const puppeteer = window.PuppetClientPuppeteerCore.create({ id: "1" });
+  const puppeteer = window.PuppetClientPuppeteerCore.create({
+    id: "1",
+    ...(Number.isFinite(options.requestTimeoutMs)
+      ? { requestTimeoutMs: options.requestTimeoutMs } : {})
+  });
   // Expose a minimal DOM only for cleanup after UI construction was skipped.
   context.document = { getElementById: () => null };
   const responses = [];
@@ -75,9 +105,21 @@ function createPuppeteerHarness() {
     { memberNumber: "2", name: "Puppet Two" },
     { memberNumber: "3", name: "Puppet Three" }
   ]);
+  // Complete the initial control-state sync requests so each focused test
+  // starts with only the timers it creates itself.
+  for (const packet of sent.filter(item => item.command === "controlState.get")) {
+    assert.ok(handler);
+    handler({
+      protocol: "PUPPET/1", version: 1, kind: "response", from: packet.to, to: "1",
+      requestId: packet.requestId, feature: "control-sync", command: "controlState.get",
+      status: "ok", result: { controls: [] }
+    });
+  }
+  responses.length = 0;
   sent.length = 0;
   return {
     window, store, puppeteer, sent, responses, journal, acked, cancelled, transportState,
+    timers, timerCount: () => timers.count(),
     deliver(packet) {
       assert.ok(handler);
       handler({ protocol: "PUPPET/1", version: 1, ...packet });
@@ -220,5 +262,285 @@ test("cancelling pending controls for an ended tether keeps another Puppet's que
   assert.equal(env.journal.has("ctrl-" + three), true, "other Puppet queue remains");
   assert.ok(env.responses.some(message => message.requestId === two && message.status === "error" &&
     message.error.code === "RELATIONSHIP_ENDED"));
+  env.stop();
+});
+
+function fireScheduledTimers(env) {
+  for (const [id, entry] of [...env.timers.scheduled]) {
+    env.timers.scheduled.delete(id);
+    clearTimeout(id);
+    entry.fn();
+  }
+}
+
+test("retirePeerForRoleSwap cancels old peer timers, queued controls and stale responses only", () => {
+  const env = createPuppeteerHarness({ requestTimeoutMs: 30 });
+  const selections = [];
+  env.puppeteer.onSelectionChange(participant => selections.push(participant ? participant.id : null));
+  assert.equal(env.puppeteer.selectParticipant("2"), true);
+  assert.equal(env.puppeteer.getSelectedParticipant().id, "2");
+  const two = env.puppeteer.sendCommand("luck.set", { enabled: true, luck: 25 }, "2");
+  const three = env.puppeteer.sendCommand("luck.set", { enabled: true, luck: 75 }, "3");
+  assert.equal(env.puppeteer.syncControlsForParticipant("2", true), true);
+  const syncTwo = env.sent.filter(packet => packet.command === "controlState.get" && packet.to === "2").at(-1);
+  assert.ok(syncTwo);
+  assert.equal(env.journal.has("ctrl-" + two), true);
+  assert.equal(env.journal.has("ctrl-" + three), true);
+  assert.equal(env.timerCount(), 3, "two command timeouts and one control sync timeout are pending");
+  const before = env.responses.length;
+
+  assert.equal(env.puppeteer.retirePeerForRoleSwap("2", { transactionId: "tx-swap" }), true);
+  assert.equal(env.puppeteer.getSelectedParticipant(), null, "old peer selection is cleared");
+  assert.equal(selections.at(-1), null);
+  assert.equal(env.timerCount(), 1, "old peer command and sync timers were cleared");
+  assert.equal(env.journal.has("ctrl-" + two), false, "old peer queued control is cancelled");
+  assert.equal(env.journal.has("ctrl-" + three), true, "other peer queue is preserved");
+  assert.equal(env.cancelled.filter(item => item.requestId === two).length, 1,
+    "queued control is cancelled once for the old peer");
+  assert.equal(env.cancelled.some(item => item.requestId === three), false);
+  const cancelledResponses = env.responses.slice(before).filter(message => message.requestId === two);
+  assert.equal(cancelledResponses.length, 1);
+  assert.equal(cancelledResponses[0].status, "error");
+  assert.equal(cancelledResponses[0].error.code, "ROLE_SWAPPED");
+  assert.equal(env.responses.slice(before).some(message => message.requestId === syncTwo.requestId), false,
+    "internal control sync cancellation does not emit a stale timeout or error response");
+
+  // Late confirmations and control snapshots for the retired role are ignored.
+  env.deliver({
+    kind: "response", from: "2", to: "1", requestId: two, feature: "", command: "luck.set",
+    status: "ok", result: { enabled: true, luck: 25 }, controlId: "luck",
+    controlRevision: 1, relationshipId: "bond:out"
+  });
+  env.deliver({
+    kind: "response", from: "2", to: "1", requestId: syncTwo.requestId,
+    feature: "control-sync", command: "controlState.get", status: "ok",
+    result: {
+      relationshipId: "bond:out", puppetAccountId: "2",
+      controls: [{ controlId: "luck", enabled: true, revision: 9, status: "active",
+        payload: { enabled: true, luck: 99 }, applied: true, appliedAt: 10, updatedAt: 10,
+        operationId: "late-sync" }]
+    }
+  });
+  assert.equal(env.store.getRequestedControl("2", "luck").status, "pending");
+  assert.equal(env.store.getRequestedControl("2", "luck").revision, 1);
+  assert.equal(env.acked.length, 0, "late response does not acknowledge a cancelled journal entry");
+
+  // Clearing the old sync throttle permits immediate resync for the new role.
+  env.sent.length = 0;
+  assert.equal(env.puppeteer.syncControlsForParticipant("2", false), true);
+  const resync = env.sent.find(packet => packet.command === "controlState.get");
+  assert.ok(resync && resync.requestId !== syncTwo.requestId);
+
+  fireScheduledTimers(env);
+  assert.equal(env.responses.some(message => message.requestId === two && message.status === "timeout"), false,
+    "old command timeout never fires after retirement");
+  assert.equal(env.responses.some(message => message.requestId === syncTwo.requestId && message.status === "timeout"), false,
+    "old control sync timeout never fires after retirement");
+  assert.equal(env.responses.some(message => message.requestId === three && message.status === "timeout"), true,
+    "other peer's command timeout still fires");
+  env.stop();
+  assert.equal(env.timerCount(), 0, "no pending timers remain after stop");
+});
+
+test("retirePeerForRoleSwap keeps another selected Puppet and its pending control intact", () => {
+  const env = createPuppeteerHarness({ requestTimeoutMs: 1000 });
+  assert.equal(env.puppeteer.selectParticipant("3"), true);
+  const two = env.puppeteer.sendCommand("luck.set", { enabled: true, luck: 10 }, "2");
+  const three = env.puppeteer.sendCommand("luck.set", { enabled: true, luck: 20 }, "3");
+  assert.equal(env.timerCount(), 2);
+  assert.equal(env.puppeteer.retirePeerForRoleSwap("2"), true);
+  assert.equal(env.puppeteer.getSelectedParticipant().id, "3", "another target stays selected");
+  assert.equal(env.journal.has("ctrl-" + two), false);
+  assert.equal(env.journal.has("ctrl-" + three), true);
+  assert.equal(env.timerCount(), 1, "only the other Puppet's pending timeout remains");
+  assert.equal(env.puppeteer.retirePeerForRoleSwap(""), false);
+  env.stop();
+});
+
+function createUiHarness() {
+  function matchesSelector(node, selector) {
+    if (selector === "button[data-feature]") {
+      return node.tagName === "BUTTON" && node.dataset && node.dataset.feature !== undefined;
+    }
+    if (selector.startsWith("[aria-label=")) {
+      const expected = selector.slice("[aria-label='".length, -2);
+      return node.attributes && node.attributes["aria-label"] === expected;
+    }
+    const attributeMatch = selector.match(/^([a-z0-9]+)\[([a-z0-9-]+)\]$/i);
+    if (attributeMatch) {
+      return node.tagName === attributeMatch[1].toUpperCase() &&
+        node.getAttribute(attributeMatch[2]) !== undefined;
+    }
+    if (selector.startsWith("[data-")) {
+      const key = selector.slice(1, -1).replace(/^data-/, "");
+      return !!node.dataset && node.dataset[key] !== undefined;
+    }
+    if (selector.startsWith("#")) return node.id === selector.slice(1);
+    if (selector.startsWith(".")) return String(node.className || "").split(" ").includes(selector.slice(1));
+    return node.tagName === selector.toUpperCase();
+  }
+  function walk(node, output = []) {
+    output.push(node);
+    for (const child of node.children || []) walk(child, output);
+    return output;
+  }
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.children = [];
+      this.parent = null;
+      this.attributes = {};
+      this.listeners = {};
+      this.className = "";
+      this.id = "";
+      this.hidden = false;
+      this.disabled = false;
+      this.textContent = "";
+      this.title = "";
+      this.type = "";
+      this.dataset = {};
+      this.style = {};
+      this.tabIndex = 0;
+      this.offsetWidth = 0;
+      this.offsetHeight = 0;
+      const self = this;
+      this.classList = {
+        toggle(name, value) {
+          const set = new Set(String(self.className || "").split(" ").filter(Boolean));
+          if (value === undefined ? !set.has(name) : value) set.add(name);
+          else set.delete(name);
+          self.className = [...set].join(" ");
+        }
+      };
+    }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name]; }
+    addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); }
+    removeEventListener(type, handler) {
+      const list = this.listeners[type];
+      if (list) this.listeners[type] = list.filter(item => item !== handler);
+    }
+    dispatch(type, event = {}) {
+      for (const handler of [...(this.listeners[type] || [])]) {
+        handler({ target: this, preventDefault() {}, ...event });
+      }
+    }
+    click() { if (!this.disabled) this.dispatch("click"); }
+    append(...nodes) { for (const node of nodes) this.appendChild(node); }
+    appendChild(node) {
+      if (node.parent) node.remove();
+      node.parent = this;
+      this.children.push(node);
+      return node;
+    }
+    replaceChildren(...nodes) {
+      for (const child of [...this.children]) child.parent = null;
+      this.children = [];
+      for (const node of nodes) this.appendChild(node);
+    }
+    remove() {
+      if (!this.parent) return;
+      this.parent.children = this.parent.children.filter(item => item !== this);
+      this.parent = null;
+    }
+    querySelectorAll(selector) {
+      return walk(this).filter(node => node !== this && matchesSelector(node, selector));
+    }
+    querySelector(selector) {
+      return walk(this).find(node => node !== this && matchesSelector(node, selector)) || null;
+    }
+    get firstChild() { return this.children[0] || null; }
+    get lastChild() { return this.children[this.children.length - 1] || null; }
+    closest() { return null; }
+    focus() {}
+    setPointerCapture() {}
+    getBoundingClientRect() { return { left: 0, top: 0 }; }
+  }
+
+  const timers = createTimerTracker();
+  const head = new FakeElement("head");
+  const body = new FakeElement("body");
+  const document = {
+    head, body, documentElement: head,
+    createElement(tag) { return new FakeElement(tag); },
+    getElementById(id) {
+      return [...walk(body), ...walk(head)].find(node => node.id === id) || null;
+    }
+  };
+  const window = {
+    console, document,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    Player: { MemberNumber: "1" },
+    innerWidth: 1200, innerHeight: 800,
+    Date, Math,
+    setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+    PuppetClientLayers: {},
+    PuppetClientPuppeteer: { placeholder: true },
+    addEventListener() {}, removeEventListener() {}
+  };
+  const context = vm.createContext({
+    window, document, console, Date, Math,
+    setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+    innerWidth: 1200, innerHeight: 800,
+    addEventListener() {}, removeEventListener() {}
+  });
+  vm.runInContext(sources.puppeteer, context, { filename: "Core/Puppeteer-Core.js" });
+  const actions = [];
+  const sent = [];
+  let handler = null;
+  window.PuppetBondSession = {
+    handleAction(input) { actions.push(plain(input)); return { ok: true }; }
+  };
+  const transport = {
+    subscribe(fn) { handler = fn; return () => { if (handler === fn) handler = null; }; },
+    send(packet) { sent.push(plain(packet)); return true; }
+  };
+  const puppeteer = window.PuppetClientPuppeteerCore.create({ id: "1" });
+  puppeteer.setAuthorization(id => id === "2" || id === "3");
+  puppeteer.attachTransport(transport);
+  puppeteer.syncBondedParticipants([
+    { memberNumber: "2", name: "Puppet Two" },
+    { memberNumber: "3", name: "Puppet Three" }
+  ]);
+  const buttons = () => body.querySelectorAll("button");
+  return {
+    window, body, document, puppeteer, sent, actions, timers,
+    timerCount: () => timers.count(),
+    buttons,
+    findButton: titleStart => buttons().find(button => String(button.title || "").startsWith(titleStart)) || null,
+    stop() { puppeteer.stop(); }
+  };
+}
+
+test("retirePeerForRoleSwap clears only the old peer's action gate and stops stale countdown callbacks", () => {
+  const env = createUiHarness();
+  assert.equal(env.puppeteer.selectParticipant("2"), true);
+  const swapTwo = env.findButton("Transfer control of Puppet Two");
+  const releaseThree = env.findButton("Release Puppet Three");
+  assert.ok(swapTwo && releaseThree);
+  swapTwo.click();
+  releaseThree.click();
+  assert.equal(swapTwo.disabled, true);
+  assert.equal(releaseThree.disabled, true);
+  assert.match(swapTwo.textContent, /^Transfer Control \(/);
+  assert.match(releaseThree.textContent, /^Release \(/);
+  assert.equal(env.timerCount(), 1, "one shared gate tick timer is scheduled");
+
+  assert.equal(env.puppeteer.retirePeerForRoleSwap("2", { transactionId: "tx-swap" }), true);
+  assert.equal(env.puppeteer.getSelectedParticipant(), null, "selected old peer is cleared");
+  assert.equal(swapTwo.disabled, false, "old peer gate button is reset");
+  assert.equal(swapTwo.textContent, "Transfer Control");
+  assert.equal(env.timerCount(), 1, "another Puppet's countdown keeps the tick timer alive");
+  const remainingRelease = env.findButton("Release Puppet Three");
+  assert.ok(remainingRelease && remainingRelease.disabled === true);
+  assert.match(remainingRelease.textContent, /^Release \(/);
+  assert.equal(env.actions.length, 0, "cancelled countdown never runs its old action");
+
+  assert.equal(env.puppeteer.retirePeerForRoleSwap("3"), true);
+  assert.equal(env.timerCount(), 0, "retiring the last gate stops the shared tick timer");
+  const resetRelease = env.findButton("Release Puppet Three");
+  assert.ok(resetRelease && resetRelease.disabled === false);
+  assert.equal(resetRelease.textContent, "Release");
+  assert.equal(env.actions.length, 0);
   env.stop();
 });

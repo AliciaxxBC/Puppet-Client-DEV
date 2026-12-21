@@ -25,6 +25,9 @@
     let transport = null;
     let unsubscribe = null;
     let active = true;
+    // Incremented whenever controls are reset for a relationship change. Any
+    // command that started under an older epoch must not persist or reply ok.
+    let controlEpoch = 0;
     const authorizePuppeteer = typeof options.authorizePuppeteer === "function"
       ? options.authorizePuppeteer : () => false;
     const Controls = ROOT.PuppetClientControls || null;
@@ -58,6 +61,10 @@
         controlRevision: options.controlRevision === undefined ? null : options.controlRevision,
         relationshipId: options.relationshipId || null,
         controlPayload: payload,
+        resetReason: options.resetReason || null,
+        previousPuppeteerId: options.previousPuppeteerId
+          ? String(options.previousPuppeteerId) : null,
+        transactionId: options.transactionId ? String(options.transactionId) : null,
         markControlInactive: typeof options.markInactive === "function"
           ? options.markInactive : () => {},
         respond: () => false
@@ -75,6 +82,9 @@
     }
 
     function effectiveEnabled(controlId, payload, action) {
+      if (Controls && typeof Controls.effectiveEnabled === "function") {
+        return Controls.effectiveEnabled(controlId, payload, action);
+      }
       if (action === "clear") return false;
       const data = payload && typeof payload === "object" ? payload : {};
       if (controlId === "luck") return data.enabled === true;
@@ -101,13 +111,125 @@
       return action === "set";
     }
 
-    async function resetControlRuntime(controlId, previousRecord = null) {
+    // Every registered control participates in a role-swap reset through the
+    // same command metadata used by normal persistence. New controls need no
+    // transfer-specific code: register a set/clear command with a controlId.
+    function registeredControlIds() {
+      const ids = new Set();
+      for (const [name, entry] of commands.entries()) {
+        if (!Controls || typeof Controls.classifyCommand !== "function") continue;
+        let spec = null;
+        try { spec = Controls.classifyCommand(name, entry.metadata || {}); }
+        catch { spec = null; }
+        if (spec && spec.controlId && spec.action !== "get") ids.add(spec.controlId);
+      }
+      return [...ids];
+    }
+
+    function roleSwapOperationPrefix(transactionId, reason) {
+      const raw = "swap-" + String(transactionId || reason || "role-swap");
+      return raw.replace(/[^A-Za-z0-9._:-]/g, "-").slice(0, 80) || "swap-role-swap";
+    }
+
+    function roleSwapHistoryId(prefix, controlId) {
+      return ("rswap-" + prefix + "-" + controlId)
+        .replace(/[^A-Za-z0-9._:-]/g, "-").slice(0, 200);
+    }
+
+    // Compatibility fallback for minimal/mock stores without the atomic batch
+    // helper from Storage. Real storage saves all tombstones in one mutation.
+    function persistRoleSwapTombstonesFallback(store, previousPuppeteerId, records, options) {
+      const own = memberNumber(store.memberNumber) || puppetId;
+      let persisted = true;
+      for (const record of Object.values(records || {})) {
+        if (!record || typeof record.controlId !== "string") continue;
+        if (record.enabled === false && record.status === "disabled" &&
+            record.applied === false && record.payload &&
+            typeof record.payload === "object" && !Array.isArray(record.payload) &&
+            Object.keys(record.payload).length === 0) {
+          continue;
+        }
+        try {
+          const revision = Number(record.revision || 0) + 1;
+          const operationId = (options.prefix + "-" + record.controlId + "-" + revision)
+            .replace(/[^A-Za-z0-9._:-]/g, "-").slice(0, 200);
+          const tombstone = {
+            ...clonePayload(record),
+            revision,
+            enabled: false,
+            status: "disabled",
+            applied: false,
+            appliedAt: null,
+            lastError: null,
+            updatedAt: options.updatedAt,
+            updatedBy: own,
+            source: "restore",
+            payload: {},
+            operationId
+          };
+          store.saveImposedControl(tombstone);
+          if (typeof store.appendControlHistory === "function") {
+            try {
+              store.appendControlHistory({
+                id: roleSwapHistoryId(options.prefix, record.controlId),
+                ts: options.updatedAt,
+                controlId: record.controlId,
+                puppet: own,
+                puppeteer: previousPuppeteerId,
+                relationshipId: record.relationshipId,
+                revision,
+                enabled: false,
+                action: "reset",
+                status: "disabled",
+                operationId
+              });
+            } catch (historyError) {
+              console.warn("[Puppet Client] Role-swap control history could not be recorded.", historyError);
+            }
+          }
+        } catch (error) {
+          persisted = false;
+          console.warn("[Puppet Client] Could not persist a role-swap control tombstone for '" + record.controlId + "'.", error);
+        }
+      }
+      return persisted;
+    }
+
+    function persistRoleSwapTombstones(store, previousPuppeteerId, records, transactionId, reason) {
+      if (!store) return false;
+      const updatedAt = Date.now();
+      const prefix = roleSwapOperationPrefix(transactionId, reason);
+      if (typeof store.resetImposedControlsForPeer === "function") {
+        try {
+          store.resetImposedControlsForPeer(previousPuppeteerId, {
+            operationPrefix: prefix,
+            transactionId: String(transactionId || ""),
+            updatedAt,
+            updatedBy: puppetId,
+            reason
+          });
+          return true;
+        } catch (error) {
+          console.warn("[Puppet Client] Role-swap control tombstones could not be saved atomically.", error);
+        }
+      }
+      if (typeof store.getImposedControls === "function" &&
+          typeof store.saveImposedControl === "function") {
+        return persistRoleSwapTombstonesFallback(store, previousPuppeteerId, records, {
+          prefix, updatedAt
+        });
+      }
+      return !Object.keys(records || {}).length;
+    }
+
+    async function resetControlRuntime(controlId, previousRecord = null, options = {}) {
       const clear = commandForControl(controlId, "clear");
       if (previousRecord && previousRecord.enabled === true) {
         const set = commandForControl(controlId, "set");
         if (set) {
           const replayPayload = clonePayload(previousRecord.payload);
           await set.handler(replayPayload, controlContext(set.name, "", "rollback-" + previousRecord.revision, {
+            ...options,
             puppeteerId: previousRecord.puppeteerAccountId,
             requestId: "rollback-" + previousRecord.revision,
             controlId: previousRecord.controlId,
@@ -119,13 +241,19 @@
         }
       }
       if (clear) {
-        await clear.handler({}, controlContext(clear.name));
+        await clear.handler({}, controlContext(clear.name, "", "restore", {
+          ...options,
+          controlId: options.controlId || controlId
+        }));
         return true;
       }
       const set = commandForControl(controlId, "set");
       const defaults = set && set.metadata && set.metadata.defaultPayload;
       if (set && defaults && typeof defaults === "object") {
-        await set.handler(clonePayload(defaults), controlContext(set.name));
+        await set.handler(clonePayload(defaults), controlContext(set.name, "", "restore", {
+          ...options,
+          controlId: options.controlId || controlId
+        }));
         return true;
       }
       return false;
@@ -271,6 +399,7 @@
       const handler = entry && entry.handler;
       const metadata = entry && entry.metadata ? entry.metadata : {};
       const puppeteer = puppeteers.get(sender);
+      const startEpoch = controlEpoch;
 
       if (!puppeteer) return;
       if (!puppeteerIsAuthorized(sender)) {
@@ -408,6 +537,28 @@
 
         if (controlPlan) {
           if (controlPlan.markedInactive) controlPlan.enabled = false;
+          let relationStillValid = true;
+          try {
+            const currentRelation = Controls && typeof Controls.imposedRelationshipFor === "function"
+              ? Controls.imposedRelationshipFor(controlPlan.store, sender, puppetId)
+              : { ok: false };
+            relationStillValid = !!(currentRelation.ok &&
+              currentRelation.relationshipId === controlPlan.relation.relationshipId);
+          } catch { relationStillValid = false; }
+          if (controlEpoch !== startEpoch || !relationStillValid) {
+            // The role/relationship changed while this handler was running.
+            // Never persist the stale command; leave the control in its OFF
+            // reset state rather than replaying the previous record.
+            try { await resetControlRuntime(controlPlan.spec.controlId, null); }
+            catch (rollbackError) {
+              console.error("[Puppet Client] Control cleanup after role change failed.", rollbackError);
+            }
+            respond("error", null, controlError(
+              "ROLE_CHANGED",
+              "The tether role changed before this control was saved."
+            ), extra);
+            return;
+          }
           rollbackNeeded = true;
           const nowMs = Date.now();
           const payload = controlPlan.spec.action === "clear" ? {} : controlPlan.payload;
@@ -810,16 +961,100 @@
       return restored;
     }
 
+    async function resetControlsForRoleSwap(options = {}) {
+      const input = typeof options === "string"
+        ? { previousPuppeteerId: options }
+        : (options && typeof options === "object" && !Array.isArray(options) ? options : {});
+      const previousPuppeteerId = memberNumber(
+        input.previousPuppeteerId ?? input.puppeteerId ?? input.peerId
+      );
+      if (!previousPuppeteerId || previousPuppeteerId === puppetId) {
+        return { ok: false, reset: [], failed: [], persisted: false };
+      }
+      const transactionId = input.transactionId == null ? "" : String(input.transactionId);
+      const reason = typeof input.reason === "string" && input.reason
+        ? input.reason : "role-swap";
+      const store = controlStore();
+      let recordsForPeer = {};
+      if (store && typeof store.getImposedControls === "function") {
+        try { recordsForPeer = store.getImposedControls(previousPuppeteerId) || {}; }
+        catch (error) {
+          console.warn("[Puppet Client] Imposed controls could not be read for the role swap.", error);
+          recordsForPeer = {};
+        }
+      }
+
+      const controlIds = new Set(registeredControlIds());
+      for (const record of Object.values(recordsForPeer)) {
+        if (record && typeof record.controlId === "string" && record.controlId) {
+          controlIds.add(record.controlId);
+        }
+      }
+      for (const id of appliedControls) {
+        if (typeof id === "string" && id) controlIds.add(id);
+      }
+
+      // Invalidate in-flight old-role commands before runtime handlers run.
+      controlEpoch += 1;
+
+      // Persist OFF tombstones first so a refresh/reconnect cannot restore any
+      // old active record even if a runtime handler fails afterwards. This is
+      // a state reset, not a storage wipe: libraries, control settings,
+      // account data and other relationships are untouched by Storage.
+      const persisted = persistRoleSwapTombstones(
+        store, previousPuppeteerId, recordsForPeer, transactionId, reason
+      );
+
+      const reset = [];
+      const failed = [];
+      const tasks = [];
+      const ids = [...controlIds];
+      for (const controlId of ids) {
+        appliedControls.delete(controlId);
+        try {
+          const task = Promise.resolve(resetControlRuntime(controlId, null, {
+            resetReason: reason,
+            previousPuppeteerId,
+            transactionId,
+            requestId: "role-swap-" + controlId
+          })).then(didReset => {
+            if (didReset) reset.push(controlId);
+            else failed.push(controlId);
+          }).catch(error => {
+            failed.push(controlId);
+            console.warn("[Puppet Client] Could not reset control '" + controlId + "' for the role swap.", error);
+          });
+          tasks.push(task);
+        } catch (error) {
+          failed.push(controlId);
+          console.warn("[Puppet Client] Could not reset control '" + controlId + "' for the role swap.", error);
+        }
+      }
+      // The original Puppet starts its new Puppeteer role with no applied
+      // controls and no cached replies/peer bindings for the old Puppeteer.
+      appliedControls.clear();
+      puppeteers.delete(previousPuppeteerId);
+      responseCache.clear();
+      await Promise.all(tasks);
+      return { ok: failed.length === 0, reset, failed, persisted };
+    }
+
     async function resetPuppetControls(puppeteerRaw) {
       const store = controlStore();
       if (!Controls || !store || typeof store.getImposedControls !== "function") return false;
       const puppeteerId = memberNumber(puppeteerRaw);
       if (!puppeteerId) return false;
+      // Invalidate any command that was already executing for this Puppet
+      // when the relationship is released or reset.
+      controlEpoch += 1;
       const records = store.getImposedControls(puppeteerId);
       let changed = false;
       for (const record of Object.values(records || {})) {
         try {
-          const didReset = await resetControlRuntime(record.controlId, null);
+          const didReset = await resetControlRuntime(record.controlId, null, {
+            resetReason: "release",
+            previousPuppeteerId: puppeteerId
+          });
           if (didReset || record.applied) changed = true;
           appliedControls.delete(record.controlId);
         } catch (error) {
@@ -870,6 +1105,7 @@
         return appliedControls.has(id);
       },
       resetPuppetControls,
+      resetControlsForRoleSwap,
       getPuppeteers: () =>
         [...puppeteers.values()].map(item => ({
           ...item,
