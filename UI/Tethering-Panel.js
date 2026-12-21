@@ -376,6 +376,24 @@
       }
     }
 
+    function stopTicker() {
+      if (tickTimer === null) return;
+      const clear = typeof clearInterval === "function" ? clearInterval : null;
+      if (clear) clear(tickTimer);
+      tickTimer = null;
+    }
+
+    function ensureTicker() {
+      if (stopped || tickTimer !== null) return;
+      const interval = typeof setInterval === "function" ? setInterval : null;
+      if (!interval) return;
+      tickTimer = interval(() => {
+        if (stopped) return;
+        bindSession();
+        render();
+      }, 200);
+    }
+
     function render() {
       if (stopped) return;
       bindSession();
@@ -389,6 +407,7 @@
         lastKey = "";
         refs = null;
         lastError = "";
+        stopTicker();
         if (root.children.length) root.replaceChildren();
         syncPageInert();
         if (wasOpen) { restoreFocusAfterClose(previousFocus); previousFocus = null; }
@@ -399,6 +418,7 @@
         popupOpen = true;
         previousFocus = activeElementNow();
       }
+      ensureTicker();
       const tx = view.tx;
       const key = [view.type, tx.id, tx.phase, tx.kind, own].join("|");
       let rebuilt = false;
@@ -438,30 +458,14 @@
 
     function start() {
       if (stopped) return;
-      ensureStyleAndDom();
       bindSession();
-      if (tickTimer === null) {
-        const interval = typeof setInterval === "function" ? setInterval : null;
-        if (interval) {
-          tickTimer = interval(() => {
-            if (!stopped) {
-              bindSession();
-              render();
-            }
-          }, 200);
-        }
-      }
       render();
     }
 
     function stop() {
       if (stopped) return;
       stopped = true;
-      if (tickTimer !== null) {
-        const clear = typeof clearInterval === "function" ? clearInterval : null;
-        if (clear) clear(tickTimer);
-        tickTimer = null;
-      }
+      stopTicker();
       try { changeOff?.(); } catch {}
       changeOff = null;
       boundSession = null;
@@ -500,6 +504,8 @@
     let roomSignature = "";
     let changeOff = null;
     let boundSession = null;
+    let visibilityHandler = null;
+    let needsRender = false;
     const actionGates = new Map();
     let actionTickTimer = null;
     let lastRoleSignature = null;
@@ -528,10 +534,14 @@
       if (current && typeof current.subscribeChanges === "function") {
         try {
           changeOff = current.subscribeChanges(() => {
-            if (!stopped) {
+            if (stopped) return;
+            if (workspaceVisible()) {
+              needsRender = false;
               render();
-              popupController?.render();
+            } else {
+              needsRender = true;
             }
+            popupController?.render();
           });
         } catch {}
       }
@@ -636,6 +646,41 @@
 
     function currentRoomSignature() {
       return roomPlayers().map(p => p.memberNumber + ":" + p.name).join("|");
+    }
+
+    function workspaceVisible() {
+      if (stopped) return false;
+      if (workspace && workspace.hidden === true) return false;
+      if (ROOT.document && ROOT.document.hidden === true) return false;
+      return true;
+    }
+
+    function stopRoomTimer() {
+      if (roomTimer === null) return;
+      clearInterval(roomTimer);
+      roomTimer = null;
+    }
+
+    function startRoomTimer() {
+      if (stopped || roomTimer !== null || !workspaceVisible()) return;
+      roomTimer = setInterval(() => {
+        if (stopped) return;
+        if (!workspaceVisible()) { stopRoomTimer(); return; }
+        bindSession();
+        const next = currentRoomSignature();
+        if (next !== roomSignature) {
+          roomSignature = next;
+          render();
+          popupController?.render();
+        }
+      }, 2000);
+    }
+
+    function checkRoomNow() {
+      const next = currentRoomSignature();
+      if (next === roomSignature) return false;
+      roomSignature = next;
+      return true;
     }
 
     function setFeedback(title, message, isError = false) {
@@ -1558,24 +1603,47 @@
 
     bindSession();
     roomSignature = currentRoomSignature();
-    roomTimer = setInterval(() => {
-      if (stopped) return;
-      bindSession();
-      const next = currentRoomSignature();
-      if (next !== roomSignature) {
-        roomSignature = next;
-        render();
-        popupController?.render();
-      }
-    }, 2000);
-
+    startRoomTimer();
     render();
+    if (typeof ROOT.document?.addEventListener === "function") {
+      visibilityHandler = () => {
+        if (stopped) return;
+        if (workspaceVisible()) {
+          bindSession();
+          const changed = checkRoomNow();
+          if (needsRender || changed) {
+            needsRender = false;
+            render();
+          }
+          startRoomTimer();
+        } else {
+          stopRoomTimer();
+        }
+        popupController?.render();
+      };
+      ROOT.document.addEventListener("visibilitychange", visibilityHandler);
+    }
     const apiState = {
       featureId: "tethering",
       hasActionHandler: () => typeof currentSession()?.handleAction === "function",
       getSnapshot: () => readSnapshot(),
       refresh() {
         bindSession();
+        if (workspaceVisible()) {
+          needsRender = false;
+          startRoomTimer();
+          render();
+        } else {
+          needsRender = true;
+        }
+        popupController?.render();
+      },
+      activate() {
+        bindSession();
+        if (!workspaceVisible()) return;
+        checkRoomNow();
+        needsRender = false;
+        startRoomTimer();
         render();
         popupController?.render();
       },
@@ -1587,10 +1655,11 @@
         try { selectionUnsubscribe?.(); } catch {}
         selectionUnsubscribe = null;
         controlButtons.clear();
-        if (roomTimer !== null) {
-          clearInterval(roomTimer);
-          roomTimer = null;
+        stopRoomTimer();
+        if (visibilityHandler && typeof ROOT.document?.removeEventListener === "function") {
+          ROOT.document.removeEventListener("visibilitychange", visibilityHandler);
         }
+        visibilityHandler = null;
         try { changeOff?.(); } catch {}
         changeOff = null;
         boundSession = null;
@@ -1612,7 +1681,16 @@
   const registered = puppeteer.registerFeature({
     id: "tethering",
     title: "Tethering",
-    mount
+    mount,
+    activate() {
+      for (const controller of [...mountedControllers]) controller.activate();
+    },
+    dispose() {
+      if (popupController) {
+        popupController.stop();
+        popupController = null;
+      }
+    }
   });
 
   ROOT.PuppetClientTethering = Object.freeze({
@@ -1636,6 +1714,10 @@
   function bindCurrentPopup() {
     if (popupController) popupController.start();
   }
+
+  // The request popup must be available before the Tethering workspace is
+  // ever opened. Its DOM and ticker are created only while a request is open.
+  ensurePopup();
 
   console.info("[Puppet Client Tethering] Tethering tab and request popup registered in the Puppet Client panel.");
 })();

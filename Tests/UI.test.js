@@ -83,6 +83,16 @@ function createHarness() {
     head,
     body,
     documentElement: head,
+    hidden: false,
+    listeners: {},
+    addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); },
+    removeEventListener(type, handler) {
+      const list = this.listeners[type];
+      if (list) this.listeners[type] = list.filter(item => item !== handler);
+    },
+    dispatch(type) {
+      for (const handler of [...(this.listeners[type] || [])]) handler({ type });
+    },
     createElement(tag) { return new FakeElement(tag); }
   };
   const workspace = new FakeElement("section");
@@ -982,6 +992,63 @@ function createControlHarness() {
     setSelectedSilently(id) { selectedId = id == null ? null : String(id); }
   };
 }
+
+test("Tethering request popup works before the workspace is mounted and keeps its ticker idle while closed", () => {
+  const env = createHarness();
+  const session = createFakeSession();
+  env.window.PuppetBondSession = session.api;
+  const start = env.clock.now;
+  session.api.emit(baseSnapshot({
+    pendingTransaction: {
+      id: "tx-early", kind: "bond", requester: "2", target: "1", phase: "requested",
+      acceptReadyAt: start, confirmReadyAt: null, acceptedBy: [], confirmedBy: [],
+      expiresAt: start + 60000
+    },
+    pendingTransactionId: "tx-early"
+  }));
+  // The workspace was never mounted; refresh arrives on session creation.
+  env.tethering.refresh();
+  const popup = env.popupRoot();
+  assert.ok(popup, "popup is created without mounting the Tethering workspace");
+  assert.equal(popup.hidden, false);
+  assert.ok([...env.timers.values()].some(timer => timer.repeat === 200),
+    "the popup ticker runs only while a request is open");
+  session.api.emit(baseSnapshot());
+  assert.equal(popup.hidden, true);
+  assert.equal([...env.timers.values()].some(timer => timer.repeat === 200), false,
+    "the popup ticker stops when no request is open");
+  assert.equal(env.timers.size, 0, "no workspace or popup timer runs before mount");
+  env.tethering.stop();
+});
+
+test("Tethering room timer pauses while the workspace or tab is hidden and resumes on activation", () => {
+  const env = createHarness();
+  const session = createFakeSession({
+    snapshot: baseSnapshot({ parent: { memberNumber: "2", name: "Alice" } })
+  });
+  env.window.PuppetBondSession = session.api;
+  const mounted = env.mount();
+  assert.ok([...env.timers.values()].some(timer => timer.repeat === 2000),
+    "the room signature timer starts on first mount");
+  env.workspace.hidden = true;
+  env.document.dispatch("visibilitychange");
+  assert.equal([...env.timers.values()].some(timer => timer.repeat === 2000), false,
+    "hiding the workspace stops the room timer");
+  env.workspace.hidden = false;
+  env.document.hidden = true;
+  env.document.dispatch("visibilitychange");
+  assert.equal([...env.timers.values()].some(timer => timer.repeat === 2000), false,
+    "a hidden tab keeps the room timer stopped");
+  env.document.hidden = false;
+  env.document.dispatch("visibilitychange");
+  assert.ok([...env.timers.values()].some(timer => timer.repeat === 2000),
+    "returning to a visible workspace restarts the room timer");
+  env.feature.activate();
+  assert.ok([...env.timers.values()].some(timer => timer.repeat === 2000),
+    "feature activation keeps exactly the active timer lifecycle");
+  mounted.unmount();
+  assert.equal(env.timers.size, 0, "unmount clears every workspace timer");
+});
 
 test("Control workspace closes stale open control state when the selected Puppet changes or is removed", () => {
   const env = createControlHarness();

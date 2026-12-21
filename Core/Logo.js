@@ -1,7 +1,7 @@
 /* Puppet Client early logo asset.
  * Generated from the supplied root file puppetlogo.png (do not redesign).
  * Small 96x96 optimized PNG data URI for immediate minimised-control and
- * header rendering. Full Core/Branding.js remains deferred in runtime-3.
+ * header rendering. The full verified branding asset loads on demand.
  */
 (() => {
   "use strict";

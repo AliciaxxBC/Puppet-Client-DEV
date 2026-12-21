@@ -122,18 +122,20 @@ test("Position Controller is wired in safe build order and package test scripts"
   assert.doesNotThrow(() => config.validateBuildConfig());
   const runtime1 = [...config.BUNDLES["dist/Puppet-Client.runtime-1.js"]];
   const runtime2 = [...config.BUNDLES["dist/Puppet-Client.runtime-2.js"]];
-  const runtime3 = [...config.BUNDLES["dist/Puppet-Client.runtime-3.js"]];
+  const branding = [...config.BUNDLES[config.BRANDING_BUNDLE]];
+  const positionControl = [...config.BUNDLES[config.CONTROL_BUNDLES["position-controller"]]];
   assert.ok(runtime1.includes("Core/Logo.js"), "eager startup logo must be in runtime-1");
   assert.ok(runtime1.indexOf("Core/Logo.js") < runtime1.indexOf("Core/Puppeteer-Core.js"),
     "eager logo must load before the panel creates the minimised control");
-  assert.ok(runtime3.includes("Core/Branding.js"), "full Branding remains in deferred runtime-3");
+  assert.ok(branding.includes("Core/Branding.js"), "full Branding has its own deferred branding bundle");
   assert.equal(runtime1.includes("Core/Branding.js"), false, "full Branding is not eagerly loaded in runtime-1");
+  assert.equal(runtime2.includes("Core/Branding.js"), false, "full Branding is not eagerly loaded in runtime-2");
   const sharedIndex = runtime2.indexOf("Features/Position-Controller-Shared.js");
   const executorIndex = runtime2.indexOf("Features/Executors/Position-Controller.js");
-  const controlIndex = runtime3.indexOf("Features/Controls/Position-Controller.js");
+  const controlIndex = positionControl.indexOf("Features/Controls/Position-Controller.js");
   assert.ok(sharedIndex >= 0, "Position shared model must be in runtime-2");
   assert.ok(executorIndex > sharedIndex, "Position executor must load after its shared model");
-  assert.ok(controlIndex >= 0, "Position Controller workspace must be in runtime-3");
+  assert.ok(controlIndex >= 0, "Position Controller workspace must have its own deferred control bundle");
   const all = Object.values(config.BUNDLES).flat();
   assert.equal(new Set(all).size, all.length, "no source module may be bundled twice");
   for (const modulePath of all) {
@@ -223,8 +225,10 @@ test("all configured feature modules load, register Position Controller once, an
   puppet.attachTransport({ subscribe: () => () => {}, send: () => true });
 
   const runtime2Features = config.BUNDLES["dist/Puppet-Client.runtime-2.js"].filter(file => file.startsWith("Features/"));
-  const runtime3Features = config.BUNDLES["dist/Puppet-Client.runtime-3.js"].filter(file => file.startsWith("Features/"));
-  for (const file of [...runtime2Features, ...runtime3Features]) {
+  const controlFeatures = Object.values(config.CONTROL_BUNDLES)
+    .flatMap(bundle => [...config.BUNDLES[bundle]])
+    .filter(file => file.startsWith("Features/"));
+  for (const file of [...runtime2Features, ...controlFeatures]) {
     assert.doesNotThrow(() => vm.runInContext(read(file), context, { filename: file }), file + " must load");
   }
 

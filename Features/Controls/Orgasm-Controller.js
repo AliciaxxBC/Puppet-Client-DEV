@@ -202,6 +202,21 @@
         if (value !== undefined) node.textContent = String(value);
         return node;
       };
+      const setText = (node, value) => {
+        if (!node) return;
+        const next = value == null ? "" : String(value);
+        if (node.textContent !== next) node.textContent = next;
+      };
+      const setAttr = (node, name, value) => {
+        if (!node) return;
+        const next = String(value);
+        if (typeof node.getAttribute !== "function" || node.getAttribute(name) !== next) {
+          node.setAttribute(name, next);
+        }
+      };
+      const setFlag = (node, prop, value) => {
+        if (node && node[prop] !== value) node[prop] = value;
+      };
 
       const style = make("style");
       style.textContent = `
@@ -1003,50 +1018,51 @@
           selectedBonded = peer.bonded === true;
           connectionState = isConnected(peer);
         }
-        target.textContent = peer && peer.id
+        setText(target, peer && peer.id
           ? "Controlling: " + (peer.label || peer.id) + " · ID " + peer.id
-          : "No Puppet selected. Choose one on Dashboard or in Tethering.";
+          : "No Puppet selected. Choose one on Dashboard or in Tethering.");
 
         const connected = connectionState === "connected";
         const busy = hasPendingBlocking();
         const lockBlocked = capabilityLockUnavailable();
         const forceBlocked = capabilityForceUnavailable();
 
-        lockToggle.checked = confirmed.lockEnabled === true;
-        lockToggle.disabled = !connected || busy || lockBlocked;
+        setFlag(lockToggle, "checked", confirmed.lockEnabled === true);
+        setFlag(lockToggle, "disabled", !connected || busy || lockBlocked);
         for (const item of permissionRadios) {
-          item.radio.checked = confirmed.permissionMode === item.value;
-          item.radio.disabled = !connected || busy;
-          item.row.setAttribute("data-checked", String(confirmed.permissionMode === item.value));
+          const checked = confirmed.permissionMode === item.value;
+          setFlag(item.radio, "checked", checked);
+          setFlag(item.radio, "disabled", !connected || busy);
+          setAttr(item.row, "data-checked", String(checked));
         }
 
-        timerToggle.checked = confirmed.timer.enabled === true;
-        timerToggle.disabled = !connected || busy || forceBlocked;
-        intervalNumber.disabled = !connected || busy || forceBlocked;
-        intervalUnitSelect.disabled = !connected || busy || forceBlocked;
-        startButton.disabled = !connected || busy || forceBlocked ||
-          (confirmed.timer.enabled && confirmed.timer.status !== "stopped");
-        pauseButton.disabled = !connected || busy || forceBlocked ||
-          !confirmed.timer.enabled || confirmed.timer.status !== "running";
-        resumeButton.disabled = !connected || busy || forceBlocked ||
-          !confirmed.timer.enabled || confirmed.timer.status !== "paused";
-        stopButton.disabled = !connected || busy || forceBlocked ||
-          (!confirmed.timer.enabled && confirmed.timer.status === "stopped");
+        setFlag(timerToggle, "checked", confirmed.timer.enabled === true);
+        setFlag(timerToggle, "disabled", !connected || busy || forceBlocked);
+        setFlag(intervalNumber, "disabled", !connected || busy || forceBlocked);
+        setFlag(intervalUnitSelect, "disabled", !connected || busy || forceBlocked);
+        setFlag(startButton, "disabled", !connected || busy || forceBlocked ||
+          (confirmed.timer.enabled && confirmed.timer.status !== "stopped"));
+        setFlag(pauseButton, "disabled", !connected || busy || forceBlocked ||
+          !confirmed.timer.enabled || confirmed.timer.status !== "running");
+        setFlag(resumeButton, "disabled", !connected || busy || forceBlocked ||
+          !confirmed.timer.enabled || confirmed.timer.status !== "paused");
+        setFlag(stopButton, "disabled", !connected || busy || forceBlocked ||
+          (!confirmed.timer.enabled && confirmed.timer.status === "stopped"));
 
-        forceButton.disabled = !connected || busy || forceBlocked || forceIsActive();
+        setFlag(forceButton, "disabled", !connected || busy || forceBlocked || forceIsActive());
         const cancelId = pendingCancelRequestId();
         const cancelBusy = hasCancelOperation();
-        cancelButton.hidden = !cancelId;
-        cancelButton.disabled = !connected || busy || !cancelId || cancelBusy;
-        cancelButton.textContent = cancelBusy ? "Cancelling…" : "Cancel Pending Request";
+        setFlag(cancelButton, "hidden", !cancelId);
+        setFlag(cancelButton, "disabled", !connected || busy || !cancelId || cancelBusy);
+        setText(cancelButton, cancelBusy ? "Cancelling…" : "Cancel Pending Request");
         forceCapability.hidden = !forceBlocked;
-        forceCapability.textContent = forceBlocked
+        setText(forceCapability, forceBlocked
           ? "Forced orgasm and the automatic timer are unavailable: the Puppet's game API could not be verified. Nothing was sent."
-          : "";
+          : "");
 
         const lockView = lockStatusView();
-        lockStatus.textContent = lockView.text;
-        lockStatus.setAttribute("data-tone", lockView.tone || "");
+        setText(lockStatus, lockView.text);
+        setAttr(lockStatus, "data-tone", lockView.tone || "");
 
         if (forceState.active && forceState.expiresAt !== null &&
             Date.now() >= forceState.expiresAt &&
@@ -1056,15 +1072,15 @@
           });
         }
         const forceView = forceStatusView();
-        forceStatus.textContent = forceView.text;
-        forceStatus.setAttribute("data-tone", forceView.tone || "");
+        setText(forceStatus, forceView.text);
+        setAttr(forceStatus, "data-tone", forceView.tone || "");
 
         const timerView = timerStatusView();
-        timerStatus.textContent = timerView.text;
-        timerStatus.setAttribute("data-tone", timerView.tone || "");
-        nextEvent.textContent = nextEventText();
+        setText(timerStatus, timerView.text);
+        setAttr(timerStatus, "data-tone", timerView.tone || "");
+        setText(nextEvent, nextEventText());
 
-        status.textContent = actionStatus || "";
+        setText(status, actionStatus || "");
       }
 
       function render() {
@@ -1439,10 +1455,23 @@
         }
       });
 
+      const tickerNeeded = () =>
+        !!(confirmed.timer && confirmed.timer.enabled && confirmed.timer.status === "running") ||
+        !!(forceState && forceState.active === true);
+      const onVisibilityChange = () => {
+        if (destroyed) return;
+        if (ROOT.document && ROOT.document.hidden === true) return;
+        renderControls();
+      };
+      if (ROOT.document && typeof ROOT.document.addEventListener === "function") {
+        ROOT.document.addEventListener("visibilitychange", onVisibilityChange);
+      }
       // Local display ticker only. No network message is sent on a tick.
       if (typeof setInterval === "function") {
         statusTicker = setInterval(() => {
           if (destroyed) return;
+          if (ROOT.document && ROOT.document.hidden === true) return;
+          if (!tickerNeeded()) return;
           renderControls();
         }, 1000);
         if (statusTicker && typeof statusTicker.unref === "function") statusTicker.unref();
@@ -1460,6 +1489,9 @@
           clearInterval(statusTicker);
         }
         statusTicker = null;
+        if (ROOT.document && typeof ROOT.document.removeEventListener === "function") {
+          ROOT.document.removeEventListener("visibilitychange", onVisibilityChange);
+        }
         for (const op of pendingOps.values()) {
           if (typeof op.cleanupTimer === "function") { try { op.cleanupTimer(); } catch {} }
         }

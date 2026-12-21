@@ -2,13 +2,17 @@
 
 ## Installer and generated delivery
 
-- `Puppet-Client-DEV.user.js` — separate Development userscript loader (`Puppet Client DEV`), loads only from `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/` and keeps the Stable loader unchanged.
-- `Puppet-Client.user.js` — only userscript/permanent loader v0.16.0 (`@version` 0.18.0; manifest minimum loader remains 0.10.1). Resolves the release `main` commit, validates the strict manifest (format, channel, version, build ID, minimum loader, optional runtime contract/protocol, four-path allow-list/order, sizes and SHA-256), verifies bundle bytes/hash with a `new TextEncoder()` instance, retries bounded network failures, records structured failure categories and embeds the shared account runtime.
-- `dist/manifest.json` — generated manifest: manifest version, channel, application version, build ID, minimum loader version, runtime contract, protocol version, and four ordered bundle entries with bytes and SHA-256.
-- `dist/Puppet-Client.bootstrap.js` — Mod SDK vendor and Puppet Client registration.
-- `dist/Puppet-Client.runtime-1.js` to `runtime-3.js` — ordered application bundles (generated; never hand edit).
-- `scripts/build-config.js` — single authoritative bundle/module/order/version configuration and build/manifest validation.
-- `scripts/build-bundles.js` — validates configuration, rejects stale files, writes bundles and manifest atomically, regenerates all delivery output from source.
+- `Puppet-Client-DEV.user.js` — Development userscript loader v0.19.0 (`Puppet Client DEV`, `@version` 0.22.0), loads only from `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/`. Resolves the `main` commit, reuses cached validated manifests for unchanged commits, validates manifest v2 (13-bundle allow-list/order, one PNG asset, sizes, SHA-256), caches verified bundles/assets by content hash, verifies cached content again before use, provides `PuppetClientRuntime` on-demand branding/control loading, retries bounded network failures and embeds the shared account runtime.
+- `Puppet-Client.user.js` — Stable loader mirror kept untouched by DEV work (loader 0.18.0, Stable repository target).
+- `dist/manifest.json` — generated manifest v2: manifest version, channel, application version, build ID, minimum loader version (0.19.0), runtime contract, protocol version, 13 ordered bundle entries and the `dist/puppetlogo.png` asset with bytes and SHA-256.
+- `dist/Puppet-Client.bootstrap.js` — Mod SDK vendor and Puppet Client registration (minified).
+- `dist/Puppet-Client.runtime-1.js`, `runtime-2.js` — required startup bundles (minified, generated; never hand edit).
+- `dist/Puppet-Client.branding.js` — optional small branding bundle that installs the verified asset URL.
+- `dist/Puppet-Client.control-*.js` — nine optional per-control workspace bundles, loaded on demand.
+- `dist/puppetlogo.png` — exact byte copy of the root branding PNG, hash-verified by the loader and cached.
+- `scripts/build-config.js` — single authoritative bundle/module/order/version/asset configuration and build/manifest validation.
+- `scripts/optimise.js` — esbuild minification wrapper used by the build.
+- `scripts/build-bundles.js` — validates configuration, rejects stale files, minifies bundles, copies the exact logo asset, writes bundles and manifest atomically, regenerates all delivery output from source.
 
 ## Core
 
@@ -17,7 +21,8 @@
 - `Core/Contracts.js` — documented internal module contracts, instance validation and structured missing-member errors.
 - `Core/Health.js` — privacy-safe startup/runtime health report, essential vs optional checks, concise non-spam summary.
 - `Core/Logo.js` — small eager 96×96 real logo PNG data URI (10,146-byte PNG) generated from `puppetlogo.png`; loaded in `runtime-1` before `Puppeteer-Core` so the first minimised control renders the real logo immediately.
-- `Core/Branding.js` — full generated local branding data URI from the supplied root `puppetlogo.png` (exact PNG bytes); deferred in `runtime-3` to upgrade logo elements when the UI bundle loads.
+- `Core/Control-Catalogue.js` — frozen control metadata (id/title/description/keywords) loaded in `runtime-2` so the Control catalogue is available without loading any control implementation.
+- `Core/Branding.js` — small deferred runtime that reads `PuppetClientBrandingAsset` (verified local blob/data URL exposed by the loader) and upgrades existing logo images; the PNG bytes live in `dist/puppetlogo.png`, not in JavaScript.
 - `puppetlogo.png` — authoritative supplied Puppet Client logo PNG at the repository root; retained unchanged.
 - `Core/Bond-Engine.js` — pure relationship state machine: immediate Yes, three-second Confirm/Transfer/Release gates, Safeword, Swap/Transfer Control, Allow/Block Tether Requests, Dom Client blocking and reconnect reconciliation; legacy Safemode/Forced Speech permission fields are stripped on hydration.
 - `Core/Activity-Log.js` — shared DOM/SUB activity event schema, strict validation, readable descriptions, command labels and retention constants; observational only; removed Safemode/permission types are rejected and old entries pruned.

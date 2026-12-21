@@ -45,6 +45,7 @@
       let editingInstanceId = null;
       let instanceCounter = 0;
       let activeRows = [];
+      let activeListKey = null;
       const activePreviewNodes = new Map();
       let activePreviewWarned = false;
       let pending = null;
@@ -128,6 +129,7 @@
       .lto-confirmed{padding:9px 2px 0;background:transparent;border:0;border-top:1px solid var(--pc-border-soft);border-radius:0;color:var(--pc-text-2);font-size:11.5px;line-height:1.5;overflow-wrap:anywhere}
       .lto-edit-hint{font-size:11.5px;line-height:1.45;font-weight:600;color:var(--pc-accent-text);margin:0;padding:6px 9px;border:1px solid var(--pc-accent-tint-strong);border-radius:var(--pc-radius-sm);background:var(--pc-accent-tint);box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight)}
       .lto-saved-list{display:grid;gap:5px;max-height:216px;overflow:auto;padding:6px;border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);background:var(--pc-well-bg);box-shadow:var(--pc-shadow-inset)}
+      .lto-saved-list{contain:layout style}
       .lto-saved-row{display:flex;align-items:center;gap:6px;min-width:0;padding:4px 5px;border:1px solid var(--pc-border-soft);border-radius:6px;background:linear-gradient(180deg,var(--pc-surface-1),var(--pc-bg-panel-top));box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.04);transition:background var(--pc-ease),border-color var(--pc-ease),box-shadow var(--pc-ease)}
       .lto-saved-row:first-child{border-top:1px solid var(--pc-border-soft)}
       .lto-saved-row:hover{border-color:var(--pc-border-strong);background:var(--pc-surface-2);box-shadow:inset 0 1px 0 var(--pc-highlight),0 2px 6px -2px rgba(var(--pc-ink-rgb),.55)}
@@ -696,6 +698,9 @@
           }
           const config = SHARED.sanitiseOverlay(item);
           const { styles, coords } = SHARED.textStyles(config, height, scale);
+          const previewKey = JSON.stringify([item.text, styles, coords]);
+          if (node.__ltoPreviewKey === previewKey) continue;
+          node.__ltoPreviewKey = previewKey;
           Object.assign(node.style, styles);
           node.textContent = item.text;
           node.style.left = coords.x + "%";
@@ -716,57 +721,73 @@
 
       function renderActiveList() {
         const overlays = Array.isArray(confirmed.overlays) ? confirmed.overlays : [];
-        activeRows = [];
-        activeListEl.replaceChildren();
-        if (!overlays.length) {
-          activeListEl.appendChild(make("p", "lto-saved-empty", "No active messages yet. Add a message from the editor."));
-        } else {
-          for (const item of overlays) {
-            const row = make("div", "lto-active-row");
-            row.setAttribute("data-overlay-id", item.id);
-            if (editingInstanceId === item.id) row.setAttribute("data-editing", "true");
-            const copy = make("div", "lto-active-copy");
-            copy.append(
-              make("div", "lto-active-text", shortText(item.text)),
-              make("div", "lto-active-meta", (POSITION_NAMES[item.position] || item.position) + " · " + item.fontSize + "% · " + item.opacity + "% opacity · " + (item.enabled ? "On" : "Off"))
-            );
-            const rowActions = make("span", "lto-active-row-actions");
-            const toggle = make("input", "pc-toggle");
-            toggle.type = "checkbox";
-            toggle.checked = item.enabled === true;
-            toggle.setAttribute("aria-label", "Turn message on or off");
-            toggle.title = item.enabled ? "Turn this message off without removing it" : "Turn this message on";
-            toggle.addEventListener("change", () => toggleActiveInstance(item.id, toggle.checked === true));
-            const edit = make("button", "pc-button pc-button--ghost pc-button--compact lto-mini", "Edit");
-            edit.type = "button";
-            edit.title = "Edit this active message without changing the others";
-            edit.addEventListener("click", () => editActiveInstance(item));
-            const remove = make("button", "pc-button pc-button--danger pc-button--compact lto-mini", "Remove");
-            remove.type = "button";
-            remove.title = "Remove this message without changing the others";
-            remove.addEventListener("click", () => removeActiveInstance(item.id));
-            rowActions.append(toggle, edit, remove);
-            row.append(copy, rowActions);
-            activeListEl.appendChild(row);
-            activeRows.push({ id: item.id, toggle, edit, remove });
+        const listKey = JSON.stringify([editingInstanceId, overlays.map(item => [
+          item.id, item.text, item.enabled === true, item.position,
+          item.offsetX, item.offsetY, item.fontSize, item.opacity
+        ])]);
+        if (activeListKey !== listKey) {
+          activeListKey = listKey;
+          activeRows = [];
+          activeListEl.replaceChildren();
+          let fragment = null;
+          try {
+            if (typeof document.createDocumentFragment === "function") fragment = document.createDocumentFragment();
+          } catch { fragment = null; }
+          const host = fragment || activeListEl;
+          if (!overlays.length) {
+            host.appendChild(make("p", "lto-saved-empty", "No active messages yet. Add a message from the editor."));
+          } else {
+            for (const item of overlays) {
+              const row = make("div", "lto-active-row");
+              row.setAttribute("data-overlay-id", item.id);
+              if (editingInstanceId === item.id) row.setAttribute("data-editing", "true");
+              const copy = make("div", "lto-active-copy");
+              copy.append(
+                make("div", "lto-active-text", shortText(item.text)),
+                make("div", "lto-active-meta", (POSITION_NAMES[item.position] || item.position) + " · " + item.fontSize + "% · " + item.opacity + "% opacity · " + (item.enabled ? "On" : "Off"))
+              );
+              const rowActions = make("span", "lto-active-row-actions");
+              const toggle = make("input", "pc-toggle");
+              toggle.type = "checkbox";
+              toggle.checked = item.enabled === true;
+              toggle.setAttribute("aria-label", "Turn message on or off");
+              toggle.title = item.enabled ? "Turn this message off without removing it" : "Turn this message on";
+              toggle.addEventListener("change", () => toggleActiveInstance(item.id, toggle.checked === true));
+              const edit = make("button", "pc-button pc-button--ghost pc-button--compact lto-mini", "Edit");
+              edit.type = "button";
+              edit.title = "Edit this active message without changing the others";
+              edit.addEventListener("click", () => {
+                const latest = (confirmed.overlays || []).find(entry => entry.id === item.id) || item;
+                editActiveInstance(latest);
+              });
+              const remove = make("button", "pc-button pc-button--danger pc-button--compact lto-mini", "Remove");
+              remove.type = "button";
+              remove.title = "Remove this message without changing the others";
+              remove.addEventListener("click", () => removeActiveInstance(item.id));
+              rowActions.append(toggle, edit, remove);
+              row.append(copy, rowActions);
+              host.appendChild(row);
+              activeRows.push({ id: item.id, toggle, edit, remove });
+            }
           }
-        }
-        activeCount.textContent = overlays.length + (overlays.length === 1 ? " message" : " messages");
-        const active = overlays.filter(item => item.enabled === true && String(item.text || "").trim());
-        const pairs = [];
-        for (let left = 0; left < active.length; left += 1) {
-          for (let right = left + 1; right < active.length; right += 1) {
-            if (SHARED.overlaysOverlap(active[left], active[right])) pairs.push([active[left], active[right]]);
+          if (fragment) activeListEl.appendChild(fragment);
+          activeCount.textContent = overlays.length + (overlays.length === 1 ? " message" : " messages");
+          const active = overlays.filter(item => item.enabled === true && String(item.text || "").trim());
+          const pairs = [];
+          for (let left = 0; left < active.length; left += 1) {
+            for (let right = left + 1; right < active.length; right += 1) {
+              if (SHARED.overlaysOverlap(active[left], active[right])) pairs.push([active[left], active[right]]);
+            }
           }
-        }
-        if (pairs.length) {
-          overlapWarning.hidden = false;
-          overlapWarning.textContent = "Some messages overlap: " + pairs.map(([a, b]) =>
-            "\"" + shortText(a.text) + "\" and \"" + shortText(b.text) + "\"").join(", ") +
-            ". Change their placement or offsets if this is not intended.";
-        } else {
-          overlapWarning.hidden = true;
-          overlapWarning.textContent = "";
+          if (pairs.length) {
+            overlapWarning.hidden = false;
+            overlapWarning.textContent = "Some messages overlap: " + pairs.map(([a, b]) =>
+              "\"" + shortText(a.text) + "\" and \"" + shortText(b.text) + "\"").join(", ") +
+              ". Change their placement or offsets if this is not intended.";
+          } else {
+            overlapWarning.hidden = true;
+            overlapWarning.textContent = "";
+          }
         }
         renderActivePreview();
         renderActiveEditorButtons();
@@ -1097,6 +1118,11 @@
           renderEditorChrome();
           return;
         }
+        let fragment = null;
+        try {
+          if (typeof document.createDocumentFragment === "function") fragment = document.createDocumentFragment();
+        } catch { fragment = null; }
+        const host = fragment || savedList;
         for (const entry of saved) {
           const row = make("div", "lto-saved-row" + (editingId === entry.id ? " editing" : ""));
           const nameButton = make("button", "lto-saved-name", entry.name);
@@ -1129,8 +1155,9 @@
           savedActionButtons.push({ edit, apply, remove });
 
           row.append(nameButton, actionsHost);
-          savedList.appendChild(row);
+          host.appendChild(row);
         }
+        if (fragment) savedList.appendChild(fragment);
         renderEditorChrome();
         renderButtons();
       }

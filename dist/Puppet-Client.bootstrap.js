@@ -1,96 +1,15 @@
-
-/* ===== Puppet Client source: Core/Vendor-Mod-SDK.js ===== */
-/*
- * Bondage Club Mod Development Kit v1.2.0
- * Copyright (c) 2022 Jomshir98
- *
- * MIT License
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- *
- * Upstream: https://github.com/Jomshir98/bondage-club-mod-sdk
- * The bundled distribution is loaded into the page context before Puppet Client
- * registers itself. If a compatible SDK already exists, v1.2.0 reuses it.
- */
-(() => {
-  "use strict";
-// Bondage Club Mod Development Kit (1.2.0)
-// For more info see: https://github.com/Jomshir98/bondage-club-mod-sdk
-/** @type {ModSDKGlobalAPI} */
-var bcModSdk=function(){"use strict";const o="1.2.0";function e(o){alert("Mod ERROR:\n"+o);const e=new Error(o);throw console.error(e),e}const t=new TextEncoder;function n(o){return!!o&&"object"==typeof o&&!Array.isArray(o)}function r(o){const e=new Set;return o.filter((o=>!e.has(o)&&e.add(o)))}const i=new Map,a=new Set;function c(o){a.has(o)||(a.add(o),console.warn(o))}function s(o){const e=[],t=new Map,n=new Set;for(const r of f.values()){const i=r.patching.get(o.name);if(i){e.push(...i.hooks);for(const[e,a]of i.patches.entries())t.has(e)&&t.get(e)!==a&&c(`ModSDK: Mod '${r.name}' is patching function ${o.name} with same pattern that is already applied by different mod, but with different pattern:\nPattern:\n${e}\nPatch1:\n${t.get(e)||""}\nPatch2:\n${a}`),t.set(e,a),n.add(r.name)}}e.sort(((o,e)=>e.priority-o.priority));const r=function(o,e){if(0===e.size)return o;let t=o.toString().replaceAll("\r\n","\n");for(const[n,r]of e.entries())t.includes(n)||c(`ModSDK: Patching ${o.name}: Patch ${n} not applied`),t=t.replaceAll(n,r);return(0,eval)(`(${t})`)}(o.original,t);let i=function(e){var t,i;const a=null===(i=(t=m.errorReporterHooks).hookChainExit)||void 0===i?void 0:i.call(t,o.name,n),c=r.apply(this,e);return null==a||a(),c};for(let t=e.length-1;t>=0;t--){const n=e[t],r=i;i=function(e){var t,i;const a=null===(i=(t=m.errorReporterHooks).hookEnter)||void 0===i?void 0:i.call(t,o.name,n.mod),c=n.hook.apply(this,[e,o=>{if(1!==arguments.length||!Array.isArray(e))throw new Error(`Mod ${n.mod} failed to call next hook: Expected args to be array, got ${typeof o}`);return r.call(this,o)}]);return null==a||a(),c}}return{hooks:e,patches:t,patchesSources:n,enter:i,final:r}}function l(o,e=!1){let r=i.get(o);if(r)e&&(r.precomputed=s(r));else{let e=window;const a=o.split(".");for(let t=0;t<a.length-1;t++)if(e=e[a[t]],!n(e))throw new Error(`ModSDK: Function ${o} to be patched not found; ${a.slice(0,t+1).join(".")} is not object`);const c=e[a[a.length-1]];if("function"!=typeof c)throw new Error(`ModSDK: Function ${o} to be patched not found`);const l=function(o){let e=-1;for(const n of t.encode(o)){let o=255&(e^n);for(let e=0;e<8;e++)o=1&o?-306674912^o>>>1:o>>>1;e=e>>>8^o}return((-1^e)>>>0).toString(16).padStart(8,"0").toUpperCase()}(c.toString().replaceAll("\r\n","\n")),d={name:o,original:c,originalHash:l};r=Object.assign(Object.assign({},d),{precomputed:s(d),router:()=>{},context:e,contextProperty:a[a.length-1]}),r.router=function(o){return function(...e){return o.precomputed.enter.apply(this,[e])}}(r),i.set(o,r),e[r.contextProperty]=r.router}return r}function d(){for(const o of i.values())o.precomputed=s(o)}function p(){const o=new Map;for(const[e,t]of i)o.set(e,{name:e,original:t.original,originalHash:t.originalHash,sdkEntrypoint:t.router,currentEntrypoint:t.context[t.contextProperty],hookedByMods:r(t.precomputed.hooks.map((o=>o.mod))),patchedByMods:Array.from(t.precomputed.patchesSources)});return o}const f=new Map;function u(o){f.get(o.name)!==o&&e(`Failed to unload mod '${o.name}': Not registered`),f.delete(o.name),o.loaded=!1,d()}function g(o,t){o&&"object"==typeof o||e("Failed to register mod: Expected info object, got "+typeof o),"string"==typeof o.name&&o.name||e("Failed to register mod: Expected name to be non-empty string, got "+typeof o.name);let r=`'${o.name}'`;"string"==typeof o.fullName&&o.fullName||e(`Failed to register mod ${r}: Expected fullName to be non-empty string, got ${typeof o.fullName}`),r=`'${o.fullName} (${o.name})'`,"string"!=typeof o.version&&e(`Failed to register mod ${r}: Expected version to be string, got ${typeof o.version}`),o.repository||(o.repository=void 0),void 0!==o.repository&&"string"!=typeof o.repository&&e(`Failed to register mod ${r}: Expected repository to be undefined or string, got ${typeof o.version}`),null==t&&(t={}),t&&"object"==typeof t||e(`Failed to register mod ${r}: Expected options to be undefined or object, got ${typeof t}`);const i=!0===t.allowReplace,a=f.get(o.name);a&&(a.allowReplace&&i||e(`Refusing to load mod ${r}: it is already loaded and doesn't allow being replaced.\nWas the mod loaded multiple times?`),u(a));const c=o=>{let e=g.patching.get(o.name);return e||(e={hooks:[],patches:new Map},g.patching.set(o.name,e)),e},s=(o,t)=>(...n)=>{var i,a;const c=null===(a=(i=m.errorReporterHooks).apiEndpointEnter)||void 0===a?void 0:a.call(i,o,g.name);g.loaded||e(`Mod ${r} attempted to call SDK function after being unloaded`);const s=t(...n);return null==c||c(),s},p={unload:s("unload",(()=>u(g))),hookFunction:s("hookFunction",((o,t,n)=>{"string"==typeof o&&o||e(`Mod ${r} failed to patch a function: Expected function name string, got ${typeof o}`);const i=l(o),a=c(i);"number"!=typeof t&&e(`Mod ${r} failed to hook function '${o}': Expected priority number, got ${typeof t}`),"function"!=typeof n&&e(`Mod ${r} failed to hook function '${o}': Expected hook function, got ${typeof n}`);const s={mod:g.name,priority:t,hook:n};return a.hooks.push(s),d(),()=>{const o=a.hooks.indexOf(s);o>=0&&(a.hooks.splice(o,1),d())}})),patchFunction:s("patchFunction",((o,t)=>{"string"==typeof o&&o||e(`Mod ${r} failed to patch a function: Expected function name string, got ${typeof o}`);const i=l(o),a=c(i);n(t)||e(`Mod ${r} failed to patch function '${o}': Expected patches object, got ${typeof t}`);for(const[n,i]of Object.entries(t))"string"==typeof i?a.patches.set(n,i):null===i?a.patches.delete(n):e(`Mod ${r} failed to patch function '${o}': Invalid format of patch '${n}'`);d()})),removePatches:s("removePatches",(o=>{"string"==typeof o&&o||e(`Mod ${r} failed to patch a function: Expected function name string, got ${typeof o}`);const t=l(o);c(t).patches.clear(),d()})),callOriginal:s("callOriginal",((o,t,n)=>{"string"==typeof o&&o||e(`Mod ${r} failed to call a function: Expected function name string, got ${typeof o}`);const i=l(o);return Array.isArray(t)||e(`Mod ${r} failed to call a function: Expected args array, got ${typeof t}`),i.original.apply(null!=n?n:globalThis,t)})),getOriginalHash:s("getOriginalHash",(o=>{"string"==typeof o&&o||e(`Mod ${r} failed to get hash: Expected function name string, got ${typeof o}`);return l(o).originalHash}))},g={name:o.name,fullName:o.fullName,version:o.version,repository:o.repository,allowReplace:i,api:p,loaded:!0,patching:new Map};return f.set(o.name,g),Object.freeze(p)}function h(){const o=[];for(const e of f.values())o.push({name:e.name,fullName:e.fullName,version:e.version,repository:e.repository});return o}let m;const y=void 0===window.bcModSdk?window.bcModSdk=function(){const e={version:o,apiVersion:1,registerMod:g,getModsInfo:h,getPatchingInfo:p,errorReporterHooks:Object.seal({apiEndpointEnter:null,hookEnter:null,hookChainExit:null})};return m=e,Object.freeze(e)}():(n(window.bcModSdk)||e("Failed to init Mod SDK: Name already in use"),1!==window.bcModSdk.apiVersion&&e(`Failed to init Mod SDK: Different version already loaded ('1.2.0' vs '${window.bcModSdk.version}')`),window.bcModSdk.version!==o&&alert(`Mod SDK warning: Loading different but compatible versions ('1.2.0' vs '${window.bcModSdk.version}')\nOne of mods you are using is using an old version of SDK. It will work for now but please inform author to update`),window.bcModSdk);return"undefined"!=typeof exports&&(Object.defineProperty(exports,"__esModule",{value:!0}),exports.default=y),y}();
-
-  // The upstream build declares a top-level `var`; this file runs in a wrapper,
-  // so explicitly publish the resolved SDK into the game page global.
-  window.bcModSdk = bcModSdk;
-})();
-
-/* ===== Puppet Client source: Core/Mod-SDK.js ===== */
-/* Puppet Client Mod SDK bootstrap.
- * Loaded by the PUPPET userscript before the puppet runtime and before account login.
- * Keep one Mod SDK identity for the whole addon; feature modules must reuse this API.
- */
-(() => {
-  "use strict";
-
-  const ROOT = window;
-  const REGISTRATION_KEY = "__PUPPET_CLIENT_MOD_SDK_REGISTRATION__";
-  const IDENTITY = Object.freeze({
-    name: "PuppetClient",
-    fullName: "Puppet Client",
-    version: "1.31.0",
-    repository: "https://github.com/AliciaxxBC/Puppet-Client-DEV"
-  });
-
-  const previous = ROOT[REGISTRATION_KEY];
-  if (previous?.api) {
-    ROOT.PuppetClientModSDK = previous;
-    return;
-  }
-
-  const sdk = ROOT.bcModSdk;
-  if (!sdk || typeof sdk.registerMod !== "function") {
-    throw new Error("Bondage Club Mod SDK 1.2.0 is unavailable after the vendor bootstrap.");
-  }
-
-  try {
-    const registeredMods = typeof sdk.getModsInfo === "function"
-      ? sdk.getModsInfo()
-      : [];
-    if (registeredMods.some(mod => mod && mod.name === IDENTITY.name)) {
-      throw new Error("The PuppetClient identity is already registered outside this loader; refusing a second registration.");
-    }
-
-    const api = sdk.registerMod(IDENTITY);
-    if (!api || typeof api.hookFunction !== "function") {
-      throw new Error("registerMod() did not return a valid Mod SDK API.");
-    }
-
-    const registration = Object.freeze({ api, identity: IDENTITY });
-    ROOT[REGISTRATION_KEY] = registration;
-    ROOT.PuppetClientModSDK = registration;
-
-    console.info(
-      "[Puppet Client] Mod SDK registered as " + IDENTITY.fullName +
-      " (" + IDENTITY.name + ") v" + IDENTITY.version + " before login."
-    );
-  } catch (error) {
-    console.error("[Puppet Client] Mod SDK registration failed:", error);
-    throw error;
-  }
-})();
+/*! Puppet Client bundle dist/Puppet-Client.bootstrap.js | modules: Core/Vendor-Mod-SDK.js, Core/Mod-SDK.js | generated file, do not edit */
+(()=>{"use strict";var w=(function(){"use strict";const $="1.2.0";function i(e){alert(`Mod ERROR:
+`+e);const a=new Error(e);throw console.error(a),a}const x=new TextEncoder;function m(e){return!!e&&typeof e=="object"&&!Array.isArray(e)}function b(e){const a=new Set;return e.filter((o=>!a.has(o)&&a.add(o)))}const y=new Map,v=new Set;function E(e){v.has(e)||(v.add(e),console.warn(e))}function D(e){const a=[],o=new Map,l=new Set;for(const s of M.values()){const c=s.patching.get(e.name);if(c){a.push(...c.hooks);for(const[n,t]of c.patches.entries())o.has(n)&&o.get(n)!==t&&E(`ModSDK: Mod '${s.name}' is patching function ${e.name} with same pattern that is already applied by different mod, but with different pattern:
+Pattern:
+${n}
+Patch1:
+${o.get(n)||""}
+Patch2:
+${t}`),o.set(n,t),l.add(s.name)}}a.sort(((s,c)=>c.priority-s.priority));const f=(function(s,c){if(c.size===0)return s;let n=s.toString().replaceAll(`\r
+`,`
+`);for(const[t,r]of c.entries())n.includes(t)||E(`ModSDK: Patching ${s.name}: Patch ${t} not applied`),n=n.replaceAll(t,r);return(0,eval)(`(${n})`)})(e.original,o);let h=function(s){var c,n;const t=(n=(c=P.errorReporterHooks).hookChainExit)===null||n===void 0?void 0:n.call(c,e.name,l),r=f.apply(this,s);return t?.(),r};for(let s=a.length-1;s>=0;s--){const c=a[s],n=h;h=function(t){var r,d;const p=(d=(r=P.errorReporterHooks).hookEnter)===null||d===void 0?void 0:d.call(r,e.name,c.mod),u=c.hook.apply(this,[t,g=>{if(arguments.length!==1||!Array.isArray(t))throw new Error(`Mod ${c.mod} failed to call next hook: Expected args to be array, got ${typeof g}`);return n.call(this,g)}]);return p?.(),u}}return{hooks:a,patches:o,patchesSources:l,enter:h,final:f}}function k(e,a=!1){let o=y.get(e);if(o)a&&(o.precomputed=D(o));else{let l=window;const f=e.split(".");for(let n=0;n<f.length-1;n++)if(l=l[f[n]],!m(l))throw new Error(`ModSDK: Function ${e} to be patched not found; ${f.slice(0,n+1).join(".")} is not object`);const h=l[f[f.length-1]];if(typeof h!="function")throw new Error(`ModSDK: Function ${e} to be patched not found`);const s=(function(n){let t=-1;for(const r of x.encode(n)){let d=255&(t^r);for(let p=0;p<8;p++)d=1&d?-306674912^d>>>1:d>>>1;t=t>>>8^d}return((-1^t)>>>0).toString(16).padStart(8,"0").toUpperCase()})(h.toString().replaceAll(`\r
+`,`
+`)),c={name:e,original:h,originalHash:s};o=Object.assign(Object.assign({},c),{precomputed:D(c),router:()=>{},context:l,contextProperty:f[f.length-1]}),o.router=(function(n){return function(...t){return n.precomputed.enter.apply(this,[t])}})(o),y.set(e,o),l[o.contextProperty]=o.router}return o}function S(){for(const e of y.values())e.precomputed=D(e)}function N(){const e=new Map;for(const[a,o]of y)e.set(a,{name:a,original:o.original,originalHash:o.originalHash,sdkEntrypoint:o.router,currentEntrypoint:o.context[o.contextProperty],hookedByMods:b(o.precomputed.hooks.map((l=>l.mod))),patchedByMods:Array.from(o.precomputed.patchesSources)});return e}const M=new Map;function j(e){M.get(e.name)!==e&&i(`Failed to unload mod '${e.name}': Not registered`),M.delete(e.name),e.loaded=!1,S()}function F(e,a){e&&typeof e=="object"||i("Failed to register mod: Expected info object, got "+typeof e),typeof e.name=="string"&&e.name||i("Failed to register mod: Expected name to be non-empty string, got "+typeof e.name);let o=`'${e.name}'`;typeof e.fullName=="string"&&e.fullName||i(`Failed to register mod ${o}: Expected fullName to be non-empty string, got ${typeof e.fullName}`),o=`'${e.fullName} (${e.name})'`,typeof e.version!="string"&&i(`Failed to register mod ${o}: Expected version to be string, got ${typeof e.version}`),e.repository||(e.repository=void 0),e.repository!==void 0&&typeof e.repository!="string"&&i(`Failed to register mod ${o}: Expected repository to be undefined or string, got ${typeof e.version}`),a==null&&(a={}),a&&typeof a=="object"||i(`Failed to register mod ${o}: Expected options to be undefined or object, got ${typeof a}`);const l=a.allowReplace===!0,f=M.get(e.name);f&&(f.allowReplace&&l||i(`Refusing to load mod ${o}: it is already loaded and doesn't allow being replaced.
+Was the mod loaded multiple times?`),j(f));const h=t=>{let r=n.patching.get(t.name);return r||(r={hooks:[],patches:new Map},n.patching.set(t.name,r)),r},s=(t,r)=>(...d)=>{var p,u;const g=(u=(p=P.errorReporterHooks).apiEndpointEnter)===null||u===void 0?void 0:u.call(p,t,n.name);n.loaded||i(`Mod ${o} attempted to call SDK function after being unloaded`);const O=r(...d);return g?.(),O},c={unload:s("unload",(()=>j(n))),hookFunction:s("hookFunction",((t,r,d)=>{typeof t=="string"&&t||i(`Mod ${o} failed to patch a function: Expected function name string, got ${typeof t}`);const p=k(t),u=h(p);typeof r!="number"&&i(`Mod ${o} failed to hook function '${t}': Expected priority number, got ${typeof r}`),typeof d!="function"&&i(`Mod ${o} failed to hook function '${t}': Expected hook function, got ${typeof d}`);const g={mod:n.name,priority:r,hook:d};return u.hooks.push(g),S(),()=>{const O=u.hooks.indexOf(g);O>=0&&(u.hooks.splice(O,1),S())}})),patchFunction:s("patchFunction",((t,r)=>{typeof t=="string"&&t||i(`Mod ${o} failed to patch a function: Expected function name string, got ${typeof t}`);const d=k(t),p=h(d);m(r)||i(`Mod ${o} failed to patch function '${t}': Expected patches object, got ${typeof r}`);for(const[u,g]of Object.entries(r))typeof g=="string"?p.patches.set(u,g):g===null?p.patches.delete(u):i(`Mod ${o} failed to patch function '${t}': Invalid format of patch '${u}'`);S()})),removePatches:s("removePatches",(t=>{typeof t=="string"&&t||i(`Mod ${o} failed to patch a function: Expected function name string, got ${typeof t}`);const r=k(t);h(r).patches.clear(),S()})),callOriginal:s("callOriginal",((t,r,d)=>{typeof t=="string"&&t||i(`Mod ${o} failed to call a function: Expected function name string, got ${typeof t}`);const p=k(t);return Array.isArray(r)||i(`Mod ${o} failed to call a function: Expected args array, got ${typeof r}`),p.original.apply(d??globalThis,r)})),getOriginalHash:s("getOriginalHash",(t=>(typeof t=="string"&&t||i(`Mod ${o} failed to get hash: Expected function name string, got ${typeof t}`),k(t).originalHash)))},n={name:e.name,fullName:e.fullName,version:e.version,repository:e.repository,allowReplace:l,api:c,loaded:!0,patching:new Map};return M.set(e.name,n),Object.freeze(c)}function R(){const e=[];for(const a of M.values())e.push({name:a.name,fullName:a.fullName,version:a.version,repository:a.repository});return e}let P;const K=window.bcModSdk===void 0?window.bcModSdk=(function(){const e={version:$,apiVersion:1,registerMod:F,getModsInfo:R,getPatchingInfo:N,errorReporterHooks:Object.seal({apiEndpointEnter:null,hookEnter:null,hookChainExit:null})};return P=e,Object.freeze(e)})():(m(window.bcModSdk)||i("Failed to init Mod SDK: Name already in use"),window.bcModSdk.apiVersion!==1&&i(`Failed to init Mod SDK: Different version already loaded ('1.2.0' vs '${window.bcModSdk.version}')`),window.bcModSdk.version!==$&&alert(`Mod SDK warning: Loading different but compatible versions ('1.2.0' vs '${window.bcModSdk.version}')
+One of mods you are using is using an old version of SDK. It will work for now but please inform author to update`),window.bcModSdk);return typeof exports<"u"&&(Object.defineProperty(exports,"__esModule",{value:!0}),exports.default=K),K})();window.bcModSdk=w})(),(()=>{"use strict";const w=window,$="__PUPPET_CLIENT_MOD_SDK_REGISTRATION__",i=Object.freeze({name:"PuppetClient",fullName:"Puppet Client",version:"1.31.0",repository:"https://github.com/AliciaxxBC/Puppet-Client-DEV"}),x=w[$];if(x?.api){w.PuppetClientModSDK=x;return}const m=w.bcModSdk;if(!m||typeof m.registerMod!="function")throw new Error("Bondage Club Mod SDK 1.2.0 is unavailable after the vendor bootstrap.");try{if((typeof m.getModsInfo=="function"?m.getModsInfo():[]).some(E=>E&&E.name===i.name))throw new Error("The PuppetClient identity is already registered outside this loader; refusing a second registration.");const y=m.registerMod(i);if(!y||typeof y.hookFunction!="function")throw new Error("registerMod() did not return a valid Mod SDK API.");const v=Object.freeze({api:y,identity:i});w[$]=v,w.PuppetClientModSDK=v,console.info("[Puppet Client] Mod SDK registered as "+i.fullName+" ("+i.name+") v"+i.version+" before login.")}catch(b){throw console.error("[Puppet Client] Mod SDK registration failed:",b),b}})();

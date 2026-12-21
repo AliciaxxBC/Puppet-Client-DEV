@@ -71,14 +71,40 @@
       });
     }
 
-    function commandForControl(controlId, action) {
+    // Command metadata is immutable between register/unregister calls. Cache
+    // the classification index so restore, role-swap and control routing do
+    // not rescan and reclassify every registered command each time.
+    let controlCommandIndex = null;
+    let registeredControlIdCache = null;
+
+    function invalidateControlCaches() {
+      controlCommandIndex = null;
+      registeredControlIdCache = null;
+    }
+
+    function getControlCommandIndex() {
+      if (!Controls || typeof Controls.classifyCommand !== "function") return null;
+      if (controlCommandIndex) return controlCommandIndex;
+      const index = new Map();
       for (const [name, entry] of commands.entries()) {
-        const spec = Controls && Controls.classifyCommand(name, entry.metadata);
-        if (spec && spec.controlId === controlId && spec.action === action) {
-          return { name, handler: entry.handler, metadata: entry.metadata };
+        let spec = null;
+        try { spec = Controls.classifyCommand(name, entry.metadata || {}); }
+        catch { spec = null; }
+        if (!spec) continue;
+        const key = spec.controlId + "\u0000" + spec.action;
+        if (!index.has(key)) {
+          index.set(key, { name, handler: entry.handler, metadata: entry.metadata });
         }
       }
-      return null;
+      controlCommandIndex = index;
+      return index;
+    }
+
+    function commandForControl(controlId, action) {
+      if (typeof controlId !== "string" || typeof action !== "string") return null;
+      const index = getControlCommandIndex();
+      if (!index) return null;
+      return index.get(controlId + "\u0000" + action) || null;
     }
 
     function effectiveEnabled(controlId, payload, action) {
@@ -115,15 +141,18 @@
     // same command metadata used by normal persistence. New controls need no
     // transfer-specific code: register a set/clear command with a controlId.
     function registeredControlIds() {
-      const ids = new Set();
-      for (const [name, entry] of commands.entries()) {
-        if (!Controls || typeof Controls.classifyCommand !== "function") continue;
-        let spec = null;
-        try { spec = Controls.classifyCommand(name, entry.metadata || {}); }
-        catch { spec = null; }
-        if (spec && spec.controlId && spec.action !== "get") ids.add(spec.controlId);
+      if (!Controls || typeof Controls.classifyCommand !== "function") return [];
+      if (!registeredControlIdCache) {
+        const ids = new Set();
+        for (const [name, entry] of commands.entries()) {
+          let spec = null;
+          try { spec = Controls.classifyCommand(name, entry.metadata || {}); }
+          catch { spec = null; }
+          if (spec && spec.controlId && spec.action !== "get") ids.add(spec.controlId);
+        }
+        registeredControlIdCache = ids;
       }
-      return [...ids];
+      return [...registeredControlIdCache];
     }
 
     function roleSwapOperationPrefix(transactionId, reason) {
@@ -771,12 +800,19 @@
         throw new TypeError("A control command needs a valid controlId and set, clear or get action.");
       }
       commands.set(name, { handler, metadata: safeMetadata });
+      invalidateControlCaches();
 
-      return () => commands.delete(name);
+      return () => {
+        const removed = commands.delete(name);
+        if (removed) invalidateControlCaches();
+        return removed;
+      };
     }
 
     function unregisterCommand(name) {
-      return commands.delete(String(name));
+      const removed = commands.delete(String(name));
+      if (removed) invalidateControlCaches();
+      return removed;
     }
 
     // Convert legacy feature snapshots only when a valid saved parent

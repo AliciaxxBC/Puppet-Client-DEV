@@ -379,6 +379,30 @@
         if (value !== undefined) node.textContent = String(value);
         return node;
       };
+      const setText = (node, value) => {
+        if (!node) return;
+        const next = value == null ? "" : String(value);
+        if (node.textContent !== next) node.textContent = next;
+      };
+      const setClass = (node, value) => {
+        if (node && node.className !== value) node.className = value;
+      };
+      const setAttr = (node, name, value) => {
+        if (!node) return;
+        const next = String(value);
+        if (typeof node.getAttribute !== "function" || node.getAttribute(name) !== next) {
+          node.setAttribute(name, next);
+        }
+      };
+      const setFlag = (node, prop, value) => {
+        if (node && node[prop] !== value) node[prop] = value;
+      };
+      const createFragment = () => {
+        try {
+          if (typeof document.createDocumentFragment === "function") return document.createDocumentFragment();
+        } catch {}
+        return null;
+      };
 
       const style = make("style");
       style.textContent = `
@@ -565,7 +589,9 @@
       upperHead.appendChild(make("h3", "pos-col-title", "Upper Body"));
       upperCol.appendChild(upperHead);
       const upperGrid = make("div", "pos-upper-grid");
-      for (const item of UPPER) upperGrid.appendChild(buildOptionTile("upper", item));
+      const upperFragment = createFragment();
+      for (const item of UPPER) (upperFragment || upperGrid).appendChild(buildOptionTile("upper", item));
+      if (upperFragment) upperGrid.appendChild(upperFragment);
       upperCol.appendChild(upperGrid);
 
       const lowerCol = make("section", "pos-col pos-lower-col");
@@ -574,7 +600,9 @@
       lowerHead.appendChild(make("h3", "pos-col-title", "Lower Body"));
       lowerCol.appendChild(lowerHead);
       const lowerGrid = make("div", "pos-lower-grid");
-      for (const item of LOWER) lowerGrid.appendChild(buildOptionTile("lower", item));
+      const lowerFragment = createFragment();
+      for (const item of LOWER) (lowerFragment || lowerGrid).appendChild(buildOptionTile("lower", item));
+      if (lowerFragment) lowerGrid.appendChild(lowerFragment);
       lowerCol.appendChild(lowerGrid);
 
       const allCol = make("section", "pos-col pos-allfours-col");
@@ -829,35 +857,35 @@
         const lockBlocked = lockCapabilityBlocked();
         const cannotCommand = !connected || busy || getLoading;
 
-        target.textContent = selectedId
+        setText(target, selectedId
           ? "Controlling: " + ((peer && (peer.label || peer.id)) || selectedId) +
             " · ID " + selectedId + " · " + (connected ? "Connected" : connectionState === "reconnecting" ? "Reconnecting" : "Disconnected")
-          : "No Puppet selected. Choose one on Dashboard or in Tethering.";
+          : "No Puppet selected. Choose one on Dashboard or in Tethering.");
 
         const confirmedPosText = currentPositionText(confirmed);
-        modeValueEl.textContent = !remoteKnown || getLoading
+        setText(modeValueEl, !remoteKnown || getLoading
           ? "—"
           : (confirmed.fullPose ? "All Fours"
             : ((!confirmed.upperPose && !confirmed.lowerPose && confirmed.available === false)
-              ? "Unknown" : "Individual"));
-        upperValueEl.textContent = confirmed.fullPose
+              ? "Unknown" : "Individual")));
+        setText(upperValueEl, confirmed.fullPose
           ? "Cleared"
-          : (confirmed.upperPose ? upperLabel(confirmed.upperPose) : (!remoteKnown ? "—" : "None"));
-        lowerValueEl.textContent = confirmed.fullPose
+          : (confirmed.upperPose ? upperLabel(confirmed.upperPose) : (!remoteKnown ? "—" : "None")));
+        setText(lowerValueEl, confirmed.fullPose
           ? "Cleared"
-          : (confirmed.lowerPose ? lowerLabel(confirmed.lowerPose) : (!remoteKnown ? "—" : "None"));
-        connectionValueEl.textContent = !selectedId ? "No Puppet selected"
+          : (confirmed.lowerPose ? lowerLabel(confirmed.lowerPose) : (!remoteKnown ? "—" : "None")));
+        setText(connectionValueEl, !selectedId ? "No Puppet selected"
           : !selectedBonded ? "Puppet disconnected"
           : connectionState === "connected" ? "Connected"
-          : connectionState === "reconnecting" ? "Reconnecting" : "Puppet disconnected";
+          : connectionState === "reconnecting" ? "Reconnecting" : "Puppet disconnected");
 
         // Pills.
-        lockPill.textContent = confirmed.lockEnabled
+        setText(lockPill, confirmed.lockEnabled
           ? (confirmed.lockState === "active" ? "Position Lock ON" : "Position Lock: " + lockStateText(confirmed))
-          : "Position Lock OFF";
-        lockPill.className = "pc-pill pos-lock-pill " + (confirmed.lockEnabled
+          : "Position Lock OFF");
+        setClass(lockPill, "pc-pill pos-lock-pill " + (confirmed.lockEnabled
           ? (confirmed.lockState === "active" ? "pc-pill--accent" : "pc-pill--warn")
-          : "pc-pill--muted");
+          : "pc-pill--muted"));
 
         let pendingPillText = "Confirmed";
         let pendingPillClass = "pc-pill pos-pending-pill pc-pill--ok";
@@ -886,49 +914,51 @@
           pendingPillText = "Unknown";
           pendingPillClass = "pc-pill pos-pending-pill pc-pill--warn";
         }
-        pendingPill.textContent = pendingPillText;
-        pendingPill.className = pendingPillClass;
+        setText(pendingPill, pendingPillText);
+        setClass(pendingPill, pendingPillClass);
 
         // Reason notice for lock integrity or capability failures.
         const unhealthy = confirmed.lockEnabled &&
           (confirmed.lockState === "temporarily-unavailable" || confirmed.lockState === "failed");
         if (unhealthy) {
           reasonNotice.hidden = false;
-          reasonNotice.className = "pc-notice " +
+          setClass(reasonNotice, "pc-notice " +
             (confirmed.lockState === "failed" ? "pc-notice--error" : "pc-notice--warning") +
-            " pos-reason-notice";
-          reasonNotice.textContent = (confirmed.lockState === "failed"
+            " pos-reason-notice");
+          setText(reasonNotice, (confirmed.lockState === "failed"
             ? "Position Lock failed: "
             : "Position Lock could not be maintained: ") +
-            reasonText(confirmed.reason, "the locked position is currently unavailable.");
+            reasonText(confirmed.reason, "the locked position is currently unavailable."));
         } else if (capsBlocked && remoteKnown) {
           reasonNotice.hidden = false;
-          reasonNotice.className = "pc-notice pc-notice--error pos-reason-notice";
-          reasonNotice.textContent = "Position Controller is unavailable: the Puppet's game pose API could not be verified.";
+          setClass(reasonNotice, "pc-notice pc-notice--error pos-reason-notice");
+          setText(reasonNotice, "Position Controller is unavailable: the Puppet's game pose API could not be verified.");
         } else if (confirmed.available === false && confirmed.reason) {
           reasonNotice.hidden = false;
-          reasonNotice.className = "pc-notice pc-notice--warning pos-reason-notice";
-          reasonNotice.textContent = "Position state unavailable: " +
-            reasonText(confirmed.reason, "the Puppet's current game pose is not supported.");
+          setClass(reasonNotice, "pc-notice pc-notice--warning pos-reason-notice");
+          setText(reasonNotice, "Position state unavailable: " +
+            reasonText(confirmed.reason, "the Puppet's current game pose is not supported."));
         } else {
           reasonNotice.hidden = true;
-          reasonNotice.textContent = "";
+          setText(reasonNotice, "");
         }
 
         // Lock controls.
         const unavailableTarget = remoteKnown ? currentTargetUnavailable() : null;
-        lockToggle.checked = confirmed.lockEnabled === true;
-        if (cannotCommand || !remoteKnown) lockToggle.disabled = true;
-        else if (confirmed.lockEnabled) lockToggle.disabled = false;
-        else lockToggle.disabled = lockBlocked || !!unavailableTarget ||
+        setFlag(lockToggle, "checked", confirmed.lockEnabled === true);
+        let lockDisabled;
+        if (cannotCommand || !remoteKnown) lockDisabled = true;
+        else if (confirmed.lockEnabled) lockDisabled = false;
+        else lockDisabled = lockBlocked || !!unavailableTarget ||
           confirmed.available === false ||
           (!confirmed.fullPose && (!confirmed.upperPose || !confirmed.lowerPose));
-        lockStateEl.textContent = confirmed.lockEnabled
+        setFlag(lockToggle, "disabled", lockDisabled);
+        setText(lockStateEl, confirmed.lockEnabled
           ? (confirmed.lockState === "active" ? "ON — locked" : "ON — " + lockStateText(confirmed))
-          : "OFF";
+          : "OFF");
         const lockView = lockStatusView();
-        lockStatus.textContent = lockView.text;
-        lockStatus.setAttribute("data-tone", lockView.tone || "");
+        setText(lockStatus, lockView.text);
+        setAttr(lockStatus, "data-tone", lockView.tone || "");
 
         // Option tiles.
         const pendingUpper = pending && !pending.timedOut && pending.kind === "upper" ? pending.upperPose : null;
@@ -947,16 +977,23 @@
           if (pendingTile) classes.push("pc-position-tile--pending", "pos-tile--pending");
           if (unavailable) classes.push("pc-position-tile--unavailable", "pos-tile--unavailable");
           if (failed) classes.push("pc-position-tile--failed", "pos-tile--failed");
-          entry.tile.className = classes.join(" ");
-          entry.tile.setAttribute("aria-pressed", selected ? "true" : "false");
-          entry.tile.disabled = cannotCommand || capsBlocked || !!unavailable;
+          const disabled = cannotCommand || capsBlocked || !!unavailable;
           let stateNote = "";
           if (unavailable) stateNote = " — " + (unavailable.message || "This position is unavailable with the Puppet's current restraints.");
           else if (failed) stateNote = " — failed, try again";
           else if (pendingTile) stateNote = " — awaiting Puppet confirmation";
           else if (selected) stateNote = " — currently active";
-          entry.tile.setAttribute("aria-label", entry.label + stateNote);
-          entry.tile.title = (entry.item.tooltip || entry.item.label) + stateNote;
+          const className = classes.join(" ");
+          const ariaLabel = entry.label + stateNote;
+          const title = (entry.item.tooltip || entry.item.label) + stateNote;
+          const renderKey = className + "|" + (selected ? "1" : "0") + "|" + (disabled ? "1" : "0") + "|" + ariaLabel + "|" + title;
+          if (entry.renderedKey === renderKey) continue;
+          entry.renderedKey = renderKey;
+          entry.tile.className = className;
+          entry.tile.setAttribute("aria-pressed", selected ? "true" : "false");
+          entry.tile.disabled = disabled;
+          entry.tile.setAttribute("aria-label", ariaLabel);
+          entry.tile.title = title;
         }
 
         const allSelected = remoteKnown && !capsBlocked && confirmed.fullPose === ALL_FOURS.pose;
@@ -967,19 +1004,27 @@
         if (pendingAll) allClasses.push("pc-position-tile--pending", "pos-tile--pending");
         if (allUnavailable) allClasses.push("pc-position-tile--unavailable", "pos-tile--unavailable");
         if (allFailed) allClasses.push("pc-position-tile--failed", "pos-tile--failed");
-        allFoursEntry.tile.className = allClasses.join(" ");
-        allFoursEntry.tile.setAttribute("aria-pressed", allSelected ? "true" : "false");
-        allFoursEntry.tile.disabled = cannotCommand || capsBlocked || !!allUnavailable;
+        const allDisabled = cannotCommand || capsBlocked || !!allUnavailable;
+        const allClassName = allClasses.join(" ");
         let allNote = "";
         if (allUnavailable) allNote = " — " + (allUnavailable.message || "All Fours is unavailable with the Puppet's current restraints.");
         else if (allFailed) allNote = " — failed, try again";
         else if (pendingAll) allNote = " — awaiting Puppet confirmation";
         else if (allSelected) allNote = " — currently active";
-        allFoursEntry.tile.setAttribute("aria-label", "All Fours" + allNote);
-        allFoursEntry.tile.title = (ALL_FOURS.tooltip || "All Fours") + allNote;
+        const allAriaLabel = "All Fours" + allNote;
+        const allTitle = (ALL_FOURS.tooltip || "All Fours") + allNote;
+        const allRenderKey = allClassName + "|" + (allSelected ? "1" : "0") + "|" + (allDisabled ? "1" : "0") + "|" + allAriaLabel + "|" + allTitle;
+        if (allFoursEntry.renderedKey !== allRenderKey) {
+          allFoursEntry.renderedKey = allRenderKey;
+          allFoursEntry.tile.className = allClassName;
+          allFoursEntry.tile.setAttribute("aria-pressed", allSelected ? "true" : "false");
+          allFoursEntry.tile.disabled = allDisabled;
+          allFoursEntry.tile.setAttribute("aria-label", allAriaLabel);
+          allFoursEntry.tile.title = allTitle;
+        }
 
-        actionStatusEl.textContent = actionStatus || "";
-        actionStatusEl.setAttribute("data-tone", actionTone || "");
+        setText(actionStatusEl, actionStatus || "");
+        setAttr(actionStatusEl, "data-tone", actionTone || "");
       }
 
       // ---- Commands --------------------------------------------------------

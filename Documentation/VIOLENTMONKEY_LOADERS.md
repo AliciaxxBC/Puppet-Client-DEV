@@ -1,18 +1,16 @@
-# Puppet Client permanent userscript loader
+# Puppet Client userscript loaders
 
 ## Install once
 
-## Stable loader
+### Stable loader
 
 Install or replace the Stable userscript:
 
 `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client/main/Puppet-Client.user.js`
 
-Use only one Puppet Client entry in Tampermonkey or Violentmonkey. Disable older separate controller or listener userscripts. Do not install individual source or bundle files.
+Use only one Puppet Client entry in Tampermonkey or Violentmonkey. Disable older separate controller or listener userscripts. Do not install individual source or bundle files. Stable is a separate repository and is not modified by DEV work.
 
-After this one-time installation, new application releases on `main` load automatically. Users do not edit or reinstall the userscript for normal application changes.
-
-## Separate Development loader
+### Separate Development loader
 
 Install the separate Development userscript from the Development repository:
 
@@ -21,15 +19,17 @@ Install the separate Development userscript from the Development repository:
 - Userscript name: **Puppet Client DEV**.
 - `@namespace` and `@homepageURL`: `https://github.com/AliciaxxBC/Puppet-Client-DEV`.
 - `@downloadURL` and `@updateURL`: `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/Puppet-Client-DEV.user.js`.
-- The loader fetches `dist/manifest.json` and all bundles only from `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/` (pinned to the resolved `main` commit, with the same manifest, size and SHA-256 checks). It does not fetch code or assets from the Stable repository.
-- Console messages use the `[Puppet Client DEV]` prefix. The startup error badge also says `Puppet Client DEV`.
-- The Stable loader `Puppet-Client.user.js` is unchanged. Do not enable the Stable and DEV loaders together on the same page: both register the single `PuppetClient` Mod SDK identity. Disable one in the userscript manager before testing the other.
+- The loader fetches `dist/manifest.json`, bundles and assets only from `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/` (pinned to the resolved `main` commit). It does not fetch code or assets from the Stable repository.
+- Console messages and the startup error badge use the `[Puppet Client DEV]` / `Puppet Client DEV` prefix.
+- Do not enable the Stable and DEV loaders together on the same page: both register the single `PuppetClient` Mod SDK identity. Disable one in the userscript manager before testing the other.
 
-## Loader contract
+## Loader versions and compatibility
 
-- One `.user.js` file per loader (Stable `Puppet-Client.user.js`, Development `Puppet-Client-DEV.user.js`), loader version `0.18.0` (userscript `@version` `0.18.0` follows the application version); application bundle version comes from `package.json`/manifest.
+- Stable file: `Puppet-Client.user.js` (loader 0.18.0, untouched by DEV work).
+- Development file: `Puppet-Client-DEV.user.js` (loader 0.19.0, userscript `@version` 0.22.0 follows the application version).
+- DEV manifest: format version 2, minimum loader version 0.19.0, runtime contract 1, protocol `PUPPET/1`.
 - `@grant none`, `@run-at document-end`, `@inject-into page`, `@noframes`.
-- `@downloadURL` and `@updateURL` both target the main-branch installer. Userscript-manager metadata updates are separate from automatic application loading and are needed only if the bootstrap itself changes.
+- `@downloadURL` and `@updateURL` both target the main-branch installer. Userscript-manager auto-updates replace the installed DEV userscript in place; users do not uninstall or reinstall it. An older 0.18.0 DEV loader that reaches the manifest v2 release stops with the clear "older than the minimum compatible loader" message until Violentmonkey updates the userscript.
 - No third-party `@require`; Mod SDK 1.2.0 is bundled and loaded first.
 - Exactly one branch selector: `CHANNEL = "main"`.
 - A page-session guard stops a duplicate loader or application from starting twice.
@@ -37,44 +37,62 @@ Install the separate Development userscript from the Development repository:
 ## Startup sequence
 
 1. Wait for `document.body`.
-2. Resolve the current `main` commit SHA from GitHub. If the lookup fails, use cache-busted `main` URLs with a unique stamp; the manifest hash check still rejects a mixed build.
-3. Download `dist/manifest.json` from that commit and validate it strictly:
-   - manifest format version, channel, application version and build identifier;
-   - minimum compatible loader version (stops safely with an update message if older);
-   - optional runtime contract and protocol versions (rejected with clear incompatible-runtime/protocol diagnostics if unsupported);
-   - exactly the four allowed bundle paths in the required order, with no unexpected fields and no duplicate bundle paths. A manifest cannot redirect execution to an arbitrary URL;
-   - positive byte sizes and SHA-256 hashes for every bundle.
-4. Download all required bundles from the same commit with cache-busting query parameters, and verify UTF-8 byte size, minimum length, no HTML, IIFE wrapper and SHA-256 before executing any code. Byte size and SHA-256 input use a real `new TextEncoder()` instance.
-5. Execute the bootstrap bundle (Mod SDK, then Puppet Client registration). Verify `window.bcModSdk`, the registration API and the `PuppetClient` registered identity.
-6. Execute the three runtime bundles in dependency order, then verify layers, Tethering tab, panel and the health report. Health must not report ready if an essential module, SDK registration, capability or UI mount is missing.
-7. Start the pre-login panel/runtime monitor. Account and room services attach after login when game globals are ready; pre-login health does not require a logged-in `Player`.
+2. Resolve the current `main` commit SHA from GitHub with a fresh request. If the lookup fails, use cache-busted `main` URLs as before; manifest hashes still reject a mixed build.
+3. Load and validate `dist/manifest.json` for that commit:
+   - manifest format version 2, channel, application version and build identifier;
+   - minimum compatible loader version;
+   - runtime contract and protocol versions;
+   - exactly the 13 allowed bundle paths in the required order, with no unexpected fields and no duplicate paths:
+     `bootstrap.js`, `runtime-1.js`, `runtime-2.js`, `branding.js`, and one `control-<id>.js` bundle for `speech-controls`, `luck`, `sedate`, `blindness`, `type`, `words`, `text-overlay`, `orgasm-controller`, `position-controller`;
+   - exactly one allowed asset: `dist/puppetlogo.png`;
+   - positive byte sizes and SHA-256 hashes for every bundle and asset.
+   A validated manifest for a pinned commit is cached by commit SHA and reused when the resolved commit has not changed.
+4. Download the three required startup bundles (`bootstrap.js`, `runtime-1.js`, `runtime-2.js`) from that commit. Pinned commit URLs are immutable and use normal HTTP caching without cache-busting query strings. Before execution, verify every bundle: UTF-8 byte size, minimum length, no HTML, IIFE wrapper (accepts minified `(()=>{...})();`), and SHA-256.
+5. Execute the bootstrap bundle (Mod SDK, then Puppet Client registration). Verify `window.bcModSdk`, the registration API and the registered `PuppetClient` identity.
+6. Execute runtime-1 and runtime-2 in dependency order, then verify layers, Tethering registration, panel and the health report. Health must not report ready if an essential module, SDK registration, capability or UI mount is missing.
+7. Start the pre-login panel/runtime monitor. Account and room services attach after login when game globals are ready.
+
+## Verified asset caching
+
+- When CacheStorage is available, validated bundles, the branding PNG and pinned manifests are stored under cache `puppet-client-v2`, keyed by content SHA-256 (manifests by commit).
+- Cached bundles pass the same size, wrapper/HTML and SHA-256 checks before use. Cached assets are re-hashed as raw bytes. A corrupt or mismatched cache entry is deleted and downloaded again; if the network copy is unavailable, startup fails closed instead of using the corrupt entry.
+- CacheStorage unavailability or storage errors are handled safely by falling back to verified network downloads. `window.__PUPPET_CLIENT_REMOTE_LOADER__` exposes `cacheHits`, `cacheMisses`, `manifestCacheHit` and `cacheAvailable`.
+- Version checking stays separate from asset download: the ref lookup runs each page load; unchanged commit manifests and content-hashed bundles are reused instead of re-downloaded.
+
+## On-demand UI loading
+
+`window.PuppetClientRuntime` provides:
+
+- `loadControl(id)` — validate the control id against the hardcoded allow-list map, download/verify/cache only that control bundle and execute it once. Concurrent requests share one promise. Network failures can be retried; integrity, manifest and execution failures are permanent for that control only.
+- `preloadControl(id)` — trigger `loadControl(id)` for hover/focus preloading; never rejects.
+- `loadBranding()` — download and verify the exact `dist/puppetlogo.png` asset plus the small branding bundle, create a local `blob:` URL (data-URI fallback if Blob URLs are unavailable), set `window.PuppetClientBrandingAsset`, then execute the branding bundle once.
+- `loadOptionalBundles()` — compatibility helper that loads branding and every control exactly once.
+- `getOptionalState()` — optional-load status and loaded paths.
+
+Opening the full panel requests branding once. The Control workspace renders its catalogue from `runtime-2` without loading control implementations; opening a control loads only that control's bundle. Previously loaded controls stay registered and reopen without another download. Integrity/execution failures fail only the affected optional module and show a retry/reload message; core features remain active.
+
+## Execution routes and CSP
+
+Execution uses nonce-authorised inline script when a page CSP nonce exists, then Blob-backed script, then the pinned raw GitHub URL. The loader never uses `eval` or `new Function`. Source fetches need `connect-src` to permit `api.github.com` and `raw.githubusercontent.com`; execution needs an authorised nonce, `blob:`, or the raw GitHub origin under `script-src`.
 
 ## Retry and failure handling
 
-- Network requests retry up to three times with bounded exponential backoff (500 ms, 1000 ms, 2000 ms, capped at 4000 ms); browser fetch requests use a bounded abort timeout when supported.
+- Network requests retry up to three times with bounded exponential backoff (500 ms, 1000 ms, 2000 ms, capped at 4000 ms) and a bounded abort timeout when supported.
 - Startup retries up to three times while no source has executed.
-- Deterministic manifest/compatibility rejection is not retried.
+- Deterministic manifest/compatibility/integrity rejection is not retried.
 - Failures record a structured category (`network`, `manifest`, `incompatible-loader`, `incompatible-runtime`, `protocol`, `integrity`, `execution`, `initialisation`) in `window.__PUPPET_CLIENT_REMOTE_LOADER__`.
-- If loading fails, no partial application is started and a dismissible startup error badge explains the reason. A later page load retries normally without reinstalling.
-- A failed download, mismatched size/hash, HTML response, missing bundle, incompatible manifest or duplicate registration stops safely. The loader never falls back to an old incompatible or unverified cached build.
+- If startup fails, no partial application starts and a dismissible startup error badge explains the reason. A later page load retries normally without reinstalling.
 
 ## Publishing and deployment
 
-- `npm run build:bundles` validates `scripts/build-config.js`, refuses stale files in `dist/`, writes the four bundles and `dist/manifest.json` atomically, and emits version, deterministic build ID, minimum loader version, runtime contract, protocol version and per-bundle size/hash.
-- GitHub Actions rebuilds `dist/` and runs `git diff --exit-code -- dist`. A mismatch fails CI before the commit is considered publishable.
-- GitHub raw content for the pinned commit is the single hosting mechanism. The loader fetches the manifest and all bundles from that same resolved commit, so a later commit cannot create a mixed set. No second hosting system is used.
-- To publish an application update: change source, run `npm run build:bundles`, commit source and regenerated `dist/` including `dist/manifest.json`, and push to `main`. Existing installations pick it up on the next page load.
-- Roll back with a revert or corrective release on `main`; see `Documentation/RELEASE-PROCEDURE.md`. Account data is never erased by a rollback.
-
-## Content Security Policy
-
-The loader tries nonce-authorised inline execution, then Blob-backed script execution, then a cache-busted raw GitHub script URL. Source fetches need page `connect-src` to permit `api.github.com` and `raw.githubusercontent.com`; execution needs an authorised nonce, `blob:`, or the raw GitHub origin under `script-src`. A strict CSP blocking all routes cannot be bypassed by a page-injected userscript.
+- `npm run build:bundles` validates `scripts/build-config.js`, refuses stale files in `dist/`, minifies all 13 bundles with esbuild (`scripts/optimise.js`), copies the exact `puppetlogo.png` asset, writes files atomically and emits deterministic manifest v2 (version, build ID, minimum loader, runtime contract, protocol, per-bundle and per-asset size/SHA-256).
+- GitHub Actions runs `npm ci`, rebuilds `dist/` and runs `git diff --exit-code -- dist`, then the full test suite.
+- GitHub raw content for the pinned commit is the single hosting mechanism. To publish: change source, run `npm run build:bundles`, commit source and regenerated `dist/` including the asset, and push to `main`. Existing installations pick up the manifest/bundles on the next page load and auto-update the loader through `@updateURL` when the bootstrap itself changes.
+- Roll back with a revert or corrective release on `main`; account data is never erased by a rollback.
 
 ## Diagnostics
 
-In the browser console:
-
-- `window.__PUPPET_CLIENT_REMOTE_LOADER__` — loader state, versions, build ID, failure category and error.
+- `window.__PUPPET_CLIENT_REMOTE_LOADER__` — loader state, versions, build ID, commit, cache fields, failure category and error.
 - `PuppetClientHealth.report()` / `PuppetClientHealth.format()` — privacy-safe component/capability/storage/feature report.
 
 Real-game boot remains NOT TESTED until exercised in Bondage Club; see `Documentation/LIVE-VERIFICATION.md`.

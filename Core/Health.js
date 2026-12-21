@@ -7,7 +7,7 @@
   "use strict";
   const ROOT = typeof window !== "undefined" ? window : globalThis;
   const RUNTIME_CONTRACT_VERSION = 1;
-  const MANIFEST_FORMAT_VERSION = 1;
+  const MANIFEST_FORMAT_VERSION = 2;
   const PROTOCOL_VERSION = "PUPPET/1";
   const checks = new Map();
   let lastLoggedSignature = null;

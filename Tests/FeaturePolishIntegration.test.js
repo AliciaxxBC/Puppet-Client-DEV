@@ -132,15 +132,16 @@ function makeDocument() {
 test("runtime bundles wire Orgasm and Position Controller modules in safe order and dist matches the manifest", () => {
   const config = require("../scripts/build-config.js");
   const runtime2 = [...config.BUNDLES["dist/Puppet-Client.runtime-2.js"]];
-  const runtime3 = [...config.BUNDLES["dist/Puppet-Client.runtime-3.js"]];
+  const orgasmControlBundle = [...config.BUNDLES[config.CONTROL_BUNDLES["orgasm-controller"]]];
+  const positionControlBundle = [...config.BUNDLES[config.CONTROL_BUNDLES["position-controller"]]];
   const sharedIndex = runtime2.indexOf("Features/Orgasm-Controller-Shared.js");
   const executorIndex = runtime2.indexOf("Features/Executors/Orgasm-Controller.js");
   const popupIndex = runtime2.indexOf("Features/Orgasm-Request-Popup.js");
-  const controlIndex = runtime3.indexOf("Features/Controls/Orgasm-Controller.js");
+  const controlIndex = orgasmControlBundle.indexOf("Features/Controls/Orgasm-Controller.js");
   assert.ok(sharedIndex >= 0, "Orgasm shared model must be in runtime-2");
   assert.ok(executorIndex > sharedIndex, "Orgasm executor must load after its shared model");
   assert.ok(popupIndex > executorIndex, "Orgasm Puppeteer popup must load after the executor");
-  assert.ok(controlIndex >= 0, "Orgasm Controller workspace must be in runtime-3");
+  assert.ok(controlIndex >= 0, "Orgasm Controller workspace must have its own deferred control bundle");
 
   const allConfigured = Object.values(config.BUNDLES).flat();
   assert.equal(new Set(allConfigured).size, allConfigured.length, "no source module may be bundled twice");
@@ -149,22 +150,23 @@ test("runtime bundles wire Orgasm and Position Controller modules in safe order 
   }
 
   const bundle2 = read("dist/Puppet-Client.runtime-2.js");
-  const bundle3 = read("dist/Puppet-Client.runtime-3.js");
+  const orgasmBundle = read(config.CONTROL_BUNDLES["orgasm-controller"]);
+  const positionBundle = read(config.CONTROL_BUNDLES["position-controller"]);
   assert.ok(bundle2.includes("PuppetClientOrgasmShared"));
   assert.ok(bundle2.includes("orgasmController.force"));
   assert.ok(bundle2.includes("pc-orgasm-popup"));
-  assert.ok(bundle3.includes("Orgasm Controller"));
+  assert.ok(orgasmBundle.includes("Orgasm Controller"));
   assert.ok(bundle2.indexOf("PuppetClientOrgasmShared") < bundle2.indexOf("orgasmController.force"));
 
   const positionSharedIndex = runtime2.indexOf("Features/Position-Controller-Shared.js");
   const positionExecutorIndex = runtime2.indexOf("Features/Executors/Position-Controller.js");
-  const positionControlIndex = runtime3.indexOf("Features/Controls/Position-Controller.js");
+  const positionControlIndex = positionControlBundle.indexOf("Features/Controls/Position-Controller.js");
   assert.ok(positionSharedIndex >= 0, "Position shared model must be in runtime-2");
   assert.ok(positionExecutorIndex > positionSharedIndex, "Position executor must load after its shared model");
-  assert.ok(positionControlIndex >= 0, "Position Controller workspace must be in runtime-3");
+  assert.ok(positionControlIndex >= 0, "Position Controller workspace must have its own deferred control bundle");
   assert.ok(bundle2.includes("PuppetClientPositionShared"));
   assert.ok(bundle2.includes("positionController.set"));
-  assert.ok(bundle3.includes("Position Controller"));
+  assert.ok(positionBundle.includes("Position Controller"));
   assert.ok(bundle2.indexOf("PuppetClientPositionShared") < bundle2.indexOf("positionController.set"));
 
   const manifest = JSON.parse(read("dist/manifest.json"));
@@ -175,6 +177,12 @@ test("runtime bundles wire Orgasm and Position Controller modules in safe order 
     assert.equal(bytes.length, entry.bytes, entry.path + " byte size");
     assert.equal(sha256(bytes), entry.sha256, entry.path + " SHA-256");
   }
+  assert.equal(Array.isArray(manifest.assets), true, "manifest lists verified assets");
+  for (const entry of manifest.assets) {
+    const bytes = fs.readFileSync(path.join(root, entry.path));
+    assert.equal(bytes.length, entry.bytes, entry.path + " asset byte size");
+    assert.equal(sha256(bytes), entry.sha256, entry.path + " asset SHA-256");
+  }
   assert.match(packageJson.scripts.test, /Tests\/OrgasmController\.test\.js/);
   assert.match(packageJson.scripts.test, /Tests\/OrgasmUI\.test\.js/);
   assert.match(packageJson.scripts.test, /Tests\/PositionController\.test\.js/);
@@ -182,7 +190,7 @@ test("runtime bundles wire Orgasm and Position Controller modules in safe order 
   assert.match(packageJson.scripts.test, /Tests\/PositionIntegration\.test\.js/);
 });
 
-test("runtime-2 and runtime-3 feature modules load in build order without duplicate registration or hooks", () => {
+test("runtime-2 and deferred control feature modules load in build order without duplicate registration or hooks", () => {
   const config = require("../scripts/build-config.js");
   const document = makeDocument();
   document.documentElement.append = function append(...nodes) {
@@ -283,9 +291,10 @@ test("runtime-2 and runtime-3 feature modules load in build order without duplic
 
   const runtime2Features = config.BUNDLES["dist/Puppet-Client.runtime-2.js"]
     .filter(file => file.startsWith("Features/"));
-  const runtime3Features = config.BUNDLES["dist/Puppet-Client.runtime-3.js"]
+  const controlFeatures = Object.values(config.CONTROL_BUNDLES)
+    .flatMap(bundle => [...config.BUNDLES[bundle]])
     .filter(file => file.startsWith("Features/"));
-  for (const file of [...runtime2Features, ...runtime3Features]) {
+  for (const file of [...runtime2Features, ...controlFeatures]) {
     vm.runInContext(read(file), context, { filename: file });
   }
 

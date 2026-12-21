@@ -568,7 +568,7 @@ test("core restriction state shows a warning banner, blocks ordinary control com
   let tetherMounts = 0;
   core.registerFeature({ id: "tethering", title: "Tethering", mount() { tetherMounts += 1; } });
   core.registerFeature({ id: "control", title: "Control", mount() {} });
-  assert.equal(tetherMounts, 1, "Tethering stays registered");
+  assert.equal(tetherMounts, 0, "Tethering stays registered and mounts lazily on first activation");
   const banner = env.body.querySelector("#pc-restriction-notice");
   assert.ok(banner, "restriction banner exists in the panel");
   assert.equal(banner.hidden, true);

@@ -4,28 +4,34 @@
   const ROOT=window, STYLE_ID="pc-control-panel-style";
   ROOT.PuppetClientControlPanel?.stop?.();
   const controls=new Map();
+  const cardEls=new Map();
+  const pendingLoads=new Map();
   const puppeteer=ROOT.PuppetClientPuppeteer;
   let unregisterFeature=null, activeControl=null, activeCleanup=null, api=null;
   let featureApi=null, indexView=null, detailView=null, grid=null, gridScroll=null, search=null;
-  let lastSelectedId=null;
-  let optionalLoading=false, optionalError="";
-  function loadOptionalControls(force=false){
-    if(optionalLoading||controls.size)return;
-    if(optionalError&&!force)return;
-    const runtime=ROOT.PuppetClientRuntime;
-    if(!runtime||typeof runtime.loadOptionalBundles!=="function")return;
-    optionalLoading=true;optionalError="";render();
-    let pending;
-    try{pending=runtime.loadOptionalBundles();}
-    catch(error){optionalLoading=false;optionalError=String(error?.message||error);render();return;}
-    Promise.resolve(pending).then(()=>{
-      optionalLoading=false;optionalError="";render();
-    }).catch(error=>{
-      optionalLoading=false;optionalError=String(error?.message||error);render();
-    });
-  }
+  let lastSelectedId=null, openToken=0;
+  let gridPreloadHandler=null, gridFocusHandler=null;
   let targetNameEl=null, targetMetaEl=null, targetPillEl=null, detailBody=null, detailTitle=null, detailDescription=null, backButton=null;
   const make=(tag,cls,value)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=String(value);return n;};
+  function normaliseKeywords(value){return Array.isArray(value)?value.map(String):[];}
+  function entryFor(def){
+    const id=String(def.id);
+    const title=String(def.title??id);
+    const description=String(def.description??"");
+    const keywords=normaliseKeywords(def.keywords);
+    return {id,title,description,keywords,mount:typeof def.mount==="function"?def.mount:null,searchText:[title,description,...keywords].join(" ").toLocaleLowerCase()};
+  }
+  // The lightweight catalogue is loaded in a core runtime bundle. Control
+  // metadata and cards are available before any control implementation loads.
+  function loadCatalogue(){
+    const catalogue=Array.isArray(ROOT.PuppetClientControlCatalogue)?ROOT.PuppetClientControlCatalogue:[];
+    for(const def of catalogue){
+      if(!def||typeof def.id!=="string"||!/^[a-z0-9][a-z0-9._-]*$/i.test(def.id))continue;
+      if(controls.has(def.id))continue;
+      controls.set(def.id,entryFor(def));
+    }
+  }
+  loadCatalogue();
   function selected(){return featureApi?.getSelectedParticipant?.()||null;}
   function updateTarget(){
     if(!targetNameEl)return;
@@ -50,50 +56,84 @@
     // it so the old Puppet's control state is not left on screen.
     if(selectionChanged && activeControl) close();
   }
+  function cardIdFromEvent(event){
+    const target=event&&event.target;
+    if(!target)return null;
+    if(typeof target.closest==="function"){
+      try{const card=target.closest("[data-control]");if(card&&card.dataset&&card.dataset.control)return String(card.dataset.control);}catch{}
+    }
+    let node=target;
+    for(let depth=0;node&&depth<6;depth+=1){
+      if(node.dataset&&node.dataset.control)return String(node.dataset.control);
+      node=node.parentNode||node.parent||null;
+    }
+    return null;
+  }
+  function preloadControl(id){
+    id=String(id);
+    const item=controls.get(id);
+    if(!item||item.mount||pendingLoads.has(id))return;
+    const runtime=ROOT.PuppetClientRuntime;
+    if(!runtime||typeof runtime.preloadControl!=="function")return;
+    try{
+      const pending=runtime.preloadControl(id);
+      if(pending&&typeof pending.catch==="function")pending.catch(()=>{});
+    }catch{}
+  }
+  function createCard(item){
+    const b=make("button","pc-control-card");
+    b.type="button";
+    b.dataset.control=item.id;
+    const top=make("span","pc-control-card-top");
+    const arrow=make("span","pc-control-card-arrow","›");
+    arrow.setAttribute?.("aria-hidden","true");
+    const titleEl=make("span","pc-control-card-title",item.title);
+    const descEl=make("span","pc-control-card-description",item.description||"Open control");
+    top.append(titleEl,arrow);
+    b.append(top,descEl);
+    b.addEventListener("click",()=>open(item.id));
+    return {button:b,titleEl,descEl};
+  }
+  function updateCard(ref,item){
+    const label="Open "+item.title;
+    if(ref.button.title!==label)ref.button.title=label;
+    if(ref.button.getAttribute("aria-label")!==label)ref.button.setAttribute("aria-label",label);
+    const titleText=String(item.title);
+    if(ref.titleEl.textContent!==titleText)ref.titleEl.textContent=titleText;
+    const descText=String(item.description||"Open control");
+    if(ref.descEl.textContent!==descText)ref.descEl.textContent=descText;
+  }
   function render(){
     if(!grid)return;
     const q=String(search?.value||"").trim().toLocaleLowerCase();
-    const items=[...controls.values()].filter(x=>[x.title,x.description,...x.keywords].join(" ").toLocaleLowerCase().includes(q)).sort((a,b)=>a.title.localeCompare(b.title));
-    grid.replaceChildren();
+    const items=[...controls.values()].filter(x=>x.searchText.includes(q)).sort((a,b)=>a.title.localeCompare(b.title));
     if(!items.length){
       const empty=make("div","pc-empty pc-control-empty");
-      if(optionalLoading){
-        empty.append(
-          make("strong","","Loading controls…"),
-          make("span","","Preparing the control modules.")
-        );
-      }else if(optionalError){
-        empty.append(
-          make("strong","","Controls could not load"),
-          make("span","",optionalError)
-        );
-        const retry=make("button","pc-button pc-button--compact pc-control-retry","Retry loading controls");
-        retry.type="button";retry.addEventListener("click",()=>loadOptionalControls(true));
-        empty.appendChild(retry);
-      }else{
-        empty.append(
-          make("strong","",controls.size?"No controls match":"No controls available"),
-          make("span","",controls.size?"Try another search.":"Controls appear here when the feature modules load.")
-        );
-      }
-      grid.appendChild(empty);return;
+      empty.append(
+        make("strong","",controls.size?"No controls match":"No controls available"),
+        make("span","",controls.size?"Try another search.":"Controls appear here when the feature modules load.")
+      );
+      grid.replaceChildren(empty);
+      return;
     }
+    const wanted=new Set(items.map(item=>item.id));
+    for(const [id,card] of [...cardEls]){
+      if(!wanted.has(id))card.button.remove?.();
+    }
+    const nodes=[];
     for(const item of items){
-      const b=make("button","pc-control-card");
-      b.type="button";
-      b.dataset.control=item.id;
-      b.title="Open "+item.title;
-      b.setAttribute("aria-label","Open "+item.title);
-      const top=make("span","pc-control-card-top");
-      const arrow=make("span","pc-control-card-arrow","›");
-      arrow.setAttribute?.("aria-hidden","true");
-      top.append(make("span","pc-control-card-title",item.title),arrow);
-      b.append(top,make("span","pc-control-card-description",item.description||"Open control"));
-      b.addEventListener("click",()=>open(item.id));
-      grid.appendChild(b);
+      let card=cardEls.get(item.id);
+      if(!card){card=createCard(item);cardEls.set(item.id,card);}
+      updateCard(card,item);
+      nodes.push(card.button);
     }
+    const current=grid.children?[...grid.children]:[];
+    let same=current.length===nodes.length;
+    if(same){for(let i=0;i<nodes.length;i+=1){if(current[i]!==nodes[i]){same=false;break;}}}
+    if(!same){for(const node of nodes)grid.appendChild(node);}
   }
   function close(){
+    openToken+=1;
     const returning=!!(detailView&&!detailView.hidden);
     try{activeCleanup?.();}catch(e){console.error("[Puppet Client Control] Cleanup failed:",e);}
     activeCleanup=null;activeControl=null;
@@ -103,14 +143,8 @@
     render();
     if(returning)search?.focus?.();
   }
-  function open(id){
-    const item=controls.get(String(id));if(!item||!featureApi)return;
-    close();activeControl=item.id;indexView.hidden=true;detailView.hidden=false;
-    detailTitle.textContent=item.title;detailDescription.textContent=item.description||"";
-    if(detailDescription.hidden!==undefined)detailDescription.hidden=!item.description;
-    backButton?.focus?.();
-    const mountPoint=make("div","pc-control-detail-body");detailBody.appendChild(mountPoint);
-    const context=Object.freeze({
+  function buildContext(item){
+    return Object.freeze({
       getSelectedParticipant:selected,getParticipants:()=>featureApi.getParticipants(),
       sendCommand:(command,payload,participantId)=>featureApi.sendCommand(command,payload,participantId),
       onResponse:fn=>featureApi.onResponse(fn),onSelectionChange:fn=>featureApi.onSelectionChange(fn),
@@ -136,8 +170,68 @@
       setLibrary:value=>featureApi.setLibrary(value,item.id),
       setStatus:message=>featureApi.setStatus(message)
     });
-    try{const result=item.mount(context,mountPoint);if(typeof result==="function")activeCleanup=result;else if(result?.unmount)activeCleanup=()=>result.unmount();}
-    catch(e){console.error("[Puppet Client Control] Open failed:",e);mountPoint.appendChild(make("p","pc-notice pc-notice--error pc-control-error","Could not open this control: "+(e.message||e)));}
+  }
+  function mountInto(item,mountPoint){
+    try{
+      const result=item.mount(buildContext(item),mountPoint);
+      if(typeof result==="function")activeCleanup=result;
+      else if(result?.unmount)activeCleanup=()=>result.unmount();
+    }catch(e){
+      console.error("[Puppet Client Control] Open failed:",e);
+      mountPoint.appendChild(make("p","pc-notice pc-notice--error pc-control-error","Could not open this control: "+(e.message||e)));
+    }
+  }
+  function showOpenError(mountPoint,item,message,token){
+    mountPoint.replaceChildren();
+    const box=make("div","pc-empty pc-control-empty pc-control-open-error");
+    box.append(make("strong","",item.title+" could not load"),make("span","",String(message||"The control module could not load.")));
+    const retry=make("button","pc-button pc-button--compact pc-control-retry","Retry loading control");
+    retry.type="button";
+    retry.addEventListener("click",()=>{if(token===openToken)open(item.id);});
+    box.appendChild(retry);
+    mountPoint.appendChild(box);
+  }
+  function open(id){
+    const item=controls.get(String(id));if(!item||!featureApi)return;
+    close();
+    activeControl=item.id;
+    indexView.hidden=true;detailView.hidden=false;
+    detailTitle.textContent=item.title;detailDescription.textContent=item.description||"";
+    if(detailDescription.hidden!==undefined)detailDescription.hidden=!item.description;
+    backButton?.focus?.();
+    const token=openToken;
+    const mountPoint=make("div","pc-control-detail-body");detailBody.appendChild(mountPoint);
+    if(typeof item.mount==="function"){mountInto(item,mountPoint);return;}
+    const loading=make("div","pc-empty pc-control-empty pc-control-detail-loading");
+    loading.append(make("strong","","Loading "+item.title+"…"),make("span","","Preparing this control."));
+    mountPoint.appendChild(loading);
+    const runtime=ROOT.PuppetClientRuntime;
+    if(!runtime||typeof runtime.loadControl!=="function"){
+      showOpenError(mountPoint,item,"The control loader is unavailable. Reload the page and try again.",token);
+      return;
+    }
+    let pending;
+    try{pending=runtime.loadControl(item.id);}
+    catch(error){showOpenError(mountPoint,item,error?.message||error,token);return;}
+    const tracked=Promise.resolve(pending);
+    pendingLoads.set(item.id,tracked);
+    tracked.then(()=>{
+      if(pendingLoads.get(item.id)===tracked)pendingLoads.delete(item.id);
+      if(token!==openToken||activeControl!==item.id||!detailView||detailView.hidden)return;
+      const current=controls.get(item.id);
+      if(!current||typeof current.mount!=="function"){
+        showOpenError(mountPoint,current||item,"The control module did not register its workspace. Reload the page and try again.",token);
+        return;
+      }
+      detailTitle.textContent=current.title;detailDescription.textContent=current.description||"";
+      if(detailDescription.hidden!==undefined)detailDescription.hidden=!current.description;
+      mountPoint.replaceChildren();
+      mountInto(current,mountPoint);
+    },error=>{
+      if(pendingLoads.get(item.id)===tracked)pendingLoads.delete(item.id);
+      if(token!==openToken||activeControl!==item.id||!detailView||detailView.hidden)return;
+      showOpenError(mountPoint,item,error?.message||error||"The control module could not load.",token);
+    });
   }
 
   function buildStyle(){
@@ -223,24 +317,62 @@
     detailHead.append(backButton,detailTitle,detailDescription);
     detailBody=make("div","pc-control-detail-inner");
     detailView.append(detailHead,detailBody);workspace.append(indexView,detailView);
+    gridPreloadHandler=event=>{const id=cardIdFromEvent(event);if(id)preloadControl(id);};
+    gridFocusHandler=gridPreloadHandler;
+    grid.addEventListener("mouseover",gridPreloadHandler);
+    grid.addEventListener("focusin",gridFocusHandler);
     lastSelectedId=null;
     updateTarget();render();
     const off=apiRef.onSelectionChange(updateTarget);
     const offStatus=apiRef.onParticipantStatus?.(updateTarget);
-    return()=>{close();off?.();offStatus?.();style.remove();workspace.classList?.remove?.("pc-control-workspace");featureApi=null;lastSelectedId=null;indexView=detailView=grid=gridScroll=search=detailBody=detailTitle=detailDescription=targetNameEl=targetMetaEl=targetPillEl=backButton=null;};
+    return()=>{
+      openToken+=1;
+      close();off?.();offStatus?.();
+      if(grid){grid.removeEventListener?.("mouseover",gridPreloadHandler);grid.removeEventListener?.("focusin",gridFocusHandler);}
+      style.remove();workspace.classList?.remove?.("pc-control-workspace");
+      cardEls.clear();pendingLoads.clear();
+      featureApi=null;lastSelectedId=null;gridPreloadHandler=gridFocusHandler=null;
+      indexView=detailView=grid=gridScroll=search=detailBody=detailTitle=detailDescription=targetNameEl=targetMetaEl=targetPillEl=backButton=null;
+    };
   }
   function registerControl(def){
     if(!def||typeof def.id!=="string"||!/^[a-z0-9][a-z0-9._-]*$/i.test(def.id))throw new TypeError("Control requires a valid id.");
     if(typeof def.mount!=="function")throw new TypeError("Control requires mount(context, workspace).");
-    if(controls.has(def.id))throw new Error("Duplicate control: "+def.id);
-    controls.set(def.id,{id:def.id,title:String(def.title||def.id),description:String(def.description||""),keywords:Array.isArray(def.keywords)?def.keywords.map(String):[],mount:def.mount});render();
+    const existing=controls.get(def.id);
+    if(existing){
+      if(typeof existing.mount==="function")throw new Error("Duplicate control: "+def.id);
+      const title=def.title!==undefined?String(def.title):existing.title;
+      const description=def.description!==undefined?String(def.description):existing.description;
+      const keywords=def.keywords!==undefined?normaliseKeywords(def.keywords):existing.keywords;
+      controls.set(def.id,{
+        id:def.id,title,description,keywords,mount:def.mount,
+        searchText:[title,description,...keywords].join(" ").toLocaleLowerCase()
+      });
+      render();
+      return()=>unregisterControl(def.id);
+    }
+    controls.set(def.id,entryFor(def));render();
     return()=>unregisterControl(def.id);
   }
-  function unregisterControl(id){id=String(id);if(!controls.has(id))return false;if(activeControl===id)close();controls.delete(id);render();return true;}
-  function stop(){close();unregisterFeature?.();unregisterFeature=null;controls.clear();document.getElementById(STYLE_ID)?.remove();if(ROOT.PuppetClientControlPanel===api)delete ROOT.PuppetClientControlPanel;}
+  function unregisterControl(id){
+    id=String(id);
+    if(!controls.has(id))return false;
+    if(activeControl===id)close();
+    const card=cardEls.get(id);
+    if(card){card.button.remove?.();cardEls.delete(id);}
+    controls.delete(id);
+    render();
+    return true;
+  }
+  function stop(){
+    close();unregisterFeature?.();unregisterFeature=null;
+    controls.clear();cardEls.clear();pendingLoads.clear();
+    document.getElementById(STYLE_ID)?.remove();
+    if(ROOT.PuppetClientControlPanel===api)delete ROOT.PuppetClientControlPanel;
+  }
   if(!puppeteer||typeof puppeteer.registerFeature!=="function"){console.error("[Puppet Client Control] Puppeteer core unavailable.");return;}
-  api=Object.freeze({registerControl,unregisterControl,getControls:()=>[...controls.values()].map(({mount,...x})=>({...x})),stop});
+  api=Object.freeze({registerControl,unregisterControl,getControls:()=>[...controls.values()].map(({mount,searchText,...x})=>({...x,keywords:[...x.keywords]})),stop});
   ROOT.PuppetClientControlPanel=api;
-  unregisterFeature=puppeteer.registerFeature({id:"control",title:"Control",mount,activate:()=>loadOptionalControls()});
+  unregisterFeature=puppeteer.registerFeature({id:"control",title:"Control",mount});
   console.info("[Puppet Client Control] Workspace ready.");
 })();

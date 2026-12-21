@@ -193,6 +193,7 @@
     let world = null;
     let active = true;
     let timer = null;
+    let maintenanceAt = null;
     let roomTimer = null;
     let roomTimerAt = null;
     let roomHookInstalled = false;
@@ -335,9 +336,9 @@
       }
     }
 
-    function puppetSafewordBlockState() {
+    function puppetSafewordBlockState(recordOverride) {
       if (!world) return "disconnected";
-      const record = localRecord();
+      const record = recordOverride || localRecord();
       if (!record || !record.parent) return "disconnected";
       const parentId = memberNumber(record.parent.memberNumber);
       if (!parentId || !Engine.activeBond(world, parentId, ownId)) return "disconnected";
@@ -352,9 +353,9 @@
       return "permission-disabled";
     }
 
-    function peerSafewordBlockSnapshot(puppetId) {
+    function peerSafewordBlockSnapshot(puppetId, recordOverride) {
       const key = String(puppetId);
-      const record = localRecord();
+      const record = recordOverride || localRecord();
       const child = (record && Array.isArray(record.children) ? record.children : [])
         .find(item => String(item.memberNumber) === key);
       const peerRecord = world && world.accounts ? world.accounts[key] : null;
@@ -403,8 +404,8 @@
       return base;
     }
 
-    function safewordBlockPeersSnapshot() {
-      const record = localRecord();
+    function safewordBlockPeersSnapshot(recordOverride) {
+      const record = recordOverride || localRecord();
       const ids = new Set();
       for (const child of (record && Array.isArray(record.children) ? record.children : [])) {
         const id = memberNumber(child && child.memberNumber);
@@ -414,13 +415,13 @@
       for (const id of safewordBlockErrors.keys()) ids.add(String(id));
       for (const id of knownSafewordBlockPeers) ids.add(String(id));
       const result = {};
-      for (const id of ids) result[id] = peerSafewordBlockSnapshot(id);
+      for (const id of ids) result[id] = peerSafewordBlockSnapshot(id, record);
       return result;
     }
 
-    function puppetRestrictionState() {
+    function puppetRestrictionState(recordOverride) {
       if (!world) return "disconnected";
-      const record = localRecord();
+      const record = recordOverride || localRecord();
       if (!record || !record.parent) return "disconnected";
       const parentId = memberNumber(record.parent.memberNumber);
       if (!parentId || !Engine.activeBond(world, parentId, ownId)) return "disconnected";
@@ -437,9 +438,9 @@
       return "permission-disabled";
     }
 
-    function peerRestrictionSnapshot(puppetId) {
+    function peerRestrictionSnapshot(puppetId, recordOverride) {
       const key = String(puppetId);
-      const record = localRecord();
+      const record = recordOverride || localRecord();
       const child = (record && Array.isArray(record.children) ? record.children : [])
         .find(item => String(item.memberNumber) === key);
       const peerRecord = world && world.accounts ? world.accounts[key] : null;
@@ -488,8 +489,8 @@
       return base;
     }
 
-    function restrictionPeersSnapshot() {
-      const record = localRecord();
+    function restrictionPeersSnapshot(recordOverride) {
+      const record = recordOverride || localRecord();
       const ids = new Set();
       for (const child of (record && Array.isArray(record.children) ? record.children : [])) {
         const id = memberNumber(child && child.memberNumber);
@@ -499,7 +500,7 @@
       for (const id of restrictionErrors.keys()) ids.add(String(id));
       for (const id of knownRestrictionPeers) ids.add(String(id));
       const result = {};
-      for (const id of ids) result[id] = peerRestrictionSnapshot(id);
+      for (const id of ids) result[id] = peerRestrictionSnapshot(id, record);
       return result;
     }
 
@@ -507,7 +508,7 @@
       const record = getLocalRecord();
       return {
         record,
-        verifiedRecord: getVerifiedRecord(),
+        verifiedRecord: verifiedRecordFrom(getLocalRecord()),
         verifiedPeers: [...verifiedPeers],
         notice: lastNotice ? { ...lastNotice } : null,
         domBlocked: !!(record && record.domBlocked),
@@ -519,17 +520,17 @@
           record.controlRestriction.active === true),
         restriction: record && record.controlRestriction
           ? clone(record.controlRestriction) : null,
-        restrictionState: puppetRestrictionState(),
+        restrictionState: puppetRestrictionState(record),
         restrictionError: restrictionFailure || null,
-        restrictionPeers: restrictionPeersSnapshot(),
+        restrictionPeers: restrictionPeersSnapshot(record),
         safewordBlockPermission: !!(record && record.allowSafewordBlock === true),
         safewordBlockActive: !!(record && record.safewordBlock &&
           record.safewordBlock.active === true),
         safewordBlock: record && record.safewordBlock
           ? clone(record.safewordBlock) : null,
-        safewordBlockState: puppetSafewordBlockState(),
+        safewordBlockState: puppetSafewordBlockState(record),
         safewordBlockError: safewordBlockFailure || null,
-        safewordBlockPeers: safewordBlockPeersSnapshot(),
+        safewordBlockPeers: safewordBlockPeersSnapshot(record),
         pendingOutgoing: [...pendingOutgoing.keys()],
         syncingPeers: [...waitingForRecords.keys()],
         peerConnections: Object.fromEntries(
@@ -546,6 +547,9 @@
     }
 
     function notifyChange() {
+      // Do not build (and deep-clone) a full UI snapshot when nothing is
+      // listening. Tethering/Logs subscribe only while their UI is mounted.
+      if (!changeListeners.size) return;
       const snapshot = changeSnapshot();
       for (const handler of [...changeListeners]) {
         try { handler(snapshot); }
@@ -1183,6 +1187,13 @@
     function retryJournal(force = false) {
       if (!active) return;
       const current = now();
+      if (typeof store.getJournalSchedule === "function" &&
+          !store.getJournalSchedule().some(entry => entry && entry.peer)) {
+        journalRetryAt.clear();
+        journalCursor = 0;
+        lastJournalRetryAt = current;
+        return;
+      }
       const entries = typeof store.getJournal === "function" ? store.getJournal() : [];
       const pending = entries.filter(entry => entry && entry.peer);
       if (!pending.length) {
@@ -2833,9 +2844,10 @@
     }
 
     function getLocalRecord() {
-      const source = localRecord();
-      if (!source) return null;
-      const record = clone(source);
+      // Engine.snapshot() already returns a fresh private clone, so decorate
+      // it directly instead of deep-cloning the account a second time.
+      const record = localRecord();
+      if (!record) return null;
       if (record.parent) {
         record.parent.name = nameFor(record.parent.memberNumber);
       }
@@ -2863,26 +2875,49 @@
         Engine.activeBond(world, ownId, peer));
     }
 
-    // Only show relationships independently reconciled against the other
-    // account during this login. The persisted local record alone is not proof.
-    function getVerifiedRecord() {
-      const record = getLocalRecord();
+    // Derive the verified view from one already-cloned local record instead of
+    // cloning the local account again for every child during a snapshot.
+    function verifiedRecordFrom(record) {
       if (!record) return null;
-      record.parent = record.parent && isVerifiedPuppeteer(record.parent.memberNumber)
-        ? record.parent
-        : null;
-      record.children = (record.children || []).filter(child =>
-        isVerifiedPuppet(child.memberNumber)
-      );
+      const children = Array.isArray(record.children) ? record.children : [];
+      const parentPeer = record.parent ? memberNumber(record.parent.memberNumber) : null;
+      const parentVerified = !!(parentPeer && verifiedPeers.has(parentPeer) &&
+        String(record.parent.memberNumber) === parentPeer &&
+        Engine.activeBond(world, parentPeer, ownId) &&
+        !record.seal && !record.domBlocked);
+      record.parent = parentVerified ? record.parent : null;
+      record.children = children.filter(child => {
+        const peer = memberNumber(child && child.memberNumber);
+        return !!(peer && !record.domBlocked && verifiedPeers.has(peer) &&
+          children.some(item => item && String(item.memberNumber) === peer) &&
+          Engine.activeBond(world, ownId, peer));
+      });
       return record;
     }
 
+    // Only show relationships independently reconciled against the other
+    // account during this login. The persisted local record alone is not proof.
+    function getVerifiedRecord() {
+      return verifiedRecordFrom(getLocalRecord());
+    }
+
     function reconciliationPeerIds() {
-      const direct = new Set(directPeerIds());
+      // Read peer ids directly from the live world record and, when storage
+      // provides it, a clone-free id list. Fall back to full record clones for
+      // minimal stores and test doubles.
+      const ownRecord = world && world.accounts ? world.accounts[ownId] : null;
+      const direct = new Set(directPeerIds(ownRecord));
       const ids = new Set(direct);
-      for (const record of baseRecords()) {
-        const peer = memberNumber(record.memberNumber);
-        if (peer && peer !== ownId) ids.add(peer);
+      if (typeof store.getAccountRecordIds === "function") {
+        for (const raw of store.getAccountRecordIds()) {
+          const peer = memberNumber(raw);
+          if (peer && peer !== ownId) ids.add(peer);
+        }
+      } else {
+        for (const record of baseRecords()) {
+          const peer = memberNumber(record.memberNumber);
+          if (peer && peer !== ownId) ids.add(peer);
+        }
       }
       const room = lastRoomSnapshot;
       // The most recently controlled peer, then other direct tether peers and
@@ -3058,16 +3093,28 @@
     function expireAndRetry() {
       if (!active || !world) return;
       const current = now();
-      const expiredResult = Engine.expireTransactions(world, current);
-      if (expiredResult.ok && expiredResult.expired.length) {
-        world = expiredResult.state;
-        for (const txId of expiredResult.expired) {
-          const tx = world.transactions[txId];
-          const peer = tx && (tx.requester === ownId ? tx.target : tx.requester);
-          if (peer) sendToPeer({ kind: "cancel", transactionId: txId, reason: "EXPIRED" }, peer);
-          showStatus("Request expired", "No answer arrived before the 60-second request window ended. No bond was created.");
+      // The pure engine clones the complete world graph. Skip that work unless
+      // a pending transaction actually reaches its expiry on this tick.
+      let hasExpiredTransaction = false;
+      for (const tx of Object.values(world.transactions || {})) {
+        if (tx && tx.phase !== "completed" && tx.phase !== "cancelled" &&
+            current >= tx.expiresAt) {
+          hasExpiredTransaction = true;
+          break;
         }
-        saveWorld();
+      }
+      if (hasExpiredTransaction) {
+        const expiredResult = Engine.expireTransactions(world, current);
+        if (expiredResult.ok && expiredResult.expired.length) {
+          world = expiredResult.state;
+          for (const txId of expiredResult.expired) {
+            const tx = world.transactions[txId];
+            const peer = tx && (tx.requester === ownId ? tx.target : tx.requester);
+            if (peer) sendToPeer({ kind: "cancel", transactionId: txId, reason: "EXPIRED" }, peer);
+            showStatus("Request expired", "No answer arrived before the 60-second request window ended. No bond was created.");
+          }
+          saveWorld();
+        }
       }
       let verificationChanged = false;
       for (const [peer, expiry] of waitingForRecords) {
@@ -3152,8 +3199,6 @@
 
     function scheduleMaintenance() {
       if (!active || !world) return;
-      if (timer !== null) clearTimeoutFn(timer);
-
       const current = now();
       let nextAt = current + IDLE_MAINTENANCE_MS;
       for (const tx of Object.values(world.transactions || {})) {
@@ -3193,7 +3238,9 @@
           nextAt = Math.min(nextAt, current + IDLE_MAINTENANCE_MS);
         }
       }
-      const journalPending = typeof store.getJournal === "function" ? store.getJournal() : [];
+      const journalPending = typeof store.getJournalSchedule === "function"
+        ? store.getJournalSchedule()
+        : (typeof store.getJournal === "function" ? store.getJournal() : []);
       for (const entry of journalPending) {
         if (!entry || !entry.peer) continue;
         const schedule = entry.id ? journalRetryAt.get(entry.id) : null;
@@ -3205,8 +3252,16 @@
         MIN_MAINTENANCE_DELAY_MS,
         Math.min(IDLE_MAINTENANCE_MS, nextAt - current)
       );
+      const target = current + delay;
+      // Do not churn the timer when the existing one already fires no later
+      // than the newly computed deadline. An earlier wake-up is safe because
+      // every due-time check is repeated inside expireAndRetry().
+      if (timer !== null && maintenanceAt !== null && maintenanceAt <= target) return;
+      if (timer !== null) clearTimeoutFn(timer);
+      maintenanceAt = target;
       timer = setTimeoutFn(() => {
         timer = null;
+        maintenanceAt = null;
         try {
           expireAndRetry();
         } catch (error) {
@@ -3375,6 +3430,7 @@
       active = false;
       if (timer !== null) clearTimeoutFn(timer);
       timer = null;
+      maintenanceAt = null;
       if (roomTimer !== null) clearTimeoutFn(roomTimer);
       roomTimer = null;
       roomTimerAt = null;

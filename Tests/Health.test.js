@@ -87,7 +87,7 @@ test("health report exposes versions and component state without account data", 
   assert.equal(report.loader.applicationVersion, "0.17.0");
   assert.equal(report.loader.buildId, "1234567890abcdef");
   assert.equal(report.runtimeContract, 1);
-  assert.equal(report.manifestVersion, 1);
+  assert.equal(report.manifestVersion, 2);
   assert.equal(report.protocol, "PUPPET/1");
   assert.equal(report.sdk.registered, true);
   assert.equal(report.sdk.listed, true);

@@ -93,6 +93,24 @@
     let changeOff = null;
     let selectionOff = null;
     let statusOff = null;
+    let needsRender = false;
+
+    function workspaceVisible() {
+      if (stopped) return false;
+      if (workspace && workspace.hidden === true) return false;
+      if (ROOT.document && ROOT.document.hidden === true) return false;
+      return true;
+    }
+
+    function refreshIfVisible() {
+      bindSession();
+      if (workspaceVisible()) {
+        needsRender = false;
+        render();
+      } else {
+        needsRender = true;
+      }
+    }
 
     const style = make("style");
     style.id = STYLE_ID;
@@ -165,7 +183,7 @@
       if (current && typeof current.subscribeChanges === "function") {
         try {
           changeOff = current.subscribeChanges(() => {
-            if (!stopped) render();
+            if (!stopped) refreshIfVisible();
           });
         } catch {}
       }
@@ -403,10 +421,10 @@
     }
 
     selectionOff = ROOT.PuppetClientPuppeteer?.onSelectionChange?.(() => {
-      if (!stopped) render();
+      if (!stopped) refreshIfVisible();
     });
     statusOff = ROOT.PuppetClientPuppeteer?.onParticipantStatus?.(() => {
-      if (!stopped) render();
+      if (!stopped) refreshIfVisible();
     });
     bindSession();
     render();
@@ -414,8 +432,10 @@
     const controller = {
       featureId: "logs",
       refresh() {
-        bindSession();
-        render();
+        refreshIfVisible();
+      },
+      activate() {
+        refreshIfVisible();
       },
       stop() {
         if (stopped) return;
@@ -441,7 +461,10 @@
   const registered = puppeteer.registerFeature({
     id: "logs",
     title: "Logs",
-    mount
+    mount,
+    activate() {
+      for (const controller of [...mountedControllers]) controller.activate();
+    }
   });
 
   ROOT.PuppetClientLogs = Object.freeze({

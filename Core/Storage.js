@@ -604,8 +604,11 @@
         // Verify the account record actually contains the written state.
         const stored = player.ExtensionSettings[KEY];
         if (JSON.stringify(stored) === serialized) {
-          data = clone(next);
-          confirmedData = clone(next);
+          // Mutations always replace `data` with a fresh clone, so the local
+          // snapshot is private and can serve as both confirmed copies. This
+          // removes two full-record clones from every verified write.
+          data = next;
+          confirmedData = next;
           dataComparable = comparableSerialization(data);
           return true;
         }
@@ -766,6 +769,15 @@
       },
       getAllRecords() {
         return [clone(data.relationship), ...Object.values(data.peers).map(clone)];
+      },
+      // Clone-free identity list for reconciliation scheduling.
+      getAccountRecordIds() {
+        const ids = [];
+        if (validRelationship(data.relationship, memberNumber)) ids.push(memberNumber);
+        for (const [peerId, peer] of Object.entries(data.peers || {})) {
+          if (validRelationship(peer, peerId)) ids.push(peerId);
+        }
+        return ids;
       },
       getFeatureState(featureId) {
         const key = String(featureId || "");
@@ -1100,6 +1112,16 @@
         return true;
       },
       getJournal: () => clone(data.journal || []),
+      // Lightweight metadata for session scheduling: avoids deep-cloning the
+      // complete journal payload on every maintenance schedule.
+      getJournalSchedule() {
+        const journal = Array.isArray(data.journal) ? data.journal : [];
+        const schedule = [];
+        for (const entry of journal) {
+          if (entry && entry.peer) schedule.push({ id: entry.id, peer: entry.peer });
+        }
+        return schedule;
+      },
       appendJournal(entry) {
         if (!validJournalEntry(entry)) {
           throw new TypeError("A durable relationship event needs a valid id, kind and peer.");

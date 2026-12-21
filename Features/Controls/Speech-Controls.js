@@ -107,6 +107,7 @@
         .pc-speech-error:empty{display:none}
         .pc-speech-listhead{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
         .pc-speech-list{list-style:none;margin:0;padding:4px;display:grid;gap:2px;max-height:250px;overflow-y:auto;overflow-x:hidden;border:1px solid var(--pc-border-soft);border-radius:var(--pc-radius-sm);background:var(--pc-well-bg);box-shadow:var(--pc-shadow-inset)}
+        .pc-speech-list{contain:layout style}
         .pc-speech-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 8px;border:0;border-bottom:1px solid var(--pc-border-soft);border-radius:var(--pc-radius-sm);min-width:0;flex-wrap:wrap;transition:background var(--pc-ease),box-shadow var(--pc-ease)}
         .pc-speech-item:last-child{border-bottom:0}
         .pc-speech-item:hover{background:linear-gradient(90deg,rgba(var(--pc-accent-rgb),.10),rgba(var(--pc-soft-rgb),.025) 72%);box-shadow:inset 2px 0 0 var(--pc-border-accent)}
@@ -565,6 +566,11 @@
 
       function rebuildBlockedList() {
         blockedList.replaceChildren();
+        let fragment = null;
+        try {
+          if (typeof document.createDocumentFragment === "function") fragment = document.createDocumentFragment();
+        } catch { fragment = null; }
+        const host = fragment || blockedList;
         blockedEmpty.hidden = config.blockedWords.length > 0;
         blockedCount.textContent = config.blockedWords.length + " / " + RULES.LIMITS.MAX_BLOCKED_WORDS;
         if (editingBlocked >= config.blockedWords.length) editingBlocked = -1;
@@ -624,12 +630,18 @@
             actions.append(edit, del);
             item.append(make("span", "pc-speech-item-text", word), actions);
           }
-          blockedList.appendChild(item);
+          host.appendChild(item);
         });
+        if (fragment) blockedList.appendChild(fragment);
       }
 
       function rebuildReplacementList() {
         replaceList.replaceChildren();
+        let fragment = null;
+        try {
+          if (typeof document.createDocumentFragment === "function") fragment = document.createDocumentFragment();
+        } catch { fragment = null; }
+        const host = fragment || replaceList;
         replaceEmpty.hidden = config.replacements.length > 0;
         replaceCount.textContent = config.replacements.length + " / " + RULES.LIMITS.MAX_REPLACEMENTS;
         if (editingReplacement >= config.replacements.length) editingReplacement = -1;
@@ -743,8 +755,9 @@
             item.append(make("span", "pc-speech-item-text",
               entry.from + ":" + entry.to + " · " + replacementModeText(entry)), actions);
           }
-          replaceList.appendChild(item);
+          host.appendChild(item);
         });
+        if (fragment) replaceList.appendChild(fragment);
       }
 
       function addBlocked() {

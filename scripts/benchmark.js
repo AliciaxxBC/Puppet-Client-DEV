@@ -26,16 +26,26 @@ function plain(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
-const OPTIONAL_STARTUP_BUNDLES = ["dist/Puppet-Client.runtime-3.js"];
+const LEGACY_OPTIONAL_BUNDLES = ["dist/Puppet-Client.runtime-3.js"];
+
+function optionalBundlePaths() {
+  try {
+    const config = require("./build-config.js");
+    if (config && Array.isArray(config.OPTIONAL_BUNDLES)) return [...config.OPTIONAL_BUNDLES];
+  } catch {}
+  return [...LEGACY_OPTIONAL_BUNDLES];
+}
 
 function startupBenchmark() {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "dist/manifest.json"), "utf8"));
+  const configuredOptional = new Set(optionalBundlePaths());
   const sources = new Map();
   for (const entry of manifest.bundles) {
     const source = fs.readFileSync(path.join(root, entry.path), "utf8");
     sources.set(entry.path, source);
   }
-  const isOptional = entry => entry.optional === true || OPTIONAL_STARTUP_BUNDLES.includes(entry.path);
+  const isOptional = entry => entry.optional === true ||
+    configuredOptional.has(entry.path) || LEGACY_OPTIONAL_BUNDLES.includes(entry.path);
   const initialBytes = manifest.bundles.filter(entry => !isOptional(entry))
     .reduce((sum, entry) => sum + entry.bytes, 0);
   const required = manifest.bundles.filter(entry => !isOptional(entry));
@@ -106,9 +116,10 @@ function runSessionScenario(options = {}) {
   const world = Bond.createWorld(["1", "2"]);
   records.set("1", plain(Bond.snapshot(world, "1")));
   records.set("2", plain(Bond.snapshot(world, "2")));
+  const reads = { getJournal: 0, getAllRecords: 0, getJournalSchedule: 0, getAccountRecordIds: 0 };
   const store = {
     memberNumber: "1",
-    getAllRecords: () => [...records.values()].map(plain),
+    getAllRecords: () => { reads.getAllRecords += 1; return [...records.values()].map(plain); },
     getRelationshipRecord: () => plain(records.get("1")),
     getPeerRecord: id => plain(records.get(String(id)) || null),
     saveWorldRecords(nextOwn, peers) {
@@ -118,7 +129,10 @@ function runSessionScenario(options = {}) {
     },
     appendJournal() { return true; },
     ackJournal() { return true; },
-    getJournal: () => [],
+    getJournal: () => { reads.getJournal += 1; return []; },
+    getJournalSchedule: () => { reads.getJournalSchedule += 1; return []; },
+    getAccountRecordIds: () => { reads.getAccountRecordIds += 1; return [...records.keys()]; },
+    getLastControlledPeer: () => null,
     getJournalHealth: () => ({ count: 0, softLimit: 80, healthy: true })
   };
   const transport = {
@@ -166,8 +180,15 @@ function runSessionScenario(options = {}) {
     clearTimeout: timer.clearTimeoutFn
   });
   const startReads = roomReads;
+  const startStoreReads = { ...reads };
   timer.advance(120_000);
   const idleScans = roomReads - startReads;
+  const idleReads = {
+    idleFullJournalReadsPer120s: reads.getJournal - startStoreReads.getJournal,
+    idleFullRecordReadsPer120s: reads.getAllRecords - startStoreReads.getAllRecords,
+    idleLightweightReadsPer120s: (reads.getJournalSchedule - startStoreReads.getJournalSchedule) +
+      (reads.getAccountRecordIds - startStoreReads.getAccountRecordIds)
+  };
   const latencyRuns = [];
   if (options.measureLatency !== false) {
     for (const phase of [250, 900, 1500, 1850]) {
@@ -195,6 +216,7 @@ function runSessionScenario(options = {}) {
   session.stop();
   return {
     idleScanReadsPer120s: idleScans,
+    ...idleReads,
     detectionLatencyMedianMs: latencyRuns.length ? median(latencyRuns) : null,
     detectionLatencyWorstMs: latencyRuns.length ? Math.max(...latencyRuns) : null
   };
@@ -206,15 +228,24 @@ function sessionBenchmark() {
   const hidden = runSessionScenario({ hidden: true, measureLatency: false });
   return {
     idleScanReadsPer120s: fallback.idleScanReadsPer120s,
+    idleFullJournalReadsPer120s: fallback.idleFullJournalReadsPer120s,
+    idleFullRecordReadsPer120s: fallback.idleFullRecordReadsPer120s,
+    idleLightweightReadsPer120s: fallback.idleLightweightReadsPer120s,
     detectionLatencyMedianMs: fallback.detectionLatencyMedianMs,
     detectionLatencyWorstMs: fallback.detectionLatencyWorstMs,
     hookInstalled: {
       idleScanReadsPer120s: hook.idleScanReadsPer120s,
+      idleFullJournalReadsPer120s: hook.idleFullJournalReadsPer120s,
+      idleFullRecordReadsPer120s: hook.idleFullRecordReadsPer120s,
+      idleLightweightReadsPer120s: hook.idleLightweightReadsPer120s,
       detectionLatencyMedianMs: hook.detectionLatencyMedianMs,
       detectionLatencyWorstMs: hook.detectionLatencyWorstMs
     },
     hiddenTab: {
-      idleScanReadsPer120s: hidden.idleScanReadsPer120s
+      idleScanReadsPer120s: hidden.idleScanReadsPer120s,
+      idleFullJournalReadsPer120s: hidden.idleFullJournalReadsPer120s,
+      idleFullRecordReadsPer120s: hidden.idleFullRecordReadsPer120s,
+      idleLightweightReadsPer120s: hidden.idleLightweightReadsPer120s
     }
   };
 }
@@ -251,9 +282,19 @@ function storageBenchmark() {
     }
   });
   timer.advance(500);
+  const relationshipRecord = store.getRelationshipRecord();
+  const relationshipBaseline = syncCalls;
+  const relationshipResult = time(() => {
+    for (let index = 0; index < 20; index += 1) {
+      relationshipRecord.allowRequests = index % 2 === 1;
+      store.saveRelationshipRecord(relationshipRecord);
+    }
+  });
   return {
-    writesPer100RapidSettings: syncCalls - baseline,
-    workloadMedianMs: Number(result.ms.toFixed(2))
+    writesPer100RapidSettings: relationshipBaseline - baseline,
+    workloadMedianMs: Number(result.ms.toFixed(2)),
+    relationshipWritesFor20Toggles: syncCalls - relationshipBaseline,
+    relationshipWorkloadMs: Number(relationshipResult.ms.toFixed(2))
   };
 }
 
@@ -297,12 +338,36 @@ function speechBenchmark() {
     });
     runs.push(measured.ms);
   }
+  // Cold, non-repeating messages force tokenisation/segment preparation for
+  // every message (the prepared cache cannot reuse an earlier message).
+  const uniqueCorpus = Array.from({ length: 60 }, (_, index) =>
+    "Unique message " + index + " discusses blockedwordax" + (index % 10) +
+    " and sourceword" + (index % 100) + " with several ordinary different words " +
+    "around item " + String.fromCharCode(97 + (index % 26)) + " number " + (index * 7));
+  const uniqueRuns = [];
+  let uniqueHash = null;
+  for (let run = 0; run < 5; run += 1) {
+    const coldEngine = rules.createEngine(config);
+    const hash = crypto.createHash("sha256");
+    const measured = time(() => {
+      for (const message of uniqueCorpus) {
+        const outcome = coldEngine.evaluate(message);
+        if (run === 0) hash.update(JSON.stringify(outcome));
+      }
+    });
+    if (run === 0) uniqueHash = hash.digest("hex");
+    uniqueRuns.push(measured.ms);
+  }
   return {
     rules: { blocked: blockedWords.length, replacements: replacements.length },
     messagesPerRun: iterations * corpus.length,
     medianMs: Number(median(runs).toFixed(2)),
     worstMs: Number(Math.max(...runs).toFixed(2)),
-    resultHash: outputHash.digest("hex")
+    resultHash: outputHash.digest("hex"),
+    uniqueMessagesPerRun: uniqueCorpus.length,
+    uniqueMedianMs: Number(median(uniqueRuns).toFixed(2)),
+    uniqueWorstMs: Number(Math.max(...uniqueRuns).toFixed(2)),
+    uniqueResultHash: uniqueHash
   };
 }
 

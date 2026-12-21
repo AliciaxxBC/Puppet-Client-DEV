@@ -121,6 +121,17 @@
     let minimized = false;
     let activeFeature = "dashboard";
     let dragCleanup = [];
+    let brandingRequested = false;
+    let selectionLabelEl = null;
+    let selectionMetaEl = null;
+    let selectionStateEl = null;
+    let dashboardSummaryEl = null;
+    let dashboardListEl = null;
+    let dashboardEmptyEl = null;
+    let dashboardEmptyAttached = false;
+    let lastDashboardSignature = null;
+    const peerCards = new Map();
+    const confirmBound = new WeakSet();
 
     const UI_POSITION_KEY = "puppetclient.ui.positions.v1";
     function readUiPositions() {
@@ -309,6 +320,14 @@
           } else {
             feature.nav.hidden = true;
             feature.workspace.hidden = true;
+          }
+        }
+        const tetherFeature = features.get("tethering") || null;
+        if (tetherFeature) {
+          ensureFeatureMounted(tetherFeature);
+          if (typeof tetherFeature.activate === "function") {
+            try { tetherFeature.activate(); }
+            catch (error) { console.error("[Puppet Client] Feature activation hook failed:", error); }
           }
         }
         return;
@@ -1128,11 +1147,12 @@
       if (!button) return;
       const remaining = gate.readyAt - Date.now();
       if (remaining > 0) {
-        button.disabled = true;
-        button.textContent = gate.label + " (" + Math.ceil(remaining / 1000) + ")";
+        if (!button.disabled) button.disabled = true;
+        const waitingText = gate.label + " (" + Math.ceil(remaining / 1000) + ")";
+        if (button.textContent !== waitingText) button.textContent = waitingText;
       } else {
-        button.disabled = !!gate.baseDisabled;
-        button.textContent = gate.readyLabel;
+        if (button.disabled !== !!gate.baseDisabled) button.disabled = !!gate.baseDisabled;
+        if (button.textContent !== gate.readyLabel) button.textContent = gate.readyLabel;
       }
     }
 
@@ -1166,9 +1186,11 @@
         existing.run = run;
         paintActionGate(existing, button);
       } else {
-        button.textContent = label;
-        button.disabled = !!baseDisabled;
+        if (button.textContent !== label) button.textContent = label;
+        if (button.disabled !== !!baseDisabled) button.disabled = !!baseDisabled;
       }
+      if (confirmBound.has(button)) return;
+      confirmBound.add(button);
       button.addEventListener("click", () => {
         if (button.disabled || stopped) return;
         const nowMs = Date.now();
@@ -1365,6 +1387,26 @@
       return () => selectionListeners.delete(callback);
     }
 
+    function ensureFeatureMounted(entry) {
+      if (!entry || entry.mounted) return Boolean(entry);
+      if (typeof entry.mount !== "function") return false;
+      entry.mounted = true;
+      try {
+        const result = entry.mount(featureApi(entry.id), entry.workspace);
+        if (typeof result === "function") {
+          entry.unmount = result;
+        } else if (result && typeof result.unmount === "function") {
+          entry.unmount = () => result.unmount();
+        }
+        return true;
+      } catch (error) {
+        entry.mounted = false;
+        entry.unmount = null;
+        console.error(`[Puppet Client Puppeteer] Feature '${entry.id}' mount failed:`, error);
+        return false;
+      }
+    }
+
     function activateFeature(id) {
       let target = id;
       if (domBlocked && target !== "tethering") {
@@ -1386,6 +1428,9 @@
         feature.workspace.hidden = domOnlyHidden || feature.id !== target;
       }
       const active = features.get(target);
+      // Workspaces mount on first activation and stay alive while hidden so
+      // returning to them never repeats construction or subscriptions.
+      if (active) ensureFeatureMounted(active);
       if (active && typeof active.activate === "function") {
         try { active.activate(); }
         catch (error) { console.error("[Puppet Client] Feature activation hook failed:", error); }
@@ -1438,34 +1483,21 @@
         title: definition.title || definition.id,
         workspace,
         nav,
+        mount: definition.mount,
+        mounted: false,
         unmount: null,
+        dispose: typeof definition.dispose === "function" ? definition.dispose : null,
         activate: typeof definition.activate === "function" ? definition.activate : null
       };
 
       features.set(definition.id, entry);
 
-      try {
-        const result = definition.mount(
-          featureApi(definition.id),
-          workspace
-        );
-
-        if (typeof result === "function") {
-          entry.unmount = result;
-        } else if (result && typeof result.unmount === "function") {
-          entry.unmount = () => result.unmount();
-        }
-      } catch (error) {
-        features.delete(definition.id);
-        nav.remove();
-        workspace.remove();
-        throw error;
-      }
-
       workspace.hidden = activeFeature !== definition.id;
       if (domBlocked && definition.id !== "tethering") {
         nav.hidden = true;
         workspace.hidden = true;
+        applyDomBlockVisibility();
+      } else if (domBlocked && definition.id === "tethering") {
         applyDomBlockVisibility();
       }
 
@@ -1483,6 +1515,13 @@
       } catch (error) {
         console.error("[Puppet Client Puppeteer] Feature cleanup failed:", error);
       }
+      if (typeof entry.dispose === "function") {
+        try {
+          entry.dispose();
+        } catch (error) {
+          console.error("[Puppet Client Puppeteer] Feature disposal failed:", error);
+        }
+      }
 
       entry.nav.remove();
       entry.workspace.remove();
@@ -1496,115 +1535,215 @@
       return true;
     }
 
-    function renderDashboard() {
-      if (!dashboard) return;
-      const total = participants.size;
-      const summary = dashboard.querySelector("[data-summary]");
-      const list = dashboard.querySelector("[data-participants]");
-      if (!summary || !list) return;
-      if (domBlocked) {
-        // The whole Dom dashboard is hidden while blocked. Clear stale rows
-        // so no Dom controls remain in the DOM or through old references.
-        summary.textContent = "Dom Client blocked by your Puppeteer";
-        list.replaceChildren();
-        if (selectedId !== null) setSelected(null);
-        return;
+    function setNodeText(node, value) {
+      const next = String(value == null ? "" : value);
+      if (node && node.textContent !== next) node.textContent = next;
+    }
+
+    function createPeerCard(peer) {
+      const id = peer.id;
+      const card = text("article", undefined, "pc-peer");
+      const row = text("div", undefined, "pc-peer-row");
+      const identity = text("div", undefined, "pc-peer-identity");
+      const name = text("strong", peer.label || id, "pc-peer-name");
+      const meta = text("p", "", "pc-peer-meta");
+      identity.append(name, meta);
+      const statusPill = text("span", "Active", "pc-pill pc-pill--ok");
+      row.append(identity, statusPill);
+      card.appendChild(row);
+      const controls = text("div", undefined, "pc-peer-actions");
+      const select = text("button", "View Puppet", "pc-button pc-button--primary");
+      select.type = "button";
+      select.addEventListener("click", () => {
+        if (disabled) return;
+        setSelected(id);
+      });
+      const swap = text("button", "Transfer Control", "pc-button");
+      swap.type = "button";
+      const release = text("button", "Release", "pc-button pc-button--danger");
+      release.type = "button";
+      controls.append(select, swap, release);
+      card.appendChild(controls);
+      let disabled = true;
+      return { id, card, name, meta, statusPill, select, swap, release, setDisabled: value => { disabled = value; } };
+    }
+
+    function updatePeerCard(ref, peer, selected) {
+      const label = peer.label || peer.id;
+      const cardClass = "pc-peer" + (selected ? " selected" : "");
+      if (ref.card.className !== cardClass) ref.card.className = cardClass;
+      setNodeText(ref.name, label);
+      setNodeText(ref.meta, `Player ID ${peer.id} · ${peer.lastResponse || "Mutually verified tether"}`);
+      setNodeText(ref.statusPill, peer.bonded ? "Active" : "Released");
+      const pillClass = "pc-pill " + (peer.bonded ? "pc-pill--ok" : "pc-pill--muted");
+      if (ref.statusPill.className !== pillClass) ref.statusPill.className = pillClass;
+      setNodeText(ref.select, selected ? "Selected" : "View Puppet");
+      const selectClass = "pc-button " + (selected ? "" : "pc-button--primary");
+      if (ref.select.className !== selectClass) ref.select.className = selectClass;
+      if (selected) {
+        if (ref.select.getAttribute("aria-pressed") !== "true") ref.select.setAttribute("aria-pressed", "true");
+      } else if (typeof ref.select.removeAttribute === "function") {
+        if (ref.select.getAttribute("aria-pressed") !== undefined) ref.select.removeAttribute("aria-pressed");
+      } else if (ref.select.getAttribute("aria-pressed") !== undefined) {
+        ref.select.setAttribute("aria-pressed", "false");
       }
-      summary.textContent = total + (total === 1 ? " tethered Puppet" : " tethered Puppets");
-      if (summary.className !== undefined) {
-        summary.className = "pc-pill " + (total ? "pc-pill--accent" : "pc-pill--muted");
+      const disabled = domBlocked || !peer.bonded || !participantIsAuthorized(peer.id);
+      ref.setDisabled(disabled);
+      if (ref.select.disabled !== disabled) ref.select.disabled = disabled;
+      const selectTitle = selected ? "This is the current target" : "Select " + label + " as the current target";
+      if (ref.select.title !== selectTitle) ref.select.title = selectTitle;
+
+      const swapTitle = "Transfer control of " + label + " to another player (3 second confirm)";
+      if (ref.swap.title !== swapTitle) ref.swap.title = swapTitle;
+      bindConfirmButton(ref.swap, "transfer", peer.id, "Transfer Control", "Confirm Transfer",
+        disabled, startedAt => {
+          try {
+            const result = ROOT.PuppetBondSession?.handleAction?.({
+              type: "transfer", puppetMemberNumber: Number(peer.id), initiatedAt: startedAt
+            });
+            if (result && result.ok === false && statusLine) statusLine.textContent = result.message || "Transfer Control was rejected.";
+          } catch (error) {
+            console.warn("[Puppet Client] Transfer Control failed:", error);
+          }
+        });
+      const releaseTitle = "Release " + label + " (3 second confirm)";
+      if (ref.release.title !== releaseTitle) ref.release.title = releaseTitle;
+      bindConfirmButton(ref.release, "release", peer.id, "Release", "Confirm Release",
+        disabled, startedAt => {
+          try {
+            const result = ROOT.PuppetBondSession?.handleAction?.({
+              type: "release", puppetMemberNumber: Number(peer.id), initiatedAt: startedAt
+            });
+            if (result && result.ok === false && statusLine) statusLine.textContent = result.message || "Release was rejected.";
+          } catch (error) {
+            console.warn("[Puppet Client] Release failed:", error);
+          }
+        });
+    }
+
+    function removePeerCard(id) {
+      const ref = peerCards.get(id);
+      if (!ref) return;
+      ref.card.remove?.();
+      peerCards.delete(id);
+    }
+
+    function clearDashboardList() {
+      for (const id of [...peerCards.keys()]) removePeerCard(id);
+      if (dashboardEmptyAttached && dashboardEmptyEl) {
+        dashboardEmptyEl.remove?.();
+        dashboardEmptyAttached = false;
       }
-      list.replaceChildren();
-      if (!total) {
-        const empty = text("div", undefined, "pc-empty");
-        empty.append(
+    }
+
+    function ensureDashboardEmpty() {
+      if (!dashboardEmptyEl) {
+        dashboardEmptyEl = text("div", undefined, "pc-empty");
+        dashboardEmptyEl.append(
           text("strong", "No Puppets yet"),
           text("span", "Open Tethering to send a tether request.")
         );
-        list.appendChild(empty);
       }
-      for (const peer of [...participants.values()].sort((a, b) =>
+      return dashboardEmptyEl;
+    }
+
+    function renderDashboard() {
+      if (!dashboard) return;
+      const total = participants.size;
+      const summary = dashboardSummaryEl || dashboard.querySelector("[data-summary]");
+      const list = dashboardListEl || dashboard.querySelector("[data-participants]");
+      if (!summary || !list) return;
+      const ordered = [...participants.values()].sort((a, b) =>
         String(a.label || a.id).localeCompare(String(b.label || b.id))
-      )) {
-        const selected = selectedId === peer.id;
-        const card = text("article", undefined, `pc-peer${selected ? " selected" : ""}`);
-        const row = text("div", undefined, "pc-peer-row");
-        const identity = text("div", undefined, "pc-peer-identity");
-        identity.append(
-          text("strong", peer.label || peer.id, "pc-peer-name"),
-          text("p", `Player ID ${peer.id} · ${peer.lastResponse || "Mutually verified tether"}`, "pc-peer-meta")
-        );
-        row.append(identity, text("span", peer.bonded ? "Active" : "Released", "pc-pill " + (peer.bonded ? "pc-pill--ok" : "pc-pill--muted")));
-        card.appendChild(row);
-        const controls = text("div", undefined, "pc-peer-actions");
-        const select = text("button", selected ? "Selected" : "View Puppet", "pc-button " + (selected ? "" : "pc-button--primary"));
-        select.type = "button";
-        if (selected) select.setAttribute("aria-pressed", "true");
-        select.disabled = domBlocked || !peer.bonded || !participantIsAuthorized(peer.id);
-        select.title = selected ? "This is the current target" : "Select " + (peer.label || peer.id) + " as the current target";
-        select.addEventListener("click", () => {
-          setSelected(peer.id);
-          renderDashboard();
-          updateSelectionLabel();
-        });
-        const swap = text("button", "Transfer Control", "pc-button");
-        swap.type = "button";
-        swap.title = "Transfer control of " + (peer.label || peer.id) + " to another player (3 second confirm)";
-        const swapDisabled = domBlocked || !peer.bonded || !participantIsAuthorized(peer.id);
-        bindConfirmButton(swap, "transfer", peer.id, "Transfer Control", "Confirm Transfer",
-          swapDisabled, startedAt => {
-            try {
-              const result = ROOT.PuppetBondSession?.handleAction?.({
-                type: "transfer", puppetMemberNumber: Number(peer.id), initiatedAt: startedAt
-              });
-              if (result && result.ok === false && statusLine) statusLine.textContent = result.message || "Transfer Control was rejected.";
-            } catch (error) {
-              console.warn("[Puppet Client] Transfer Control failed:", error);
-            }
-          });
-        const release = text("button", "Release", "pc-button pc-button--danger");
-        release.type = "button";
-        release.title = "Release " + (peer.label || peer.id) + " (3 second confirm)";
-        const releaseDisabled = domBlocked || !peer.bonded || !participantIsAuthorized(peer.id);
-        bindConfirmButton(release, "release", peer.id, "Release", "Confirm Release",
-          releaseDisabled, startedAt => {
-            try {
-              const result = ROOT.PuppetBondSession?.handleAction?.({
-                type: "release", puppetMemberNumber: Number(peer.id), initiatedAt: startedAt
-              });
-              if (result && result.ok === false && statusLine) statusLine.textContent = result.message || "Release was rejected.";
-            } catch (error) {
-              console.warn("[Puppet Client] Release failed:", error);
-            }
-          });
-        controls.append(select, swap, release);
-        card.appendChild(controls);
-        list.appendChild(card);
+      );
+      const signature = (domBlocked ? "1" : "0") + "|" + (selectedId || "") + "|" +
+        ordered.map(peer => [
+          peer.id, peer.label, peer.bonded ? "1" : "0",
+          peer.lastResponse || "", participantIsAuthorized(peer.id) ? "1" : "0"
+        ].join("\u0001")).join("\u0002");
+      if (domBlocked) {
+        // The whole Dom dashboard is hidden while blocked. Clear stale rows
+        // so no Dom controls remain in the DOM or through old references.
+        if (lastDashboardSignature !== null) {
+          clearDashboardList();
+          lastDashboardSignature = null;
+        }
+        setNodeText(summary, "Dom Client blocked by your Puppeteer");
+        if (selectedId !== null) setSelected(null);
+        return;
+      }
+      if (signature === lastDashboardSignature) {
+        updateSelectionLabel();
+        return;
+      }
+      lastDashboardSignature = signature;
+      setNodeText(summary, total + (total === 1 ? " tethered Puppet" : " tethered Puppets"));
+      const summaryClass = "pc-pill " + (total ? "pc-pill--accent" : "pc-pill--muted");
+      if (summary.className !== undefined && summary.className !== summaryClass) {
+        summary.className = summaryClass;
+      }
+      if (!total) {
+        clearDashboardList();
+        const empty = ensureDashboardEmpty();
+        if (!dashboardEmptyAttached) {
+          list.replaceChildren(empty);
+          dashboardEmptyAttached = true;
+        }
+        updateSelectionLabel();
+        return;
+      }
+      if (dashboardEmptyAttached) {
+        dashboardEmptyEl?.remove?.();
+        dashboardEmptyAttached = false;
+      }
+      const peers = ordered;
+      const wanted = new Set(peers.map(peer => peer.id));
+      for (const id of [...peerCards.keys()]) {
+        if (!wanted.has(id)) removePeerCard(id);
+      }
+      const desiredNodes = [];
+      for (const peer of peers) {
+        let ref = peerCards.get(peer.id);
+        if (!ref) {
+          ref = createPeerCard(peer);
+          peerCards.set(peer.id, ref);
+        }
+        updatePeerCard(ref, peer, selectedId === peer.id);
+        desiredNodes.push(ref.card);
+      }
+      const current = list.children ? [...list.children] : [];
+      let sameOrder = current.length === desiredNodes.length;
+      if (sameOrder) {
+        for (let index = 0; index < desiredNodes.length; index += 1) {
+          if (current[index] !== desiredNodes[index]) { sameOrder = false; break; }
+        }
+      }
+      if (!sameOrder) {
+        for (const node of desiredNodes) list.appendChild(node);
       }
       updateSelectionLabel();
     }
 
     function updateSelectionLabel() {
-      const label = panel?.querySelector("[data-selection]");
-      const meta = panel?.querySelector("[data-target-meta]");
-      const state = panel?.querySelector("[data-target-state]");
+      const label = selectionLabelEl || panel?.querySelector("[data-selection]");
+      const meta = selectionMetaEl || panel?.querySelector("[data-target-meta]");
+      const state = selectionStateEl || panel?.querySelector("[data-target-state]");
       if (!label) return;
 
       const peer = selectedId
         ? participants.get(selectedId)
         : null;
 
-      label.textContent = peer
-        ? (peer.label || peer.id)
-        : "No Puppet selected";
+      setNodeText(label, peer ? (peer.label || peer.id) : "No Puppet selected");
       if (meta) {
-        meta.textContent = peer
+        setNodeText(meta, peer
           ? `Player ID ${peer.id} · ${peer.bonded ? "Verified connection" : "Tether not verified"}`
-          : "Select a Puppet below or open one from Tethering.";
+          : "Select a Puppet below or open one from Tethering.");
       }
       if (state) {
-        state.textContent = peer ? (peer.bonded ? "Connected" : "Not verified") : "No target";
-        state.className = "pc-pill " + (peer ? (peer.bonded ? "pc-pill--ok" : "pc-pill--warn") : "pc-pill--muted");
+        setNodeText(state, peer ? (peer.bonded ? "Connected" : "Not verified") : "No target");
+        const stateClass = "pc-pill " + (peer ? (peer.bonded ? "pc-pill--ok" : "pc-pill--warn") : "pc-pill--muted");
+        if (state.className !== stateClass) state.className = stateClass;
       }
     }
 
@@ -1630,16 +1769,25 @@
 
       if (!minimized) {
         panel.focus({ preventScroll: true });
-        // Opening the full panel is the first user need for the deferred UI
-        // bundle (branding image and control workspaces). It is never needed
-        // for core startup, health or Puppet-side execution.
-        try {
-          const load = ROOT.PuppetClientRuntime && ROOT.PuppetClientRuntime.loadOptionalBundles;
-          if (typeof load === "function") {
-            const pending = load();
-            if (pending && typeof pending.catch === "function") pending.catch(() => {});
+        // Opening the full panel is the first likely need for the full
+        // branding artwork. Control implementations are loaded separately
+        // only when a card is opened or preloaded.
+        if (!brandingRequested) {
+          brandingRequested = true;
+          try {
+            const load = ROOT.PuppetClientRuntime && ROOT.PuppetClientRuntime.loadBranding;
+            if (typeof load === "function") {
+              const pending = load();
+              if (pending && typeof pending.catch === "function") {
+                pending.catch(() => { brandingRequested = false; });
+              }
+            } else {
+              brandingRequested = false;
+            }
+          } catch {
+            brandingRequested = false;
           }
-        } catch {}
+        }
       }
     }
 
@@ -1723,16 +1871,21 @@
       });
     }
 
+    function isBrandingUrl(value) {
+      return typeof value === "string" &&
+        (value.startsWith("data:image/png;base64,") || value.startsWith("blob:"));
+    }
+
     function brandingSource() {
-      // Prefer the full deferred branding asset once runtime-3 has loaded. The
-      // small eager logo in runtime-1 is available before panel creation so the
-      // minimised control never shows the placeholder P first.
+      // Prefer the full deferred branding asset once the branding bundle has
+      // loaded (a verified blob URL for the exact PNG bytes). The small eager
+      // logo in runtime-1 is available before panel creation so the minimised
+      // control never shows the placeholder P first.
       const candidates = [ROOT.PuppetClientBranding, ROOT.PuppetClientLogo];
       for (const branding of candidates) {
-        if (branding && typeof branding.dataUri === "string" &&
-            branding.dataUri.startsWith("data:image/png;base64,")) {
-          return branding.dataUri;
-        }
+        if (!branding) continue;
+        if (isBrandingUrl(branding.url)) return branding.url;
+        if (isBrandingUrl(branding.dataUri)) return branding.dataUri;
       }
       return "";
     }
@@ -2162,6 +2315,9 @@
       targetName.dataset.selection = "";
       const targetMeta = text("p", "Select a Puppet below or open one from Tethering.", "pc-target-meta");
       targetMeta.dataset.targetMeta = "";
+      selectionLabelEl = targetName;
+      selectionMetaEl = targetMeta;
+      selectionStateEl = targetState;
       selection.append(targetTop, targetName, targetMeta);
       dashboard.appendChild(selection);
 
@@ -2182,11 +2338,13 @@
         "pc-pill pc-pill--muted"
       );
       summary.dataset.summary = "";
+      dashboardSummaryEl = summary;
       participantsHead.appendChild(summary);
       participantsCard.appendChild(participantsHead);
 
       const list = text("div");
       list.dataset.participants = "";
+      dashboardListEl = list;
       participantsCard.appendChild(list);
 
       dashboard.appendChild(participantsCard);
@@ -2277,6 +2435,16 @@
       }
 
       dragCleanup = [];
+      for (const id of [...peerCards.keys()]) removePeerCard(id);
+      dashboardEmptyEl = null;
+      dashboardEmptyAttached = false;
+      lastDashboardSignature = null;
+      selectionLabelEl = null;
+      selectionMetaEl = null;
+      selectionStateEl = null;
+      dashboardSummaryEl = null;
+      dashboardListEl = null;
+      brandingRequested = false;
 
       panel?.remove();
       bubble?.remove();

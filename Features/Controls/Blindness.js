@@ -571,6 +571,10 @@
       function resetTicker() {
         if (statusTicker !== null && ROOT.clearInterval) { ROOT.clearInterval(statusTicker); statusTicker = null; }
       }
+      function onVisibilityChange() {
+        if (ROOT.document && ROOT.document.hidden === true) return;
+        if (statusTicker !== null) refreshTimerStatus(true);
+      }
       function setRemoteTimerState(next) {
         remoteTimerState = next && typeof next === "object" ? clone(next) : null;
         remoteReceivedAt = Date.now();
@@ -595,12 +599,18 @@
           (Number.isFinite(Number(remoteTimerState.remainingMs)) || Number.isFinite(Number(remoteTimerState.deadlineAt)));
         if (!active) { resetTicker(); return; }
         if (statusTicker !== null || !ROOT.setInterval) return;
-        statusTicker = ROOT.setInterval(() => refreshTimerStatus(true), 1000);
+        statusTicker = ROOT.setInterval(() => {
+          if (ROOT.document && ROOT.document.hidden === true) return;
+          refreshTimerStatus(true);
+        }, 1000);
       }
       function setTimerStatus(label, detail, tone) {
         const stateName = String(tone || label || "configuring").toLowerCase().replace(/[^a-z]+/g, "-");
-        timerStatus.dataset.timerState = stateName;
-        timerStatus.textContent = detail || label;
+        if (!timerStatus.dataset || timerStatus.dataset.timerState !== stateName) {
+          if (timerStatus.dataset) timerStatus.dataset.timerState = stateName;
+        }
+        const nextText = detail || label;
+        if (timerStatus.textContent !== nextText) timerStatus.textContent = nextText;
       }
       function probeExpiry(timerId) {
         if (!timerId || lastExpiryProbeFor === timerId || pendingGetRequestId !== null) return;
@@ -1017,8 +1027,17 @@
         if (!!p.bonded !== lastBonded) load(p);
         else refreshTimerStatus();
       });
+      if (ROOT.document && typeof ROOT.document.addEventListener === "function") {
+        ROOT.document.addEventListener("visibilitychange", onVisibilityChange);
+      }
       load(context.getSelectedParticipant());
-      return () => { resetTicker(); offStatus?.(); off?.(); offResponse?.(); style.remove(); };
+      return () => {
+        resetTicker();
+        if (ROOT.document && typeof ROOT.document.removeEventListener === "function") {
+          ROOT.document.removeEventListener("visibilitychange", onVisibilityChange);
+        }
+        offStatus?.(); off?.(); offResponse?.(); style.remove();
+      };
     }
   });
   console.info("[Puppet Client Blindness] browser interface control registered.");

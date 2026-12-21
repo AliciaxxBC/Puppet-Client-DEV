@@ -135,6 +135,10 @@ function createHarness(options = {}) {
     Math
   };
   window.PuppetClientPuppeteer = { placeholder: true };
+  const brandingUrl = "blob:https://puppet.test/puppetlogo";
+  window.PuppetClientBrandingAsset = Object.freeze({
+    asset: "puppetlogo.png", path: "dist/puppetlogo.png", mime: "image/png", url: brandingUrl
+  });
   const context = vm.createContext({
     window, document, console, setTimeout, clearTimeout, Date, Math,
     innerWidth: 1200, innerHeight: 800
@@ -142,20 +146,20 @@ function createHarness(options = {}) {
   vm.runInContext(logoSource, context, { filename: "Core/Logo.js" });
   if (!options.deferBranding) vm.runInContext(brandingSource, context, { filename: "Core/Branding.js" });
   vm.runInContext(coreSource, context, { filename: "Core/Puppeteer-Core.js" });
-  return { window, document, body, context };
+  return { window, document, body, context, brandingUrl };
 }
 
 test("panel header and restore bubble use the supplied Puppet Client logo PNG instead of placeholder P marks", () => {
   const env = createHarness();
   env.window.PuppetClientPuppeteerCore.create({ id: "1" });
-  const png = fs.readFileSync(path.join(root, "puppetlogo.png"));
-  const expected = "data:image/png;base64," + png.toString("base64");
+  const expected = env.brandingUrl;
   assert.equal(env.window.PuppetClientBranding.asset, "puppetlogo.png");
-  assert.equal(env.window.PuppetClientBranding.dataUri, expected,
-    "embedded branding must be the exact supplied PNG bytes");
+  assert.equal(env.window.PuppetClientBranding.url, expected,
+    "branding uses the loader-verified exact PNG asset URL");
+  assert.equal(env.window.PuppetClientBranding.dataUri, expected);
   const logos = env.body.querySelectorAll("img");
   assert.ok(logos.length >= 2, "header mark and restore bubble both show the logo");
-  assert.ok(logos.every(img => img.src === expected), "all logo images use the local embedded asset");
+  assert.ok(logos.every(img => img.src === expected), "all logo images use the verified branding asset");
   const mark = env.body.querySelector(".pc-brand-mark");
   assert.ok(mark && mark.children.some(child => child.tagName === "IMG"), "header mark contains the logo image");
   assert.equal(mark.textContent, "", "placeholder P text is removed");
@@ -181,7 +185,7 @@ test("first minimised render before opening the panel shows the real logo with n
   assert.ok(bubble && bubble.children.some(child => child.tagName === "IMG" && !child.hidden), "minimised bubble renders the real logo immediately");
   // When the deferred full Branding arrives it upgrades the same images without a placeholder flash.
   vm.runInContext(brandingSource, env.context, { filename: "Core/Branding.js" });
-  const expected = "data:image/png;base64," + fs.readFileSync(path.join(root, "puppetlogo.png")).toString("base64");
+  const expected = env.brandingUrl;
   const after = allImages();
   assert.ok(after.every(img => !img.hidden && img.src === expected), "lazy Branding upgrades the existing logo images");
   assert.ok(fallbacks.every(node => node.hidden), "fallback P stays hidden after Branding upgrade");
@@ -207,7 +211,7 @@ test("Dom Client block immediately hides Dom navigation/views and blocks stale c
   let tetherMounts = 0;
   core.registerFeature({ id: "tethering", title: "Tethering", mount() { tetherMounts += 1; } });
   core.registerFeature({ id: "control", title: "Control", mount() {} });
-  assert.equal(tetherMounts, 1);
+  assert.equal(tetherMounts, 0, "workspaces mount lazily on first activation");
 
   const all = () => env.body.querySelectorAll("button[data-feature]");
   const byTitle = title => env.body.querySelectorAll("button").find(node => node.textContent === title);
@@ -221,8 +225,10 @@ test("Dom Client block immediately hides Dom navigation/views and blocks stale c
   assert.equal(byTitle("Control").hidden, false);
   assert.equal(byTitle("Tethering").hidden, false);
 
-  // Block takes effect immediately without reload.
+  // Block takes effect immediately without reload. Tethering becomes the
+  // active workspace, so its deferred mount runs once at that point.
   core.setDomBlocked(true);
+  assert.equal(tetherMounts, 1, "Tethering mounts when the block activates it");
   assert.equal(byTitle("Dashboard").hidden, true, "Dashboard nav entry is removed");
   assert.equal(byTitle("Control").hidden, true, "Control nav entry is removed");
   assert.equal(byTitle("Tethering").hidden, false, "Puppet-side Tethering stays visible");
@@ -387,6 +393,8 @@ test("control workspaces read and write their own saved library and migrate the 
       return () => {};
     }
   });
+  // Workspaces mount lazily, so open Control before inspecting its cards.
+  env.body.querySelectorAll("button[data-feature]").find(node => node.dataset.feature === "control").click();
   const button = () => env.body.querySelectorAll("button").find(node => node.dataset && node.dataset.control === "text-overlay");
   assert.ok(button(), "control card must exist");
   button().click();
@@ -446,22 +454,85 @@ test("Control fixed top section is compact while the feature grid remains the pr
   core.stop();
 });
 
-test("opening Control activates the deferred UI bundle once and shows a loading state", async () => {
+test("Dashboard reuses existing peer cards and updates only changed content", () => {
+  const env = createHarness();
+  env.window.PuppetClientAccountStore = {
+    memberNumber: "1",
+    getLastControlledPeer: () => null,
+    setLastControlledPeer: () => true
+  };
+  const core = env.window.PuppetClientPuppeteerCore.create({ id: "1" });
+  core.setAuthorization(id => ["2", "3", "4"].includes(id));
+  core.syncBondedParticipants([
+    { memberNumber: 2, name: "Alice" },
+    { memberNumber: 3, name: "Bob" }
+  ]);
+  const cards = () => env.body.querySelectorAll(".pc-peer");
+  const firstCards = cards();
+  assert.equal(firstCards.length, 2);
+  const firstButtons = firstCards.map(card => card.querySelector("button"));
+  const nameNode = firstCards[0].querySelector(".pc-peer-name");
+  assert.equal(nameNode.textContent, "Alice");
+
+  core.selectParticipant("2");
+  assert.equal(cards()[0], firstCards[0], "selection reuses the existing card element");
+  assert.equal(cards()[0].querySelector("button"), firstButtons[0], "selection reuses button elements");
+  assert.ok(String(cards()[0].className).includes("selected"));
+  assert.equal(cards()[0].querySelector(".pc-peer-name"), nameNode, "the name node is reused");
+
+  core.syncBondedParticipants([
+    { memberNumber: 2, name: "Alice Renamed" },
+    { memberNumber: 3, name: "Bob" },
+    { memberNumber: 4, name: "Cara" }
+  ]);
+  const updated = cards();
+  assert.equal(updated.length, 3);
+  assert.equal(updated[0], firstCards[0], "unchanged-order updates keep card identity");
+  assert.equal(nameNode.textContent, "Alice Renamed", "changed text updates in place");
+  assert.equal(updated[2].querySelector(".pc-peer-name").textContent, "Cara", "new peers add one card");
+
+  core.syncBondedParticipants([{ memberNumber: 2, name: "Alice Renamed" }]);
+  assert.equal(cards().length, 1, "removed peers remove only their own card");
+  assert.equal(cards()[0], firstCards[0]);
+  core.stop();
+});
+
+test("opening the panel requests full branding once and tolerates a missing loader API", () => {
+  const env = createHarness({ deferBranding: true });
+  const core = env.window.PuppetClientPuppeteerCore.create({ id: "1" });
+  let brandingCalls = 0;
+  env.window.PuppetClientRuntime = {
+    loadBranding() { brandingCalls += 1; return Promise.resolve({ loaded: true, url: env.brandingUrl }); }
+  };
+  core.restore();
+  core.restore();
+  assert.equal(brandingCalls, 1, "branding is requested once when the panel first opens");
+  core.stop();
+});
+
+test("Control shows catalogue cards without loading implementations and loads one control on open", async () => {
   const env = createHarness();
   const core = env.window.PuppetClientPuppeteerCore.create({ id: "1" });
   env.window.PuppetClientPuppeteer = core;
-  let calls = 0;
-  let operations = 0;
+  env.window.PuppetClientControlCatalogue = [
+    { id: "demo", title: "Demo", description: "Deferred control", keywords: ["deferred", "sample"] },
+    { id: "other", title: "Other", description: "Another control", keywords: ["second"] }
+  ];
+  const loadCalls = [];
+  const preloadCalls = [];
   let shared = null;
   env.window.PuppetClientRuntime = {
-    loadOptionalBundles() {
-      calls += 1;
+    loadControl(id) {
+      loadCalls.push(String(id));
       if (!shared) {
-        operations += 1;
         shared = {};
         shared.promise = new Promise((resolve, reject) => { shared.resolve = resolve; shared.reject = reject; });
       }
       return shared.promise;
+    },
+    preloadControl(id) {
+      preloadCalls.push(String(id));
+      return Promise.resolve({ loaded: true });
     }
   };
   vm.runInContext(controlPanelSource, env.context, { filename: "UI/Control-Panel.js" });
@@ -469,22 +540,75 @@ test("opening Control activates the deferred UI bundle once and shows a loading 
   core.setAuthorization(id => id === "2");
   core.syncBondedParticipants([{ memberNumber: 2, name: "Alice" }]);
   assert.equal(core.selectParticipantAndOpen("2", "control"), true);
-  assert.equal(operations, 1, "opening Control requests the deferred bundle once");
-  assert.ok(calls >= 1);
-  const callsBeforeReopen = calls;
-  assert.equal(core.selectParticipantAndOpen("2", "control"), true);
-  assert.equal(operations, 1, "reopening while loading shares the same operation");
-  assert.equal(calls, callsBeforeReopen, "Control panel does not issue another request while loading");
   const workspace = env.body.querySelector("#pc-workspace-control");
+  const cards = () => workspace.querySelectorAll("button").filter(node => node.dataset && node.dataset.control);
+  assert.equal(cards().length, 2, "all catalogue cards render without any control bundle");
+  assert.equal(loadCalls.length, 0, "opening Control does not load every control implementation");
+  const grid = workspace.querySelector(".pc-control-grid");
+  const otherCard = cards().find(node => node.dataset.control === "other");
+  grid.dispatch("mouseover", { target: otherCard });
+  assert.deepEqual(preloadCalls, ["other"], "hovering a card requests only that control preload");
+  const demoCard = cards().find(node => node.dataset.control === "demo");
+  demoCard.click();
+  assert.deepEqual(loadCalls, ["demo"], "opening one control loads only its implementation");
   const workspaceTexts = [];
   const scan = node => { workspaceTexts.push(node.textContent || ""); for (const child of node.children || []) scan(child); };
   scan(workspace);
-  assert.ok(workspaceTexts.some(text => text.includes("Loading controls")), "loading state is visible while pending");
+  assert.ok(workspaceTexts.some(text => text.includes("Loading Demo")), "loading state is visible while pending");
+  let mounts = 0;
+  controls.registerControl({
+    id: "demo", title: "Demo", description: "Deferred control",
+    mount() { mounts += 1; return () => {}; }
+  });
   shared.resolve({ loaded: true });
   await new Promise(resolve => setImmediate(resolve));
-  controls.registerControl({ id: "demo", title: "Demo", description: "Deferred control", mount() { return () => {}; } });
-  const card = env.body.querySelectorAll("button").find(node => node.dataset && node.dataset.control === "demo");
-  assert.ok(card, "deferred control appears after loading finishes");
+  assert.equal(mounts, 1, "the loaded control mounts in the open detail view");
+  const back = workspace.querySelector(".pc-control-back");
+  back.click();
+  cards().find(node => node.dataset.control === "demo").click();
+  assert.equal(loadCalls.length, 1, "reopening a loaded control does not request its bundle again");
+  assert.equal(mounts, 2, "reopening mounts the cached control implementation");
+  controls.stop();
+  core.stop();
+});
+
+test("Control load failure shows a retry action and recovers", async () => {
+  const env = createHarness();
+  const core = env.window.PuppetClientPuppeteerCore.create({ id: "1" });
+  env.window.PuppetClientPuppeteer = core;
+  env.window.PuppetClientControlCatalogue = [
+    { id: "demo", title: "Demo", description: "Deferred control", keywords: [] }
+  ];
+  let attempts = 0;
+  env.window.PuppetClientRuntime = {
+    loadControl() {
+      attempts += 1;
+      if (attempts === 1) return Promise.reject(new Error("network unavailable"));
+      env.window.PuppetClientControlPanel.registerControl({
+        id: "demo", title: "Demo", description: "Deferred control",
+        mount() { return () => {}; }
+      });
+      return Promise.resolve({ loaded: true });
+    }
+  };
+  vm.runInContext(controlPanelSource, env.context, { filename: "UI/Control-Panel.js" });
+  const controls = env.window.PuppetClientControlPanel;
+  core.setAuthorization(id => id === "2");
+  core.syncBondedParticipants([{ memberNumber: 2, name: "Alice" }]);
+  core.selectParticipantAndOpen("2", "control");
+  const workspace = env.body.querySelector("#pc-workspace-control");
+  workspace.querySelectorAll("button").find(node => node.dataset && node.dataset.control === "demo").click();
+  await new Promise(resolve => setImmediate(resolve));
+  const texts = [];
+  const scan = node => { texts.push(node.textContent || ""); for (const child of node.children || []) scan(child); };
+  scan(workspace);
+  assert.ok(texts.some(text => text.includes("network unavailable")), "load failure is shown honestly");
+  const retry = workspace.querySelectorAll("button").find(node => node.textContent === "Retry loading control");
+  assert.ok(retry, "retry button is shown");
+  retry.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts, 2, "retry requests the module again");
+  assert.equal(workspace.querySelectorAll(".pc-control-open-error").length, 0, "retry clears the error state");
   controls.stop();
   core.stop();
 });

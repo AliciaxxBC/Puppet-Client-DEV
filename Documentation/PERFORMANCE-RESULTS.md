@@ -1,4 +1,6 @@
-# Performance results — Timed Blindness work
+# Performance results — Timed Blindness work (Task 12, historical)
+
+> Task 29 (app 0.22.0) replaced the four-bundle layout with manifest v2, minified startup/per-control bundles, verified loader caching, lazy workspaces and further runtime tuning. See `Documentation/PERFORMANCE-OPTIMISATION.md` for the current before/after measurements. The Timed Blindness measurements below are retained as historical evidence.
 
 All measurements use the local Node VM benchmark harness (`node scripts/benchmark.js <section>`) on Node `v26.15.1`, Windows x64, with mocked timers/game objects. They are not live Bondage Club browser measurements.
 

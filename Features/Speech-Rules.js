@@ -337,7 +337,20 @@
   }
 
   function normaliseWord(raw) {
-    let value = String(raw == null ? "" : raw).replace(FORMAT_CHARS, "");
+    const text = String(raw == null ? "" : raw);
+    // Fast path for plain ASCII words and leetspeak digits: identical output to
+    // the full Unicode normalisation below, without NFKD and Unicode regexes.
+    if (/^[A-Za-z]+$/.test(text)) return text.toLowerCase();
+    if (/^[A-Za-z0-9]+$/.test(text)) {
+      const lower = text.toLowerCase();
+      let mapped = "";
+      for (let index = 0; index < lower.length; index += 1) {
+        const ch = lower.charAt(index);
+        mapped += LEET[ch] || ch;
+      }
+      return mapped;
+    }
+    let value = text.replace(FORMAT_CHARS, "");
     try { value = value.normalize("NFKD"); } catch {}
     value = value.toLowerCase();
     value = value.replace(/\p{M}+/gu, "");
@@ -389,8 +402,14 @@
       if (endIndex <= startIndex) return;
       const first = tokens[startIndex];
       const last = tokens[endIndex - 1];
-      const combinedRaw = tokens.slice(startIndex, endIndex).map(token => token.raw).join("");
-      const norm = normaliseWord(combinedRaw);
+      // Tokens are already normalised (letters/digits only). Joining their
+      // normalised forms equals normalising the concatenated raw tokens, and
+      // avoids repeating NFKD, Unicode regexes and leet mapping for every
+      // sliding window.
+      let norm = "";
+      for (let index = startIndex; index < endIndex; index += 1) {
+        norm += tokens[index].norm;
+      }
       segments.push({
         tokenStart: startIndex,
         tokenEnd: endIndex,
@@ -907,6 +926,27 @@
     return max;
   }
 
+  // Word count and maximum word length in one scan of the text. The result
+  // matches countWords() and maxWordLength() called separately.
+  function wordStats(text) {
+    let words = 0;
+    let maxLength = 0;
+    for (const piece of wordPieces(text)) {
+      if (!hasWordContent(piece)) continue;
+      words += 1;
+      for (const part of piece.split(/[-\u2010-\u2015\u2212]/u)) {
+        const cleaned = part
+          .replace(/^[^\p{L}\p{N}\p{M}]+/u, "")
+          .replace(/[^\p{L}\p{N}\p{M}]+$/u, "");
+        if (cleaned && hasWordContent(cleaned)) {
+          const length = graphemeLength(cleaned);
+          if (length > maxLength) maxLength = length;
+        }
+      }
+    }
+    return { words, maxWordLength: maxLength };
+  }
+
   // ---- Shouting ------------------------------------------------------------
 
   function shoutingStats(text, thresholdPercent) {
@@ -917,14 +957,16 @@
     let upperLetters = 0;
     let countedWords = 0;
     for (const token of tokens) {
-      const letters = Array.from(token.raw).filter(ch => /\p{L}/u.test(ch));
-      if (!letters.length) continue;
-      const upper = letters.filter(ch => ch === ch.toUpperCase() && ch !== ch.toLowerCase());
-      const allUpper = upper.length === letters.length;
+      const letters = token.raw.match(/\p{L}/gu);
+      if (!letters || !letters.length) continue;
+      let upperCount = 0;
+      for (const ch of letters) {
+        if (ch === ch.toUpperCase() && ch !== ch.toLowerCase()) upperCount += 1;
+      }
       // Ignore short acronyms like UK, ID or OK.
-      if (allUpper && letters.length <= 3) continue;
+      if (upperCount === letters.length && letters.length <= 3) continue;
       totalLetters += letters.length;
-      upperLetters += upper.length;
+      upperLetters += upperCount;
       countedWords += 1;
     }
     const ratio = totalLetters > 0 ? (upperLetters / totalLetters) * 100 : 0;
@@ -1002,6 +1044,9 @@
     const config = sanitiseConfig(rawConfig);
     const blocked = compileRules(config.blockedWords);
     const replacements = compileReplacements(config.replacements);
+    // Every-N counters are only touched when at least one replacement uses
+    // that mode; other configs skip the per-message Map snapshots entirely.
+    const tracksCounters = replacements.some(rule => rule.mode === "every");
     // Bounded per-engine cache of tokenised/segmented message input. A new
     // engine is created whenever settings change, so stale rules can never be
     // reused across configs or accounts.
@@ -1032,7 +1077,7 @@
     function applyReplacements(text, options = {}) {
       return replaceWithRulesPrepared(getPrepared(text), replacements, {
         seed: resolveSeed(options),
-        counters,
+        counters: tracksCounters ? counters : null,
         commit: true
       });
     }
@@ -1055,21 +1100,19 @@
     function evaluate(text, options = {}) {
       const source = String(text == null ? "" : text);
       const prepared = getPrepared(source);
-      const savedCounters = new Map(counters);
+      const savedCounters = tracksCounters ? new Map(counters) : null;
       const replaced = replaceWithRulesPrepared(prepared, replacements, {
         seed: resolveSeed(options),
-        counters,
+        counters: tracksCounters ? counters : null,
         commit: true
       });
       const transformed = replaced.text;
       function restoreCounters() {
+        if (!savedCounters) return;
         counters.clear();
         for (const [key, value] of savedCounters) counters.set(key, value);
       }
-      const counts = {
-        words: countWords(transformed),
-        maxWordLength: maxWordLength(transformed)
-      };
+      const counts = wordStats(transformed);
       const base = {
         output: transformed,
         changes: replaced.changes,

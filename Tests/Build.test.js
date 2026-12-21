@@ -5,10 +5,11 @@ const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
 
 const root = path.resolve(__dirname, "..");
 const config = require("../scripts/build-config.js");
-const loaderSource = fs.readFileSync(path.join(root, "Puppet-Client.user.js"), "utf8");
+const loaderSource = fs.readFileSync(path.join(root, "Puppet-Client-DEV.user.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "dist/manifest.json"), "utf8"));
 const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 
@@ -20,21 +21,134 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function readLoaderLiteral(name) {
+  const match = new RegExp("const " + name + "\\s*=").exec(loaderSource);
+  assert.ok(match, "loader must declare " + name);
+  let index = match.index + match[0].length;
+  while (/\s/.test(loaderSource[index])) index += 1;
+  const open = loaderSource[index];
+  const close = open === "[" ? "]" : open === "{" ? "}" : null;
+  assert.ok(close, "loader " + name + " must be an array or object literal");
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+  for (let cursor = index; cursor < loaderSource.length; cursor += 1) {
+    const char = loaderSource[cursor];
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === "\"" || char === "'" || char === "`") {
+      quote = char;
+      continue;
+    }
+    if (char === open) depth += 1;
+    else if (char === close) {
+      depth -= 1;
+      if (depth === 0) {
+        const literal = loaderSource.slice(index, cursor + 1);
+        const value = vm.runInNewContext("(" + literal + ")", Object.create(null), { timeout: 1000 });
+        return JSON.parse(JSON.stringify(value));
+      }
+    }
+  }
+  assert.fail("loader " + name + " literal is not closed");
+}
+
+const EXPECTED_CATALOGUE = [
+  {
+    id: "speech-controls",
+    title: "Speech Controls",
+    description: "Filter words, replace text, limit messages and send Forced Speech.",
+    keywords: ["speech", "chat", "blocked", "words", "replacement", "shouting", "limit", "characters", "forced speech", "puppet says", "filter"]
+  },
+  {
+    id: "luck",
+    title: "Luck",
+    description: "Adjust the selected Puppet's dice-roll weighting.",
+    keywords: ["dice", "rolls", "random", "probability", "boost", "penalty"]
+  },
+  {
+    id: "sedate",
+    title: "Sedate",
+    description: "Restrict escape, tying others and outgoing chat.",
+    keywords: ["sedate", "restrictions", "remove", "struggle", "escape", "tie", "items", "chat", "whisper", "emote", "silence"]
+  },
+  {
+    id: "blindness",
+    title: "Blindness",
+    description: "Blur or black out the Puppet's room or chat, optionally on a timer.",
+    keywords: ["blindness", "blur", "blackout", "overlay", "opacity", "obscure", "screen", "timer", "countdown", "timed"]
+  },
+  {
+    id: "type",
+    title: "Type",
+    description: "Send a private sentence the Puppet must type on screen.",
+    keywords: ["type", "typing", "sentence", "repeat", "blackout", "screen", "task", "strict"]
+  },
+  {
+    id: "words",
+    title: "Words",
+    description: "Set and monitor the Puppet's chat word allowance.",
+    keywords: ["words", "word count", "allowance", "chat", "communication", "limit"]
+  },
+  {
+    id: "text-overlay",
+    title: "Text Overlay",
+    description: "Show text messages and a repeating watermark on the Puppet's screen.",
+    keywords: ["text", "overlay", "screen", "message", "font", "colour", "color", "position", "saved", "preset", "template"]
+  },
+  {
+    id: "orgasm-controller",
+    title: "Orgasm Controller",
+    description: "Control orgasm lock, forced orgasms, timers and permissions.",
+    keywords: ["orgasm", "lock", "forced", "timer", "automatic", "permission", "ask", "approval", "arousal"]
+  },
+  {
+    id: "position-controller",
+    title: "Position Controller",
+    description: "Set poses or lock the Puppet's position.",
+    keywords: ["position", "pose", "stance", "kneel", "stand", "upper body", "lower body", "arms", "legs", "all fours", "lock", "position lock"]
+  }
+];
+
 test("loader allow-list and build configuration cannot drift", () => {
-  const start = loaderSource.indexOf("const ALLOWED_BUNDLES=");
-  const arrayStart = loaderSource.indexOf("[", start);
-  const arrayEnd = loaderSource.indexOf("];", arrayStart);
-  const loaderAllowed = JSON.parse(loaderSource.slice(arrayStart, arrayEnd + 1));
-  assert.deepEqual(loaderAllowed, [...config.ALLOWED_BUNDLES]);
-  const optionalStart = loaderSource.indexOf("const OPTIONAL_BUNDLES=");
-  assert.notEqual(optionalStart, -1, "loader optional bundle list must exist");
-  const optionalArrayStart = loaderSource.indexOf("[", optionalStart);
-  const optionalArrayEnd = loaderSource.indexOf("];", optionalArrayStart);
-  const loaderOptional = JSON.parse(loaderSource.slice(optionalArrayStart, optionalArrayEnd + 1));
-  assert.deepEqual(loaderOptional, [...config.OPTIONAL_BUNDLES]);
+  assert.deepEqual(readLoaderLiteral("ALLOWED_BUNDLES"), [...config.ALLOWED_BUNDLES]);
+  assert.deepEqual(readLoaderLiteral("OPTIONAL_BUNDLES"), [...config.OPTIONAL_BUNDLES]);
+  assert.deepEqual(readLoaderLiteral("CONTROL_BUNDLES"), { ...config.CONTROL_BUNDLES });
+  assert.deepEqual(readLoaderLiteral("ALLOWED_ASSETS"), [...config.ALLOWED_ASSETS]);
+  assert.match(loaderSource, new RegExp("const MANIFEST_VERSION\\s*=\\s*" + config.MANIFEST_VERSION + ";"));
+  const loaderVersion = /const LOADER_VERSION="(\d+\.\d+\.\d+)";/.exec(loaderSource);
+  assert.ok(loaderVersion, "loader must declare its semantic version");
+  const parseVersion = value => value.split(".").map(Number);
+  const [loaderMajor, loaderMinor, loaderPatch] = parseVersion(loaderVersion[1]);
+  const [minMajor, minMinor, minPatch] = parseVersion(config.MIN_LOADER_VERSION);
+  assert.ok(loaderMajor > minMajor ||
+    (loaderMajor === minMajor && (loaderMinor > minMinor ||
+      (loaderMinor === minMinor && loaderPatch >= minPatch))),
+    "loader version must support the manifest minimum loader version");
+  assert.equal(manifest.minLoaderVersion, config.MIN_LOADER_VERSION);
+  assert.match(loaderSource, new RegExp("const RUNTIME_CONTRACT_VERSION\\s*=\\s*" + config.RUNTIME_CONTRACT_VERSION + ";"));
+  assert.match(loaderSource, new RegExp("const PROTOCOL_VERSION\\s*=\\s*\\\"" + config.PROTOCOL_VERSION.replace("/", "\\/") + "\\\";"));
   assert.deepEqual(Object.keys(config.BUNDLES), [...config.ALLOWED_BUNDLES]);
-  assert.match(loaderSource, new RegExp("const RUNTIME_CONTRACT_VERSION=" + config.RUNTIME_CONTRACT_VERSION + ";"));
-  assert.match(loaderSource, new RegExp("const PROTOCOL_VERSION=\\\"" + config.PROTOCOL_VERSION.replace("/", "\\/") + "\\\";"));
+  assert.equal(config.ALLOWED_BUNDLES[0], config.REQUIRED_BUNDLES[0]);
+  assert.deepEqual([...config.REQUIRED_BUNDLES, ...config.OPTIONAL_BUNDLES], [...config.ALLOWED_BUNDLES]);
+  assert.equal(config.OPTIONAL_BUNDLES.includes(config.BRANDING_BUNDLE), true);
+  assert.deepEqual([...config.OPTIONAL_BUNDLES], [config.BRANDING_BUNDLE, ...Object.values(config.CONTROL_BUNDLES)]);
+  assert.deepEqual(Object.keys(config.CONTROL_BUNDLES), EXPECTED_CATALOGUE.map(entry => entry.id));
+  for (const [controlId, bundlePath] of Object.entries(config.CONTROL_BUNDLES)) {
+    assert.match(bundlePath, /^dist\/Puppet-Client\.control-[a-z0-9-]+\.js$/);
+    assert.equal(config.BUNDLES[bundlePath].length, 1, "each control workspace must have its own bundle: " + controlId);
+  }
+  const runtime2 = [...config.BUNDLES["dist/Puppet-Client.runtime-2.js"]];
+  const catalogueIndex = runtime2.indexOf("Core/Control-Catalogue.js");
+  const controlPanelIndex = runtime2.indexOf("UI/Control-Panel.js");
+  assert.ok(catalogueIndex >= 0, "the control catalogue must load with runtime-2");
+  assert.ok(catalogueIndex < controlPanelIndex, "the control catalogue must load before the Control panel");
+  assert.deepEqual([...config.BUNDLES[config.BRANDING_BUNDLE]], ["Core/Branding.js"]);
+  assert.equal(Object.values(config.BUNDLES).flat().filter(file => file === "Core/Branding.js").length, 1);
 });
 
 test("build configuration rejects missing, duplicate, extra and unsafe definitions", () => {
@@ -61,18 +175,58 @@ test("build configuration rejects missing, duplicate, extra and unsafe definitio
   const unsafe = clone(config.BUNDLES);
   unsafe["dist/Puppet-Client.bootstrap.js"].push("../outside.js");
   assert.throws(() => config.validateBuildConfig({ allowedBundles: config.ALLOWED_BUNDLES, bundles: unsafe }), /Unsafe source module path/);
+
+  assert.throws(() => config.validateBuildConfig({
+    allowedAssets: [...config.ALLOWED_ASSETS, "dist/missing.png"],
+    assets: clone(config.ASSETS)
+  }), /Allowed asset is missing from the build/);
+
+  assert.throws(() => config.validateBuildConfig({
+    allowedAssets: ["dist/puppetlogo.png", "dist/unsafe.png"],
+    assets: { "dist/puppetlogo.png": "puppetlogo.png", "dist/unsafe.png": "../outside.png" }
+  }), /Unsafe source asset path/);
+
+  assert.throws(() => config.validateBuildConfig({
+    assets: { ...clone(config.ASSETS), "dist/extra.png": "puppetlogo.png" }
+  }), /not in the loader allow-list/);
+
+  const requiredOptional = { ...clone(config.CONTROL_BUNDLES), "luck": config.CONTROL_BUNDLES["sedate"] };
+  assert.throws(() => config.validateBuildConfig({ controlBundles: requiredOptional }), /assigned more than once/);
+
+  const requiredControl = { ...clone(config.CONTROL_BUNDLES), "luck": "dist/Puppet-Client.runtime-2.js" };
+  assert.throws(() => config.validateBuildConfig({ controlBundles: requiredControl }), /Control bundle must be optional/);
 });
 
 test("manifest validation rejects version, order, size, hash and metadata mismatches", () => {
   assert.doesNotThrow(() => config.validateManifest(manifest, packageJson.version));
 
+  const badManifestVersion = clone(manifest);
+  badManifestVersion.manifestVersion = 1;
+  assert.throws(() => config.validateManifest(badManifestVersion, packageJson.version), /format version mismatch/);
+
+  const unexpectedTop = clone(manifest);
+  unexpectedTop.extra = true;
+  assert.throws(() => config.validateManifest(unexpectedTop, packageJson.version), /unexpected field: extra/);
+
   const badVersion = clone(manifest);
   badVersion.version = "0.0.0";
   assert.throws(() => config.validateManifest(badVersion, packageJson.version), /does not match package.json/);
 
+  const badMinLoader = clone(manifest);
+  badMinLoader.minLoaderVersion = "0.10.1";
+  assert.throws(() => config.validateManifest(badMinLoader, packageJson.version), /minimum loader version mismatch/);
+
   const badOrder = clone(manifest);
   badOrder.bundles[1].order = 99;
   assert.throws(() => config.validateManifest(badOrder, packageJson.version), /order field mismatch/);
+
+  const badBundleCount = clone(manifest);
+  badBundleCount.bundles.pop();
+  assert.throws(() => config.validateManifest(badBundleCount, packageJson.version), /bundle count mismatch/);
+
+  const badBundleField = clone(manifest);
+  badBundleField.bundles[0].url = "https://example.invalid/evil.js";
+  assert.throws(() => config.validateManifest(badBundleField, packageJson.version), /unexpected field: url/);
 
   const badSize = clone(manifest);
   badSize.bundles[0].bytes = 0;
@@ -81,6 +235,26 @@ test("manifest validation rejects version, order, size, hash and metadata mismat
   const badHash = clone(manifest);
   badHash.bundles[2].sha256 = "abc";
   assert.throws(() => config.validateManifest(badHash, packageJson.version), /hash invalid/);
+
+  const badAssetsMissing = clone(manifest);
+  delete badAssetsMissing.assets;
+  assert.throws(() => config.validateManifest(badAssetsMissing, packageJson.version), /assets must be an array/);
+
+  const badAssetCount = clone(manifest);
+  badAssetCount.assets.push({ path: "dist/extra.png", bytes: 1, sha256: "0".repeat(64) });
+  assert.throws(() => config.validateManifest(badAssetCount, packageJson.version), /asset count mismatch/);
+
+  const badAssetPath = clone(manifest);
+  badAssetPath.assets[0].path = "dist/other.png";
+  assert.throws(() => config.validateManifest(badAssetPath, packageJson.version), /asset order mismatch/);
+
+  const badAssetSize = clone(manifest);
+  badAssetSize.assets[0].bytes = 0;
+  assert.throws(() => config.validateManifest(badAssetSize, packageJson.version), /asset byte size invalid/);
+
+  const badAssetHash = clone(manifest);
+  badAssetHash.assets[0].sha256 = "xyz";
+  assert.throws(() => config.validateManifest(badAssetHash, packageJson.version), /asset hash invalid/);
 
   const badContract = clone(manifest);
   badContract.runtimeContract = 99;
@@ -91,17 +265,69 @@ test("manifest validation rejects version, order, size, hash and metadata mismat
   assert.throws(() => config.validateManifest(badProtocol, packageJson.version), /protocol version/);
 });
 
+test("control catalogue metadata is complete, frozen and matches the control workspaces", () => {
+  const sandbox = { window: {}, console: { info() {}, log() {}, warn() {}, error() {} } };
+  sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(root, "Core/Control-Catalogue.js"), "utf8"), sandbox, {
+    filename: "Core/Control-Catalogue.js"
+  });
+  const catalogue = sandbox.PuppetClientControlCatalogue;
+  assert.ok(Array.isArray(catalogue), "catalogue is an array");
+  assert.equal(Object.isFrozen(catalogue), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(catalogue)), EXPECTED_CATALOGUE);
+  catalogue.forEach((entry, index) => {
+    assert.equal(Object.isFrozen(entry), true, "catalogue entry is frozen");
+    assert.equal(Object.isFrozen(entry.keywords), true, "catalogue keywords are frozen");
+    assert.equal(entry.id, EXPECTED_CATALOGUE[index].id);
+    assert.ok(config.CONTROL_BUNDLES[entry.id], "catalogue control has a deferred bundle: " + entry.id);
+    const sourceFile = config.BUNDLES[config.CONTROL_BUNDLES[entry.id]][0];
+    const controlSource = fs.readFileSync(path.join(root, sourceFile), "utf8");
+    assert.ok(controlSource.includes(JSON.stringify(entry.id)), sourceFile + " keeps the catalogue id");
+    assert.ok(controlSource.includes(JSON.stringify(entry.title)), sourceFile + " keeps the catalogue title");
+    assert.ok(controlSource.includes(JSON.stringify(entry.description)), sourceFile + " keeps the catalogue description");
+    for (const keyword of entry.keywords) {
+      assert.ok(controlSource.includes(JSON.stringify(keyword)), sourceFile + " keeps catalogue keyword: " + keyword);
+    }
+  });
+});
+
 test("committed bundles and manifest agree deterministically with build configuration", () => {
   config.validateManifest(manifest, packageJson.version);
+  assert.deepEqual(manifest.bundles.map(entry => entry.path), [...config.ALLOWED_BUNDLES]);
+  assert.deepEqual(manifest.assets.map(entry => entry.path), [...config.ALLOWED_ASSETS]);
+
   const actual = manifest.bundles.map(entry => {
     const bytes = fs.readFileSync(path.join(root, entry.path));
     return { path: entry.path, bytes: bytes.length, sha256: sha256(bytes) };
   });
   assert.deepEqual(actual, manifest.bundles.map(({ path: bundlePath, bytes, sha256: hash }) => ({ path: bundlePath, bytes, sha256: hash })));
-  const buildId = sha256(Buffer.from(manifest.bundles.map(item => `${item.path}:${item.sha256}`).join("\n"), "utf8")).slice(0, 16);
+
+  for (const entry of manifest.bundles) {
+    const source = fs.readFileSync(path.join(root, entry.path), "utf8");
+    assert.doesNotThrow(() => new vm.Script(source, { filename: entry.path }), entry.path + " must parse");
+    assert.match(source, /\(\s*\(\s*\)\s*=>/, entry.path + " keeps an IIFE module wrapper");
+    assert.equal(source.includes("/* ===== Puppet Client source:"), false, entry.path + " is minified without source banners");
+  }
+
+  for (const entry of manifest.assets) {
+    const bytes = fs.readFileSync(path.join(root, entry.path));
+    assert.equal(bytes.length, entry.bytes, entry.path + " asset byte size");
+    assert.equal(sha256(bytes), entry.sha256, entry.path + " asset SHA-256");
+    assert.equal(Buffer.compare(bytes, fs.readFileSync(path.join(root, config.ASSETS[entry.path]))), 0,
+      entry.path + " must contain the exact source asset bytes");
+  }
+
+  const buildId = sha256(Buffer.from([
+    ...manifest.bundles.map(item => `${item.path}:${item.sha256}`),
+    ...manifest.assets.map(item => `asset:${item.path}:${item.sha256}`)
+  ].join("\n"), "utf8")).slice(0, 16);
   assert.equal(manifest.buildId, buildId);
   const distFiles = fs.readdirSync(path.join(root, "dist")).sort();
-  assert.deepEqual(distFiles, ["Puppet-Client.bootstrap.js", "Puppet-Client.runtime-1.js", "Puppet-Client.runtime-2.js", "Puppet-Client.runtime-3.js", "manifest.json"]);
+  assert.deepEqual(distFiles, [
+    ...config.ALLOWED_ASSETS.map(assetPath => path.basename(assetPath)),
+    ...config.ALLOWED_BUNDLES.map(bundlePath => path.basename(bundlePath)),
+    "manifest.json"
+  ].sort());
   for (const modules of Object.values(config.BUNDLES)) {
     for (const modulePath of modules) {
       assert.equal(fs.existsSync(path.join(root, modulePath)), true, "missing configured source module: " + modulePath);

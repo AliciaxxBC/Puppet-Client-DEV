@@ -2,7 +2,7 @@
 // @name         Puppet Client DEV
 // @namespace    https://github.com/AliciaxxBC/Puppet-Client-DEV
 // @description  One shared Bondage Club client for Puppeteer/Puppet features. Development build.
-// @version      0.21.0
+// @version      0.22.0
 // @include      /^https:\/\/(?:[a-z0-9-]+\.)*(?:bondageprojects\.elementfx\.com|bondage-europe\.com|bondageeurope\.com|bondageprojects\.com|bondage-asia\.com)(?:\/.*)?$/
 // @exclude      *://*/changelog.html*
 // @run-at       document-end
@@ -25,13 +25,20 @@
   const API_URL="https://api.github.com/repos/"+REPOSITORY+"/git/ref/heads/"+CHANNEL;
   const RAW_BASE="https://raw.githubusercontent.com/"+REPOSITORY;
   const BOOTSTRAP_KEY="__PUPPET_CLIENT_REMOTE_LOADER__";
-  const LOADER_VERSION="0.18.0";
+  const LOADER_VERSION="0.19.0";
   const MANIFEST_PATH="dist/manifest.json";
-  const MANIFEST_VERSION=1;
+  const MANIFEST_VERSION=2;
   const RUNTIME_CONTRACT_VERSION=1;
   const PROTOCOL_VERSION="PUPPET/1";
-  const ALLOWED_BUNDLES=["dist/Puppet-Client.bootstrap.js","dist/Puppet-Client.runtime-1.js","dist/Puppet-Client.runtime-2.js","dist/Puppet-Client.runtime-3.js"];
-  const OPTIONAL_BUNDLES=["dist/Puppet-Client.runtime-3.js"];
+  const ALLOWED_BUNDLES=["dist/Puppet-Client.bootstrap.js","dist/Puppet-Client.runtime-1.js","dist/Puppet-Client.runtime-2.js","dist/Puppet-Client.branding.js","dist/Puppet-Client.control-speech-controls.js","dist/Puppet-Client.control-luck.js","dist/Puppet-Client.control-sedate.js","dist/Puppet-Client.control-blindness.js","dist/Puppet-Client.control-type.js","dist/Puppet-Client.control-words.js","dist/Puppet-Client.control-text-overlay.js","dist/Puppet-Client.control-orgasm-controller.js","dist/Puppet-Client.control-position-controller.js"];
+  const OPTIONAL_BUNDLES=["dist/Puppet-Client.branding.js","dist/Puppet-Client.control-speech-controls.js","dist/Puppet-Client.control-luck.js","dist/Puppet-Client.control-sedate.js","dist/Puppet-Client.control-blindness.js","dist/Puppet-Client.control-type.js","dist/Puppet-Client.control-words.js","dist/Puppet-Client.control-text-overlay.js","dist/Puppet-Client.control-orgasm-controller.js","dist/Puppet-Client.control-position-controller.js"];
+  const BRANDING_BUNDLE="dist/Puppet-Client.branding.js";
+  const CONTROL_BUNDLES={"speech-controls":"dist/Puppet-Client.control-speech-controls.js","luck":"dist/Puppet-Client.control-luck.js","sedate":"dist/Puppet-Client.control-sedate.js","blindness":"dist/Puppet-Client.control-blindness.js","type":"dist/Puppet-Client.control-type.js","words":"dist/Puppet-Client.control-words.js","text-overlay":"dist/Puppet-Client.control-text-overlay.js","orgasm-controller":"dist/Puppet-Client.control-orgasm-controller.js","position-controller":"dist/Puppet-Client.control-position-controller.js"};
+  const ALLOWED_ASSETS=["dist/puppetlogo.png"];
+  const ASSET_MIME={"dist/puppetlogo.png":"image/png"};
+  const CACHE_NAME="puppet-client-v2";
+  const CACHE_KEY_BASE="https://puppet-client-cache.invalid/";
+  const IIFE_PATTERN=/\(\s*\(\s*\)\s*=>/;
   const MIN_SOURCE_LENGTH=500;
   const FETCH_ATTEMPTS=3;
   const RETRY_BASE_MS=500;
@@ -42,7 +49,7 @@
     console.info(PREFIX,"Loader already started on this page; skipping duplicate execution.");
     return;
   }
-  const state={status:"downloading",commit:null,executed:0,startedAt:Date.now(),loaderVersion:LOADER_VERSION,failureCategory:null,activeVersion:null,failedVersion:null,health:null,optionalStatus:"deferred",optionalError:null};
+  const state={status:"downloading",commit:null,executed:0,startedAt:Date.now(),loaderVersion:LOADER_VERSION,failureCategory:null,activeVersion:null,failedVersion:null,health:null,optionalStatus:"idle",optionalError:null,cacheHits:0,cacheMisses:0,manifestCacheHit:false,cacheAvailable:false};
   ROOT[BOOTSTRAP_KEY]=state;
   const log=(...args)=>console.info(PREFIX,...args);
   const warn=(...args)=>console.warn(PREFIX,...args);
@@ -97,12 +104,12 @@
     return error;
   }
 
-  async function fetchWithRetry(url,read,label){
+  async function fetchWithRetry(url,read,label,fetchOptions={}){
     let lastError=null;
     for(let attempt=1;attempt<=FETCH_ATTEMPTS;attempt+=1){
       let timeout=null;
       try{
-        const options={method:"GET",cache:"no-store",credentials:"omit",mode:"cors"};
+        const options={method:"GET",cache:fetchOptions.cacheMode||"no-store",credentials:"omit",mode:"cors"};
         if(typeof ROOT.AbortController==="function"){
           const controller=new ROOT.AbortController();
           options.signal=controller.signal;
@@ -131,7 +138,7 @@
 
   async function resolveChannelCommit(){
     try{
-      return await fetchWithRetry(API_URL+"?puppetFresh="+Date.now(),async response=>{
+      return await fetchWithRetry(API_URL,async response=>{
         const data=await response.json();
         const sha=data&&data.object&&data.object.sha;
         if(typeof sha!=="string"||!/^[0-9a-f]{40}$/i.test(sha))throw loaderError("network","GitHub main ref response did not contain a commit SHA.");
@@ -160,7 +167,7 @@
 
   function validateManifest(value){
     if(!value||typeof value!=="object"||Array.isArray(value))throw loaderError("manifest","Build manifest is not a JSON object.");
-    const allowedKeys=["manifestVersion","channel","version","buildId","minLoaderVersion","runtimeContract","protocolVersion","bundles"];
+    const allowedKeys=["manifestVersion","channel","version","buildId","minLoaderVersion","runtimeContract","protocolVersion","bundles","assets"];
     for(const key of Object.keys(value)){
       if(!allowedKeys.includes(key))throw loaderError("manifest","Build manifest contains an unexpected field: "+key+".");
     }
@@ -189,11 +196,73 @@
       if(!Number.isInteger(entry.bytes)||entry.bytes<=0)throw loaderError("manifest","Build manifest has an invalid size for "+entry.path+".");
       if(typeof entry.sha256!=="string"||!/^[0-9a-f]{64}$/i.test(entry.sha256))throw loaderError("manifest","Build manifest has no valid SHA-256 for "+entry.path+".");
     });
+    if(!Array.isArray(value.assets)||value.assets.length!==ALLOWED_ASSETS.length)throw loaderError("manifest","Build manifest does not list the required Puppet Client assets.");
+    const seenAssets=new Set();
+    value.assets.forEach((entry,index)=>{
+      if(!entry||typeof entry!=="object"||Array.isArray(entry))throw loaderError("manifest","Build manifest contains an invalid asset entry.");
+      const allowedAssetKeys=["path","bytes","sha256"];
+      for(const key of Object.keys(entry)){
+        if(!allowedAssetKeys.includes(key))throw loaderError("manifest","Build manifest asset "+String(entry.path)+" contains an unexpected field: "+key+".");
+      }
+      if(entry.path!==ALLOWED_ASSETS[index])throw loaderError("manifest","Build manifest asset "+String(entry.path)+" is not allowed at position "+(index+1)+".");
+      if(seenAssets.has(entry.path))throw loaderError("manifest","Build manifest lists asset "+entry.path+" more than once.");
+      seenAssets.add(entry.path);
+      if(!Number.isInteger(entry.bytes)||entry.bytes<=0)throw loaderError("manifest","Build manifest has an invalid size for "+entry.path+".");
+      if(typeof entry.sha256!=="string"||!/^[0-9a-f]{64}$/i.test(entry.sha256))throw loaderError("manifest","Build manifest has no valid SHA-256 for "+entry.path+".");
+    });
     return value;
   }
 
+  function cacheKeyFor(entry){return CACHE_KEY_BASE+"sha256/"+String(entry.sha256).toLowerCase();}
+  function manifestCacheKey(ref){return CACHE_KEY_BASE+"manifest/"+ref;}
+  function getCacheStorage(){
+    try{
+      if(ROOT.caches&&typeof ROOT.caches.open==="function")return ROOT.caches;
+    }catch{}
+    return null;
+  }
+  async function openCache(){
+    const storage=getCacheStorage();
+    if(!storage)return null;
+    try{return await storage.open(CACHE_NAME);}
+    catch(error){warn("Verified asset cache is unavailable; using the network with integrity verification.",error);return null;}
+  }
+  async function cacheReadText(key){
+    const cache=await openCache();
+    if(!cache)return null;
+    try{
+      const response=await cache.match(key);
+      if(!response)return null;
+      return await response.text();
+    }catch(error){await cacheDelete(key);return null;}
+  }
+  async function cacheReadBytes(key){
+    const cache=await openCache();
+    if(!cache)return null;
+    try{
+      const response=await cache.match(key);
+      if(!response||typeof response.arrayBuffer!=="function")return null;
+      return new Uint8Array(await response.arrayBuffer());
+    }catch(error){await cacheDelete(key);return null;}
+  }
+  async function cacheWrite(key,body,contentType){
+    const cache=await openCache();
+    if(!cache)return false;
+    const Ctor=ROOT.Response||(typeof Response==="function"?Response:null);
+    if(typeof Ctor!=="function")return false;
+    try{
+      await cache.put(key,new Ctor(body,{headers:{"content-type":contentType||"application/octet-stream"}}));
+      return true;
+    }catch(error){warn("Verified asset could not be stored in the cache.",error);return false;}
+  }
+  async function cacheDelete(key){
+    const cache=await openCache();
+    if(!cache)return;
+    try{await cache.delete(key);}catch{}
+  }
   async function fetchManifest(ref,stamp){
-    const url=RAW_BASE+"/"+ref+"/"+MANIFEST_PATH+"?puppetFresh="+stamp+"-manifest";
+    const pinned=ref!==CHANNEL;
+    const url=RAW_BASE+"/"+ref+"/"+MANIFEST_PATH+(pinned?"":"?puppetFresh="+stamp+"-manifest");
     log("Downloading build manifest",MANIFEST_PATH);
     const parsed=await fetchWithRetry(url,async response=>{
       const text=await response.text();
@@ -201,8 +270,29 @@
       if(trimmed.startsWith("<!doctype html")||trimmed.startsWith("<html"))throw loaderError("manifest","Build manifest returned HTML instead of JSON.");
       try{return JSON.parse(text);}
       catch(error){throw loaderError("manifest","Build manifest is not valid JSON: "+String(error&&error.message||error));}
-    },"Build manifest");
+    },"Build manifest",{cacheMode:pinned?"default":"no-store"});
     return validateManifest(parsed);
+  }
+  async function loadValidatedManifest(ref,stamp){
+    if(ref!==CHANNEL){
+      const key=manifestCacheKey(ref);
+      const cached=await cacheReadText(key);
+      if(cached!==null){
+        try{
+          const parsed=JSON.parse(cached);
+          const valid=validateManifest(parsed);
+          state.manifestCacheHit=true;
+          log("Reused validated build manifest for commit",ref+".");
+          return valid;
+        }catch(error){
+          warn("Cached build manifest failed validation; downloading it again.",error);
+          await cacheDelete(key);
+        }
+      }
+    }
+    const manifest=await fetchManifest(ref,stamp);
+    if(ref!==CHANNEL)await cacheWrite(manifestCacheKey(ref),JSON.stringify(manifest),"application/json");
+    return manifest;
   }
 
   function getUtf8Encoder(){
@@ -217,35 +307,134 @@
     }
   }
 
-  async function sha256Hex(text){
-    const encoder=getUtf8Encoder();
+  async function sha256Bytes(bytes){
     const subtle=ROOT.crypto&&ROOT.crypto.subtle;
-    if(!encoder||!subtle||typeof subtle.digest!=="function")throw new Error("SHA-256 integrity verification is unavailable in this browser context.");
-    const bytes=encoder.encode(text);
-    const digest=await subtle.digest("SHA-256",bytes);
+    if(!subtle||typeof subtle.digest!=="function")throw new Error("SHA-256 integrity verification is unavailable in this browser context.");
+    const view=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);
+    const digest=await subtle.digest("SHA-256",view);
     return Array.from(new Uint8Array(digest)).map(byte=>byte.toString(16).padStart(2,"0")).join("");
   }
-
+  async function sha256Hex(text){
+    const encoder=getUtf8Encoder();
+    if(!encoder)throw new Error("UTF-8 encoding is unavailable in this browser context; cannot verify content bytes.");
+    return sha256Bytes(encoder.encode(text));
+  }
+  async function verifyBundleSource(source,entry,url){
+    const trimmed=source.trimStart().toLowerCase();
+    const encoder=getUtf8Encoder();
+    if(!encoder)throw new Error("UTF-8 encoding is unavailable in this browser context; cannot verify "+entry.path+" size.");
+    const byteLength=encoder.encode(source).length;
+    if(byteLength!==entry.bytes)throw loaderError("integrity",entry.path+" size "+byteLength+" does not match manifest size "+entry.bytes+".");
+    const minLength=entry.path===BRANDING_BUNDLE?64:MIN_SOURCE_LENGTH;
+    if(source.length<minLength)throw loaderError("integrity",entry.path+" is unexpectedly small ("+source.length+" characters).");
+    if(trimmed.startsWith("<!doctype html")||trimmed.startsWith("<html"))throw loaderError("integrity",entry.path+" returned HTML instead of JavaScript.");
+    if(!IIFE_PATTERN.test(source))throw loaderError("integrity",entry.path+" did not contain the expected IIFE module wrapper.");
+    const actualHash=await sha256Hex(source);
+    if(actualHash.toLowerCase()!==entry.sha256.toLowerCase())throw loaderError("integrity",entry.path+" failed SHA-256 integrity verification.");
+    return {path:entry.path,url,source};
+  }
+  async function verifyAssetBytes(bytes,entry){
+    const view=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);
+    if(view.byteLength!==entry.bytes)throw loaderError("integrity",entry.path+" size "+view.byteLength+" does not match manifest size "+entry.bytes+".");
+    const actualHash=await sha256Bytes(view);
+    if(actualHash.toLowerCase()!==entry.sha256.toLowerCase())throw loaderError("integrity",entry.path+" failed SHA-256 integrity verification.");
+    return view;
+  }
   async function downloadBundle(entry,ref,stamp){
-    const url=RAW_BASE+"/"+ref+"/"+entry.path+"?puppetFresh="+stamp+"-"+entry.order;
+    const pinned=ref!==CHANNEL;
+    const url=RAW_BASE+"/"+ref+"/"+entry.path+(pinned?"":"?puppetFresh="+stamp+"-"+entry.order);
+    const cacheKey=cacheKeyFor(entry);
+    const cachedText=await cacheReadText(cacheKey);
+    if(cachedText!==null){
+      try{
+        const file=await verifyBundleSource(cachedText,entry,url);
+        state.cacheHits+=1;
+        log("Reused verified cached asset",entry.path);
+        return file;
+      }catch(error){
+        warn("Cached bundle "+entry.path+" failed verification; discarding it.",error);
+        await cacheDelete(cacheKey);
+      }
+    }
     log("Downloading",entry.path);
-    return fetchWithRetry(url,async response=>{
+    const file=await fetchWithRetry(url,async response=>{
       const source=await response.text();
-      const trimmed=source.trimStart().toLowerCase();
-      const encoder=getUtf8Encoder();
-      if(!encoder)throw new Error("UTF-8 encoding is unavailable in this browser context; cannot verify "+entry.path+" size.");
-      const byteLength=encoder.encode(source).length;
-      if(byteLength!==entry.bytes)throw loaderError("integrity",entry.path+" size "+byteLength+" does not match manifest size "+entry.bytes+".");
-      if(source.length<MIN_SOURCE_LENGTH)throw loaderError("integrity",entry.path+" is unexpectedly small ("+source.length+" characters).");
-      if(trimmed.startsWith("<!doctype html")||trimmed.startsWith("<html"))throw loaderError("integrity",entry.path+" returned HTML instead of JavaScript.");
-      if(!source.includes("(() =>"))throw loaderError("integrity",entry.path+" did not contain the expected IIFE module wrapper.");
-      const actualHash=await sha256Hex(source);
-      if(actualHash.toLowerCase()!==entry.sha256.toLowerCase())throw loaderError("integrity",entry.path+" failed SHA-256 integrity verification.");
-      return {path:entry.path,url,source};
-    },entry.path);
+      return verifyBundleSource(source,entry,url);
+    },entry.path,{cacheMode:pinned?"default":"no-store"});
+    state.cacheMisses+=1;
+    await cacheWrite(cacheKey,file.source,"text/javascript;charset=utf-8");
+    return file;
+  }
+  async function downloadAsset(entry,ref,stamp){
+    const pinned=ref!==CHANNEL;
+    const url=RAW_BASE+"/"+ref+"/"+entry.path+(pinned?"":"?puppetFresh="+stamp+"-asset");
+    const cacheKey=cacheKeyFor(entry);
+    const cachedBytes=await cacheReadBytes(cacheKey);
+    if(cachedBytes){
+      try{
+        const bytes=await verifyAssetBytes(cachedBytes,entry);
+        state.cacheHits+=1;
+        log("Reused verified cached asset",entry.path);
+        return bytes;
+      }catch(error){
+        warn("Cached asset "+entry.path+" failed verification; discarding it.",error);
+        await cacheDelete(cacheKey);
+      }
+    }
+    log("Downloading",entry.path);
+    const bytes=await fetchWithRetry(url,async response=>{
+      const buffer=await response.arrayBuffer();
+      return verifyAssetBytes(new Uint8Array(buffer),entry);
+    },entry.path,{cacheMode:pinned?"default":"no-store"});
+    state.cacheMisses+=1;
+    await cacheWrite(cacheKey,bytes,ASSET_MIME[entry.path]||"application/octet-stream");
+    return bytes;
+  }
+  function createAssetUrl(bytes,path){
+    const view=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);
+    const mime=ASSET_MIME[path]||"application/octet-stream";
+    try{
+      if(typeof ROOT.Blob==="function"&&ROOT.URL&&typeof ROOT.URL.createObjectURL==="function"){
+        return ROOT.URL.createObjectURL(new ROOT.Blob([view],{type:mime}));
+      }
+    }catch(error){warn("Could not create a blob URL for the branding asset.",error);}
+    const btoaFn=ROOT.btoa||(typeof btoa==="function"?btoa:null);
+    if(typeof btoaFn!=="function")throw loaderError("initialisation","Branding asset URL creation is unavailable in this browser context.");
+    let binary="";
+    const chunk=0x8000;
+    for(let index=0;index<view.length;index+=chunk)binary+=String.fromCharCode.apply(null,view.subarray(index,index+chunk));
+    return "data:"+mime+";base64,"+btoaFn(binary);
   }
 
-  const deferred={manifest:null,ref:null,stamp:null,nonce:"",promise:null,status:"idle",error:null,permanentFailure:false,loadedPaths:[]};
+  const deferred={manifest:null,ref:null,stamp:null,nonce:"",loadedPaths:[],brandingUrl:null,optional:new Map()};
+  function optionalRecord(path){
+    if(!deferred.optional.has(path))deferred.optional.set(path,{status:"idle",promise:null,permanentFailure:false,error:null});
+    return deferred.optional.get(path);
+  }
+  function refreshOptionalState(){
+    let anyLoading=false,permanent=false,error=null;
+    const allLoaded=OPTIONAL_BUNDLES.every(path=>optionalRecord(path).status==="loaded");
+    for(const path of OPTIONAL_BUNDLES){
+      const record=optionalRecord(path);
+      if(record.status==="loading")anyLoading=true;
+      if(record.permanentFailure){permanent=true;if(!error&&record.error)error=record.error;}
+    }
+    if(permanent)state.optionalStatus="failed";
+    else if(allLoaded)state.optionalStatus="loaded";
+    else if(anyLoading)state.optionalStatus="loading";
+    else state.optionalStatus="idle";
+    state.optionalError=error?String(error.message||error):null;
+  }
+  async function prepareBrandingAsset(){
+    if(deferred.brandingUrl)return deferred.brandingUrl;
+    const assetEntry=deferred.manifest.assets.find(entry=>entry.path===ALLOWED_ASSETS[0]);
+    if(!assetEntry)throw loaderError("manifest","Branding asset is missing from the manifest.");
+    const bytes=await downloadAsset(assetEntry,deferred.ref,deferred.stamp);
+    const url=createAssetUrl(bytes,assetEntry.path);
+    ROOT.PuppetClientBrandingAsset=Object.freeze({asset:"puppetlogo.png",path:assetEntry.path,mime:ASSET_MIME[assetEntry.path]||"image/png",url});
+    deferred.brandingUrl=url;
+    return url;
+  }
 
   async function downloadBundles(manifest,ref,stamp){
     // Validate every required bundle before executing any application code.
@@ -257,48 +446,75 @@
     return files;
   }
 
-  async function loadOptionalBundles(){
-    if(!deferred.manifest)throw loaderError("initialisation","Deferred UI bundles are not available until the application has started.");
-    if(deferred.status==="loaded")return {loaded:true,paths:[...deferred.loadedPaths]};
-    if(deferred.permanentFailure)throw loaderError("execution","A deferred UI bundle failed during execution. Reload the page to retry safely.");
-    if(deferred.promise)return deferred.promise;
-    deferred.status="loading";
-    state.optionalStatus="loading";
-    deferred.promise=(async()=>{
+  function loadOptionalPath(path){
+    if(!deferred.manifest)return Promise.reject(loaderError("initialisation","Deferred UI bundles are not available until the application has started."));
+    if(!OPTIONAL_BUNDLES.includes(path))return Promise.reject(loaderError("manifest","Bundle is not an optional UI bundle: "+path+"."));
+    const record=optionalRecord(path);
+    if(record.status==="loaded"){
+      return Promise.resolve({loaded:true,path,url:path===BRANDING_BUNDLE?deferred.brandingUrl:undefined});
+    }
+    if(record.permanentFailure){
+      return Promise.reject(loaderError("execution","A deferred UI bundle failed and cannot be retried safely. Reload the page to retry safely."));
+    }
+    if(record.promise)return record.promise;
+    record.status="loading";record.error=null;
+    refreshOptionalState();
+    record.promise=(async()=>{
       try{
-        const entries=OPTIONAL_BUNDLES.map(path=>{
-          const entry=deferred.manifest.bundles.find(item=>item.path===path);
-          if(!entry)throw loaderError("manifest","Deferred bundle is missing from the manifest: "+path+".");
-          return entry;
-        });
-        const files=await Promise.all(entries.map(entry=>downloadBundle(entry,deferred.ref,deferred.stamp)));
-        for(const file of files){
-          await executeSource(file,deferred.nonce);
-          deferred.loadedPaths.push(file.path);
-          state.executed+=1;
-          log("Loaded deferred UI bundle",file.path,"("+state.executed+"/"+ALLOWED_BUNDLES.length+").");
-        }
-        deferred.status="loaded";deferred.error=null;deferred.promise=null;state.optionalStatus="loaded";state.optionalError=null;
-        return {loaded:true,paths:[...deferred.loadedPaths]};
+        const entry=deferred.manifest.bundles.find(item=>item.path===path);
+        if(!entry)throw loaderError("manifest","Deferred bundle is missing from the manifest: "+path+".");
+        const file=await downloadBundle(entry,deferred.ref,deferred.stamp);
+        if(path===BRANDING_BUNDLE)await prepareBrandingAsset();
+        await executeSource(file,deferred.nonce);
+        record.status="loaded";record.promise=null;record.error=null;
+        if(!deferred.loadedPaths.includes(path))deferred.loadedPaths.push(path);
+        state.executed+=1;
+        refreshOptionalState();
+        log("Loaded deferred bundle",path,"("+state.executed+"/"+ALLOWED_BUNDLES.length+").");
+        return {loaded:true,path,url:path===BRANDING_BUNDLE?deferred.brandingUrl:undefined};
       }catch(error){
-        deferred.promise=null;
-        deferred.error=error;
-        state.optionalError=String(error&&error.message||error);
-        if(error&&["execution","integrity","manifest","compatibility"].includes(error.category)){
-          deferred.status="failed";deferred.permanentFailure=true;state.optionalStatus="failed";
-        }else{
-          deferred.status="idle";state.optionalStatus="deferred";
-        }
+        record.promise=null;
+        record.error=error;
+        const permanent=!!error&&["execution","integrity","manifest","compatibility","unsupported"].includes(error.category);
+        if(permanent){record.status="failed";record.permanentFailure=true;}
+        else{record.status="idle";}
+        refreshOptionalState();
         warn("Deferred UI bundle could not load; core features remain active.",error);
         throw error;
       }
     })();
-    return deferred.promise;
+    return record.promise;
+  }
+
+  async function loadOptionalBundles(){
+    if(!deferred.manifest)throw loaderError("initialisation","Deferred UI bundles are not available until the application has started.");
+    const results=await Promise.allSettled(OPTIONAL_BUNDLES.map(path=>loadOptionalPath(path)));
+    const failed=results.find(result=>result.status==="rejected");
+    if(failed)throw failed.reason;
+    return {loaded:true,paths:[...deferred.loadedPaths]};
+  }
+  async function loadBranding(){
+    const result=await loadOptionalPath(BRANDING_BUNDLE);
+    return {loaded:true,path:BRANDING_BUNDLE,url:result.url||deferred.brandingUrl};
+  }
+  async function loadControl(controlId){
+    const key=String(controlId==null?"":controlId);
+    const path=Object.prototype.hasOwnProperty.call(CONTROL_BUNDLES,key)?CONTROL_BUNDLES[key]:null;
+    if(!path)throw loaderError("manifest","Unknown control module: "+key+".");
+    const result=await loadOptionalPath(path);
+    return {loaded:true,path:result.path};
+  }
+  async function preloadControl(controlId){
+    try{return await loadControl(controlId);}
+    catch(error){return {loaded:false,error:String(error&&error.message||error)};}
   }
 
   ROOT.PuppetClientRuntime=Object.freeze({
     loadOptionalBundles,
-    getOptionalState:()=>({status:deferred.status,loadedPaths:[...deferred.loadedPaths],error:deferred.error?String(deferred.error.message||deferred.error):null})
+    loadBranding,
+    loadControl,
+    preloadControl,
+    getOptionalState:()=>({status:state.optionalStatus,loadedPaths:[...deferred.loadedPaths],error:state.optionalError})
   });
 
   function findNonce(){
@@ -714,6 +930,7 @@
     await waitForDocumentBody();
     log("document.body is ready.");
 
+    state.cacheAvailable=getCacheStorage()!==null;
     state.status="resolving";
     const ref=await resolveChannelCommit();
     state.commit=ref;
@@ -722,7 +939,7 @@
     if(nonce)log("A page CSP nonce was found; using nonce-authorised inline execution where permitted.");
     else log("No page CSP nonce found; using Blob or cache-busted external-script execution.");
 
-    const manifest=await fetchManifest(ref,stamp);
+    const manifest=await loadValidatedManifest(ref,stamp);
     deferred.manifest=manifest;deferred.ref=ref;deferred.stamp=stamp;deferred.nonce=nonce;
     state.buildId=manifest.buildId;
     state.version=manifest.version;

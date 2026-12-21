@@ -25,6 +25,12 @@
     return node;
   }
 
+  function setText(node, value) {
+    if (!node) return;
+    const next = value == null ? "" : String(value);
+    if (node.textContent !== next) node.textContent = next;
+  }
+
   function finiteNumber(value) {
     if (value === null || value === undefined || value === "") return null;
     const n = Number(value);
@@ -90,6 +96,8 @@
   const participants = new Map();
   const resolvedIds = [];
   let refreshQueued = false;
+  let lastStackClass = "";
+  let visibilityHandler = null;
 
   function pruneResolved() {
     while (resolvedIds.length > MAX_RESOLVED_IDS) resolvedIds.shift();
@@ -247,7 +255,11 @@
       const tether = document.getElementById("pc-tether-popup");
       tetherVisible = !!(tether && tether.hidden !== true);
     } catch {}
-    root.className = "pc-orgasm-popup" + (tetherVisible ? " stacked" : "");
+    const nextClass = "pc-orgasm-popup" + (tetherVisible ? " stacked" : "");
+    if (lastStackClass !== nextClass) {
+      lastStackClass = nextClass;
+      root.className = nextClass;
+    }
   }
 
   function setHidden(hidden) {
@@ -339,8 +351,8 @@
     updateStacking();
     setHidden(false);
     if (errorNode) {
-      errorNode.textContent = errorText || "";
-      errorNode.hidden = !errorText;
+      setText(errorNode, errorText || "");
+      if (errorNode.hidden !== !errorText) errorNode.hidden = !errorText;
     }
     const now = Date.now();
     const expired = candidate.expiresAt !== null && candidate.expiresAt <= now;
@@ -357,11 +369,11 @@
     if (countdownNode) {
       if (candidate.expiresAt !== null) {
         const remaining = candidate.expiresAt - now;
-        countdownNode.textContent = busy
+        setText(countdownNode, busy
           ? "Sending your decision… Expires in " + formatRemaining(remaining)
-          : "Expires in " + formatRemaining(remaining);
+          : "Expires in " + formatRemaining(remaining));
       } else {
-        countdownNode.textContent = busy ? "Sending your decision…" : "Waiting for your decision.";
+        setText(countdownNode, busy ? "Sending your decision…" : "Waiting for your decision.");
       }
     }
     refreshDecisionState();
@@ -370,10 +382,10 @@
   function refreshDecisionState() {
     if (!acceptButton || !denyButton) return;
     const disabled = busy === true;
-    acceptButton.disabled = disabled;
-    denyButton.disabled = disabled;
-    acceptButton.textContent = busy && decisionRecord && decisionRecord.decision === "accept" ? "Accepting…" : "Accept";
-    denyButton.textContent = busy && decisionRecord && decisionRecord.decision === "deny" ? "Denying…" : "Deny";
+    if (acceptButton.disabled !== disabled) acceptButton.disabled = disabled;
+    if (denyButton.disabled !== disabled) denyButton.disabled = disabled;
+    setText(acceptButton, busy && decisionRecord && decisionRecord.decision === "accept" ? "Accepting…" : "Accept");
+    setText(denyButton, busy && decisionRecord && decisionRecord.decision === "deny" ? "Denying…" : "Deny");
   }
 
   function sendDecision(decision) {
@@ -559,6 +571,7 @@
         render();
         return;
       }
+      if (ROOT.document && ROOT.document.hidden === true) return;
       updateStacking();
       render();
     }, 1000);
@@ -575,6 +588,10 @@
     offResponse = null;
     offSelection = null;
     stopTicker();
+    if (visibilityHandler && ROOT.document && typeof ROOT.document.removeEventListener === "function") {
+      try { ROOT.document.removeEventListener("visibilitychange", visibilityHandler); } catch {}
+    }
+    visibilityHandler = null;
     participants.clear();
     current = null;
     busy = false;
@@ -616,6 +633,14 @@
   });
 
   scanAll();
+  if (ROOT.document && typeof ROOT.document.addEventListener === "function") {
+    visibilityHandler = () => {
+      if (stopped) return;
+      if (ROOT.document && ROOT.document.hidden === true) return;
+      render();
+    };
+    ROOT.document.addEventListener("visibilitychange", visibilityHandler);
+  }
   if (typeof ROOT.addEventListener === "function") {
     try { ROOT.addEventListener("pagehide", stop, { once: true }); } catch {}
   }
