@@ -308,8 +308,8 @@
         node.style.cssText =
           "position:fixed;left:50%;top:16px;transform:translateX(-50%);" +
           "z-index:" + (POPUP_Z + 2) + ";max-width:min(420px,92vw);box-sizing:border-box;" +
-          "background:linear-gradient(180deg,#2e1a2d,#1f1321);color:#f7eff9;border:1px solid #b24b82;border-radius:10px;" +
-          "padding:10px 14px;box-shadow:0 10px 24px rgba(6,3,10,.55),inset 0 1px 0 rgba(252,225,238,.07);" +
+          "background:linear-gradient(180deg,#292031,#1b1422);color:#f3eef5;border:1px solid #bd5f8d;border-radius:10px;" +
+          "padding:10px 14px;box-shadow:0 10px 24px rgba(5,3,10,.58),inset 0 1px 0 rgba(251,220,233,.07);" +
           "font:600 12px/1.45 system-ui,sans-serif;";
         doc.body.appendChild(node);
         noticeEl = node;
@@ -330,10 +330,10 @@
         button.className = "pc-button" + (primary ? " pc-button--primary" : "");
         button.textContent = label;
         button.style.cssText =
-          "appearance:none;border:1px solid " + (primary ? "#a32e69" : "#876795") + ";" +
-          "background:" + (primary ? "linear-gradient(180deg,#b63777,#9c2c65)" : "linear-gradient(180deg,#281727,#1f1321)") + ";" +
-          "color:" + (primary ? "#fffafc" : "#f7eff9") + ";" +
-          "font:600 12px/1.2 system-ui,sans-serif;padding:9px 14px;min-height:36px;border-radius:8px;cursor:pointer;box-shadow:" + (primary ? "inset 0 1px 0 rgba(255,235,245,.24),0 4px 12px rgba(122,35,82,.45)" : "inset 0 1px 0 rgba(252,225,238,.07)") + ";";
+          "appearance:none;border:1px solid " + (primary ? "#a12366" : "#8f819a") + ";" +
+          "background:" + (primary ? "linear-gradient(180deg,#b42e75,#99265f)" : "linear-gradient(180deg,#231b2b,#1b1422)") + ";" +
+          "color:" + (primary ? "#fffafc" : "#f3eef5") + ";" +
+          "font:600 12px/1.2 system-ui,sans-serif;padding:9px 14px;min-height:36px;border-radius:8px;cursor:pointer;box-shadow:" + (primary ? "inset 0 1px 0 rgba(251,220,233,.24),0 4px 12px rgba(118,24,77,.42)" : "inset 0 1px 0 rgba(251,220,233,.07)") + ";";
         button.style.transition = "background .12s ease,border-color .12s ease,color .12s ease,box-shadow .12s ease,transform .12s ease";
         button.addEventListener("click", handler);
         return button;
@@ -364,27 +364,27 @@
           ";transform:translate(-50%,-50%);" +
           "z-index:" + (POPUP_Z + 1) + ";width:min(360px,92vw);box-sizing:border-box;" +
           "max-height:" + (stacked ? "calc(50vh - 150px)" : "88vh") + ";overflow:auto;" +
-          "background:linear-gradient(180deg,#2e1a2d,#1f1321);color:#f7eff9;border:1px solid #b24b82;border-radius:14px;" +
-          "padding:18px;box-shadow:0 18px 48px rgba(4,2,7,.72),0 6px 22px rgba(4,2,7,.5),inset 0 1px 0 rgba(252,225,238,.07);" +
+          "background:linear-gradient(180deg,#292031,#1b1422);color:#f3eef5;border:1px solid #bd5f8d;border-radius:14px;" +
+          "padding:18px;box-shadow:0 18px 48px rgba(5,3,10,.74),0 6px 22px rgba(5,3,10,.5),inset 0 1px 0 rgba(251,220,233,.07);" +
           "font:13px/1.45 system-ui,sans-serif;";
 
         const kicker = doc.createElement("div");
         kicker.textContent = "ORGASM CONTROLLER";
         kicker.style.cssText =
-          "font-size:10.5px;letter-spacing:.1em;font-weight:600;color:#e28fb7;margin-bottom:5px;text-transform:uppercase;";
+          "font-size:10.5px;letter-spacing:.1em;font-weight:600;color:#df97b6;margin-bottom:5px;text-transform:uppercase;";
         const title = doc.createElement("div");
         title.textContent = "Orgasm requested";
-        title.style.cssText = "font-size:17px;font-weight:700;letter-spacing:-.012em;line-height:1.3;color:#f7eff9;margin-bottom:6px;";
+        title.style.cssText = "font-size:17px;font-weight:700;letter-spacing:-.012em;line-height:1.3;color:#f3eef5;margin-bottom:6px;";
         const message = doc.createElement("p");
         message.textContent = isPuppetAsks
           ? "An orgasm was requested. Ask your Puppeteer for permission, or deny it."
           : "Your Puppeteer requested an orgasm. Accept or deny it.";
-        message.style.cssText = "margin:0 0 8px;font-size:12.5px;line-height:1.5;color:#d8cadd;";
+        message.style.cssText = "margin:0 0 8px;font-size:12.5px;line-height:1.5;color:#d4ccd8;";
         const expiry = doc.createElement("p");
         expiry.textContent = "This request expires in " +
           Math.round(SHARED.LIMITS.PERMISSION_TIMEOUT_MS / 1000) +
           " seconds without an answer.";
-        expiry.style.cssText = "margin:0 0 14px;font-size:11.5px;line-height:1.5;color:#b3a2b2;";
+        expiry.style.cssText = "margin:0 0 14px;font-size:11.5px;line-height:1.5;color:#ada5b3;";
         const actions = doc.createElement("div");
         actions.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;";
 
@@ -429,11 +429,11 @@
           ".pc-orgasm-exec-popup{animation:pc-orgasm-exec-in 120ms ease-out}" +
           "@keyframes pc-orgasm-exec-in{from{opacity:0}to{opacity:1}}" +
           ".pc-orgasm-exec-popup .pc-button{transition:background .12s ease,border-color .12s ease,color .12s ease,box-shadow .12s ease,transform .12s ease}" +
-          ".pc-orgasm-exec-popup .pc-button:hover:not(:disabled){border-color:#876795!important;background:linear-gradient(180deg,#301e2f,#281727)!important;box-shadow:inset 0 1px 0 rgba(252,225,238,.07)!important}" +
-          ".pc-orgasm-exec-popup .pc-button--primary:hover:not(:disabled){border-color:#c44183!important;background:linear-gradient(180deg,#c44183,#a32e69)!important;box-shadow:inset 0 1px 0 rgba(255,235,245,.24),0 4px 12px rgba(122,35,82,.45)!important}" +
-          ".pc-orgasm-exec-popup .pc-button:active:not(:disabled){transform:translateY(1px)!important;background:linear-gradient(180deg,#281727,#1f1321)!important;box-shadow:inset 0 1px 3px rgba(5,2,9,.4)!important}" +
-          ".pc-orgasm-exec-popup .pc-button--primary:active:not(:disabled){background:linear-gradient(180deg,#a32e69,#8b2558)!important;box-shadow:inset 0 2px 3px rgba(90,20,55,.45)!important}" +
-          ".pc-orgasm-exec-popup .pc-button:disabled{opacity:1!important;cursor:not-allowed!important;background:linear-gradient(180deg,#281727,#1f1321)!important;border-color:#38273f!important;color:#b3a2b2!important;box-shadow:none!important}" +
+          ".pc-orgasm-exec-popup .pc-button:hover:not(:disabled){border-color:#8f819a!important;background:linear-gradient(180deg,#2c2335,#231b2b)!important;box-shadow:inset 0 1px 0 rgba(251,220,233,.07)!important}" +
+          ".pc-orgasm-exec-popup .pc-button--primary:hover:not(:disabled){border-color:#ba337c!important;background:linear-gradient(180deg,#ba337c,#a02a69)!important;box-shadow:inset 0 1px 0 rgba(251,220,233,.24),0 4px 12px rgba(118,24,77,.42)!important}" +
+          ".pc-orgasm-exec-popup .pc-button:active:not(:disabled){transform:translateY(1px)!important;background:linear-gradient(180deg,#231b2b,#1b1422)!important;box-shadow:inset 0 1px 3px rgba(5,3,10,.4)!important}" +
+          ".pc-orgasm-exec-popup .pc-button--primary:active:not(:disabled){background:linear-gradient(180deg,#99265f,#76184d)!important;box-shadow:inset 0 2px 3px rgba(5,3,10,.4)!important}" +
+          ".pc-orgasm-exec-popup .pc-button:disabled{opacity:1!important;cursor:not-allowed!important;background:linear-gradient(180deg,#231b2b,#1b1422)!important;border-color:#3f3449!important;color:#877e8f!important;box-shadow:none!important}" +
           "@media(prefers-reduced-motion:reduce){.pc-orgasm-exec-popup{animation:none}.pc-orgasm-exec-popup .pc-button{transition:none!important}.pc-orgasm-exec-popup .pc-button:active:not(:disabled){transform:none!important}}";
         const styleHost = doc.head || doc.documentElement || doc.body;
         if (styleHost) {

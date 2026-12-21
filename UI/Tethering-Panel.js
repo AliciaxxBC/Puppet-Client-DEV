@@ -245,7 +245,7 @@
         styleNode = make("style");
         styleNode.id = POPUP_STYLE_ID;
         styleNode.textContent = `
-          .pc-tether-popup{position:fixed;z-index:${POPUP_Z};left:50%;top:50%;transform:translate(-50%,-50%);width:min(360px,calc(100vw - 32px));max-height:88vh;overflow:auto;box-sizing:border-box;background:linear-gradient(180deg,var(--pc-surface-elevated),var(--pc-surface-1));color:var(--pc-text);border:1px solid var(--pc-border-accent);border-radius:var(--pc-radius-lg);padding:20px;box-shadow:0 0 0 100vmax rgba(6,3,10,.62),var(--pc-shadow-dialog),inset 0 1px 0 var(--pc-highlight);font:13px/1.45 var(--pc-font);animation:pc-pop-in 140ms ease-out}
+          .pc-tether-popup{position:fixed;z-index:${POPUP_Z};left:50%;top:50%;transform:translate(-50%,-50%);width:min(360px,calc(100vw - 32px));max-height:88vh;overflow:auto;box-sizing:border-box;background:linear-gradient(180deg,var(--pc-surface-elevated),var(--pc-surface-1));color:var(--pc-text);border:1px solid var(--pc-border-accent);border-radius:var(--pc-radius-lg);padding:20px;box-shadow:0 0 0 100vmax var(--pc-scrim),var(--pc-shadow-dialog),inset 0 1px 0 var(--pc-highlight);font:13px/1.45 var(--pc-font);animation:pc-pop-in 140ms ease-out}
           .pc-tether-popup:focus{outline:none}
           .pc-tether-popup[hidden]{display:none}
           .pc-tether-popup *{box-sizing:border-box}
@@ -549,10 +549,10 @@
       .pc-tether-notice[hidden]{display:none}
       .pc-tether-main{display:grid;gap:12px;min-width:0}
       .pc-tether-section{background:var(--pc-card-bg);border:1px solid var(--pc-border);border-radius:var(--pc-radius-md);padding:14px 16px;box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.04);min-width:0}
-      .pc-tether-main > .pc-tether-section:first-child{background:radial-gradient(110% 120% at 0% 0%,rgba(var(--pc-accent-rgb),.12),transparent 62%),var(--pc-card-bg);border-color:var(--pc-border-strong);box-shadow:var(--pc-shadow-card),inset 0 1px 0 var(--pc-highlight)}
+      .pc-tether-main > .pc-tether-section:first-child{background:radial-gradient(110% 120% at 0% 0%,rgba(var(--pc-accent-rgb),.08),transparent 62%),var(--pc-card-bg);border-color:var(--pc-border-strong);box-shadow:var(--pc-shadow-card),inset 0 1px 0 var(--pc-highlight)}
       .pc-tether-main > .pc-tether-section + .pc-tether-section{border:0;border-top:1px solid var(--pc-border);border-radius:0;background:transparent;box-shadow:none;padding:14px 16px 0}
       .pc-tether-section > h3{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:var(--pc-text);letter-spacing:0;margin:0 0 8px;line-height:1.3}
-      .pc-tether-section > h3::before{content:"";flex:0 0 auto;width:3px;height:12px;border-radius:2px;background:linear-gradient(180deg,var(--pc-accent-text),var(--pc-accent));box-shadow:0 0 0 1px rgba(var(--pc-soft-rgb),.05)}
+      .pc-tether-section > h3::before{content:"";flex:0 0 auto;width:3px;height:12px;border-radius:2px;background:var(--pc-border-strong);box-shadow:none}
       .pc-tether-main > .pc-tether-section + .pc-tether-section > h3{font-size:12.5px;font-weight:600;color:var(--pc-text-2);letter-spacing:.005em}
       .pc-tether-main > .pc-tether-section + .pc-tether-section > h3::before{display:none}
       .pc-tether-section-note{font-size:11.5px;line-height:1.5;color:var(--pc-text-3);margin:0 0 12px 10px;max-width:62ch}
@@ -575,15 +575,15 @@
       .pc-tether-safety{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:2px}
       #pc-puppeteer .pc-tether-safety .pc-button{min-height:34px}
       .pc-tether-perm-wrap{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
-      #pc-puppeteer .pc-button.pc-tether-perm-toggle.locked{opacity:1;border-color:var(--pc-border);background:var(--pc-surface-1);color:var(--pc-text-3);cursor:not-allowed;box-shadow:none}
+      #pc-puppeteer .pc-button.pc-tether-perm-toggle.locked{opacity:1;border-color:var(--pc-border);background:var(--pc-surface-1);color:var(--pc-text-disabled);cursor:not-allowed;box-shadow:none}
       .pc-tether-perm-state{font-size:11.5px}
-      #pc-puppeteer .pc-tether .pc-button:disabled:not(.locked):not(.pc-tether-safeword-block){opacity:1;background:var(--pc-surface-1);border-color:var(--pc-border);color:var(--pc-text-3);box-shadow:none}
+      #pc-puppeteer .pc-tether .pc-button:disabled:not(.locked):not(.pc-tether-safeword-block){opacity:1;background:var(--pc-surface-1);border-color:var(--pc-border);color:var(--pc-text-disabled);box-shadow:none}
       #pc-puppeteer .pc-tether .pc-button[aria-pressed="true"]:not(.locked):not(.pc-button--primary){background:var(--pc-selected-bg);border-color:var(--pc-border-accent);color:var(--pc-accent-soft);box-shadow:inset 0 1px 0 var(--pc-highlight)}
       #pc-puppeteer .pc-tether-actions .pc-button[aria-pressed="true"]:not(.locked):not(.pc-button--primary){box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight)}
-      #pc-puppeteer .pc-tether .pc-button[aria-pressed="true"]:not(.locked):not(.pc-button--primary):hover:not(:disabled){background:linear-gradient(180deg,rgba(var(--pc-accent-rgb),.22),var(--pc-selected-to));border-color:var(--pc-border-accent);color:var(--pc-accent-soft)}
+      #pc-puppeteer .pc-tether .pc-button[aria-pressed="true"]:not(.locked):not(.pc-button--primary):hover:not(:disabled){background:linear-gradient(180deg,var(--pc-selected-hover-from),var(--pc-selected-to));border-color:var(--pc-border-accent);color:var(--pc-accent-soft)}
       .pc-tether-restriction-note{margin-top:10px}
       .pc-tether-restriction-error{color:var(--pc-danger)}
-      #pc-puppeteer .pc-button.pc-button--danger.pc-tether-safeword-block{opacity:1;border-color:var(--pc-danger-border);background:var(--pc-surface-2);color:var(--pc-text-3);cursor:not-allowed;box-shadow:none}
+      #pc-puppeteer .pc-button.pc-button--danger.pc-tether-safeword-block{opacity:1;border-color:var(--pc-border);background:var(--pc-surface-1);color:var(--pc-text-disabled);cursor:not-allowed;box-shadow:none}
       .pc-tether-sub{margin-top:12px;padding:10px 12px;border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);background:var(--pc-well)}
       .pc-tether-sub h3{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--pc-text-3);margin:0 0 6px}
       .pc-tether-sub .pc-tether-name{font-size:13px}

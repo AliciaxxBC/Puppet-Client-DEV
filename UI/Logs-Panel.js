@@ -102,19 +102,19 @@
       .pc-logs-heading{font-size:20px;font-weight:700;letter-spacing:-.01em;color:var(--pc-text);margin:0;line-height:1.25}
       .pc-logs-intro{color:var(--pc-text-3);font-size:12px;line-height:1.5;margin:0}
       .pc-logs-controls{display:grid;gap:6px;min-width:0}
-      .pc-logs-controls.pc-card,.pc-logs-participant.pc-card{padding:10px 12px;margin:0;background:var(--pc-well);border-color:var(--pc-border);box-shadow:inset 0 1px 2px rgba(0,0,0,.22)}
+      .pc-logs-controls.pc-card,.pc-logs-participant.pc-card{padding:10px 12px;margin:0;background:var(--pc-well);border-color:var(--pc-border);box-shadow:inset 0 1px 2px rgba(var(--pc-ink-rgb),.24)}
       .pc-logs-label{font-size:12px;font-weight:600;color:var(--pc-text-2);line-height:1.35}
       .pc-logs-select{width:100%}
       .pc-logs-participant{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;min-width:0}
       .pc-logs-participant-info{display:grid;gap:2px;min-width:0}
       .pc-logs-participant-name{font-size:13.5px;font-weight:600;color:var(--pc-text);overflow-wrap:anywhere;line-height:1.35}
       .pc-logs-participant-meta{font-size:12px;color:var(--pc-text-2);line-height:1.45;margin:0;overflow-wrap:anywhere}
-      .pc-logs-connection{font-size:12px;line-height:1.5;color:var(--pc-text-2);margin:0;padding:9px 12px;background:var(--pc-well);border:1px solid var(--pc-border);border-left:3px solid var(--pc-border-accent);border-radius:var(--pc-radius-sm);box-shadow:inset 0 1px 2px rgba(0,0,0,.28);overflow-wrap:anywhere}
+      .pc-logs-connection{font-size:12px;line-height:1.5;color:var(--pc-text-2);margin:0;padding:9px 12px;background:var(--pc-well);border:1px solid var(--pc-border);border-left:3px solid var(--pc-border-strong);border-radius:var(--pc-radius-sm);box-shadow:inset 0 1px 2px rgba(var(--pc-ink-rgb),.28);overflow-wrap:anywhere}
       .pc-logs-body{display:grid;gap:10px;min-width:0}
       .pc-logs-list{display:grid;gap:0;min-width:0;background:var(--pc-surface-1);border:1px solid var(--pc-border);border-radius:var(--pc-radius-md);box-shadow:var(--pc-shadow-card);overflow:hidden}
       .pc-logs-entry{position:relative;display:grid;gap:6px;padding:12px 14px 12px 16px;background:transparent;border:0;border-top:1px solid var(--pc-border);border-radius:0;box-shadow:none;min-width:0}
       .pc-logs-entry:first-child{border-top:0}
-      .pc-logs-entry::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:0 3px 3px 0;background:linear-gradient(180deg,var(--pc-accent-text),var(--pc-accent))}
+      .pc-logs-entry::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:0 3px 3px 0;background:linear-gradient(180deg,var(--pc-border-strong),var(--pc-border))}
       .pc-logs-entry:has(.pc-pill--danger)::before{background:linear-gradient(180deg,var(--pc-danger-soft),var(--pc-danger))}
       .pc-logs-entry:has(.pc-pill--warn)::before{background:linear-gradient(180deg,var(--pc-warning),var(--pc-warning-border))}
       .pc-logs-entry:has(.pc-pill--muted)::before{background:linear-gradient(180deg,var(--pc-border-strong),var(--pc-border))}
@@ -285,11 +285,7 @@
       const top = make("div", "pc-logs-entry-top");
       const tone = entry.outcome === "denied"
         ? "pc-pill--danger"
-        : entry.category === "safety"
-          ? "pc-pill--warn"
-          : entry.category === "control" || entry.category === "permission"
-            ? "pc-pill--accent"
-            : "pc-pill--muted";
+        : "pc-pill--muted";
       const category = make("span", "pc-pill " + tone,
         Log ? Log.categoryLabel(entry.category) : "Activity");
       const time = make("time", "pc-logs-time", formatTimestamp(entry.ts));

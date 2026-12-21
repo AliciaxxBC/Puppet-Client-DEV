@@ -182,7 +182,7 @@
     styleNode = make("style");
     styleNode.id = STYLE_ID;
     styleNode.textContent = `
-      .pc-orgasm-popup{position:fixed;z-index:${POPUP_Z};left:50%;top:50%;transform:translate(-50%,-50%);width:min(368px,calc(100vw - 32px));max-height:88vh;overflow:auto;box-sizing:border-box;background:linear-gradient(180deg,var(--pc-surface-elevated),var(--pc-surface-1));color:var(--pc-text);border:1px solid var(--pc-border-accent);border-radius:var(--pc-radius-lg);padding:20px;box-shadow:0 0 0 100vmax rgba(6,3,10,.62),var(--pc-shadow-dialog),inset 0 1px 0 var(--pc-highlight);font:13px/1.45 var(--pc-font);animation:pc-orgasm-pop-in 120ms ease-out}
+      .pc-orgasm-popup{position:fixed;z-index:${POPUP_Z};left:50%;top:50%;transform:translate(-50%,-50%);width:min(368px,calc(100vw - 32px));max-height:88vh;overflow:auto;box-sizing:border-box;background:linear-gradient(180deg,var(--pc-surface-elevated),var(--pc-surface-1));color:var(--pc-text);border:1px solid var(--pc-border-accent);border-radius:var(--pc-radius-lg);padding:20px;box-shadow:0 0 0 100vmax var(--pc-scrim),var(--pc-shadow-dialog),inset 0 1px 0 var(--pc-highlight);font:13px/1.45 var(--pc-font);animation:pc-orgasm-pop-in 120ms ease-out}
       .pc-orgasm-popup[hidden]{display:none}
       .pc-orgasm-popup:focus{outline:none}
       .pc-orgasm-popup.stacked{top:calc(50% + 170px);max-height:calc(50vh - 150px);width:min(340px,calc(100vw - 32px));box-shadow:var(--pc-shadow-dialog),inset 0 1px 0 var(--pc-highlight)}

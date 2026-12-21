@@ -143,13 +143,12 @@
       .pc-control-intro{color:var(--pc-text-3);font-size:12px;line-height:1.4;margin:0}
       .pc-control-head{display:flex;align-items:baseline;gap:8px;min-width:0;margin:0 0 6px}
       .pc-control-head .pc-control-intro{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-      .pc-control-target-panel{padding:8px 10px!important;margin:0 0 6px!important;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name pill" "meta pill";align-items:center;column-gap:10px;row-gap:1px;min-width:0;background:radial-gradient(120% 160% at 0% 0%,rgba(var(--pc-accent-rgb),.24),transparent 60%),linear-gradient(180deg,var(--pc-surface-2),var(--pc-surface-1));border:1px solid var(--pc-border-accent);border-radius:var(--pc-radius-md);box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight),var(--pc-shadow-card)}
+      .pc-control-target-panel{padding:8px 10px!important;margin:0 0 6px!important;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name pill" "meta pill";align-items:center;column-gap:10px;row-gap:1px;min-width:0;background:radial-gradient(120% 160% at 0% 0%,rgba(var(--pc-accent-rgb),.10),transparent 60%),linear-gradient(180deg,var(--pc-surface-2),var(--pc-surface-1));border:1px solid var(--pc-border-accent);border-radius:var(--pc-radius-md);box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight),var(--pc-shadow-card)}
       .pc-control-target-top{grid-area:pill;display:flex;align-items:center;gap:7px;margin:0;min-width:0}
       .pc-control-target-top .pc-kicker{display:none}
       .pc-control-target-name{grid-area:name;font-size:13px;font-weight:700;letter-spacing:-.01em;line-height:1.3;color:var(--pc-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
       .pc-control-target-meta{grid-area:meta;font-size:11.5px;line-height:1.4;color:var(--pc-text-2);margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-      .pc-control-target-panel{background:radial-gradient(120% 160% at 0% 0%,rgba(var(--pc-accent-rgb),.16),transparent 60%),linear-gradient(180deg,var(--pc-surface-2),var(--pc-surface-1))}
-      .pc-control-search{width:100%;min-height:var(--pc-control-h);box-sizing:border-box;background:var(--pc-well);color:var(--pc-text);border:1px solid var(--pc-border-strong);border-radius:var(--pc-radius-sm);padding:0 11px;font:12.5px/1.3 var(--pc-font);outline:none;margin:0 0 6px;box-shadow:inset 0 1px 2px rgba(0,0,0,.35);transition:border-color var(--pc-ease),box-shadow var(--pc-ease)}
+      .pc-control-search{width:100%;min-height:var(--pc-control-h);box-sizing:border-box;background:var(--pc-well);color:var(--pc-text);border:1px solid var(--pc-border-strong);border-radius:var(--pc-radius-sm);padding:0 11px;font:12.5px/1.3 var(--pc-font);outline:none;margin:0 0 6px;box-shadow:inset 0 1px 2px rgba(var(--pc-ink-rgb),.35);transition:border-color var(--pc-ease),box-shadow var(--pc-ease)}
       .pc-control-search:hover{border-color:var(--pc-border-accent)}
       .pc-control-search:focus{border-color:var(--pc-accent);box-shadow:var(--pc-ring)}
       .pc-control-search::placeholder{color:var(--pc-text-3);opacity:.9}
@@ -158,7 +157,7 @@
       .pc-control-card::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:2px;border-radius:0 2px 2px 0;background:linear-gradient(180deg,var(--pc-accent-text),var(--pc-accent));opacity:0;transition:opacity var(--pc-ease)}
       .pc-control-card:hover{background-color:var(--pc-surface-2);border-color:var(--pc-border-strong);box-shadow:var(--pc-shadow-card);transform:translateY(-1px)}
       .pc-control-card:hover::before,.pc-control-card:focus-visible::before{opacity:1}
-      .pc-control-card:active{background-color:var(--pc-surface-active);transform:none;box-shadow:inset 0 2px 4px rgba(10,3,12,.45)}
+      .pc-control-card:active{background-color:var(--pc-surface-active);transform:none;box-shadow:inset 0 2px 4px rgba(var(--pc-ink-rgb),.45)}
       .pc-control-card:focus-visible{outline:none;border-color:var(--pc-accent);box-shadow:var(--pc-ring)}
       .pc-control-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
       .pc-control-card-title{font-size:13.5px;font-weight:600;letter-spacing:-.005em;color:var(--pc-text);line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

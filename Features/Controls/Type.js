@@ -47,7 +47,7 @@
       .lt-toggle-row:has(.pc-toggle:checked) .lt-toggle-title{color:var(--pc-accent-soft)}
       .lt-toggle-row:has(.pc-toggle:disabled){cursor:not-allowed}
       .lt-toggle-row:has(.pc-toggle:disabled):hover{background:transparent}
-      .lt-toggle-row:has(.pc-toggle:disabled) .lt-toggle-title{color:var(--pc-text-3)}
+      .lt-toggle-row:has(.pc-toggle:disabled) .lt-toggle-title{color:var(--pc-text-disabled)}
       .lt-toggle-copy{display:grid;gap:2px;min-width:0}
       .lt-toggle-title{font-size:12.5px;font-weight:600;color:var(--pc-text);line-height:1.35;transition:color var(--pc-ease)}
       .lt-toggle-description{font-size:11.5px;color:var(--pc-text-3);line-height:1.45}
