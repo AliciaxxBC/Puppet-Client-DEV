@@ -380,6 +380,25 @@ test("puppet command routing cache returns first registration and invalidates on
   puppet.stop();
 });
 
+test("visual effects shared rendering stays pure and their control workspaces stay lazy", () => {
+  const config = require("../scripts/build-config.js");
+  for (const id of ["distortion", "tunnel-vision"]) {
+    const bundlePath = config.CONTROL_BUNDLES[id];
+    assert.ok(bundlePath, "missing control bundle: " + id);
+    assert.equal(config.OPTIONAL_BUNDLES.includes(bundlePath), true, id + " control bundle must remain optional");
+    assert.equal(config.REQUIRED_BUNDLES.includes(bundlePath), false, id + " control bundle must not load at startup");
+    assert.ok(config.BUNDLES[bundlePath].some(file => file.startsWith("Features/Controls/")));
+  }
+  const runtime2 = config.BUNDLES["dist/Puppet-Client.runtime-2.js"];
+  assert.ok(runtime2.includes("Features/Visual-Effects-UI.js"), "shared visual UI helper loads once with runtime-2");
+  const shared = read("Features/Visual-Effects-Shared.js");
+  assert.equal(/\bdocument\b/.test(shared), false, "shared visual model must stay free of DOM work");
+  assert.equal(/\beval\s*\(/.test(shared), false);
+  assert.equal(shared.includes("new Function"), false);
+  assert.ok(runtime2.indexOf("Features/Visual-Effects-Shared.js") < runtime2.indexOf("Features/Executors/Distortion.js"));
+  assert.ok(runtime2.indexOf("Features/Visual-Effects-Shared.js") < runtime2.indexOf("Features/Executors/Tunnel-Vision.js"));
+});
+
 test("bundle optimiser minifies without changing module behaviour", async () => {
   const source = [
     "/* first module */",

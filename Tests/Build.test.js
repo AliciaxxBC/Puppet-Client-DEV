@@ -83,6 +83,18 @@ const EXPECTED_CATALOGUE = [
     keywords: ["blindness", "blur", "blackout", "overlay", "opacity", "obscure", "screen", "timer", "countdown", "timed"]
   },
   {
+    id: "distortion",
+    title: "Distortion",
+    description: "Distort the Puppet's screen with visual interference effects.",
+    keywords: ["distortion", "visual", "chromatic", "aberration", "warp", "static", "noise", "glitch", "haze", "blur", "colour", "color", "vignette", "screen", "effect", "effects"]
+  },
+  {
+    id: "tunnel-vision",
+    title: "Tunnel Vision",
+    description: "Restrict the Puppet's view to a configurable vision area.",
+    keywords: ["tunnel", "vision", "tunnel vision", "mask", "radius", "cursor", "follow", "spotlight", "dark", "vignette", "screen", "view"]
+  },
+  {
     id: "type",
     title: "Type",
     description: "Send a private sentence the Puppet must type on screen.",
@@ -154,6 +166,20 @@ test("loader allow-list and build configuration cannot drift", () => {
   const controlPanelIndex = runtime2.indexOf("UI/Control-Panel.js");
   assert.ok(catalogueIndex >= 0, "the control catalogue must load with runtime-2");
   assert.ok(catalogueIndex < controlPanelIndex, "the control catalogue must load before the Control panel");
+  const visualSharedIndex = runtime2.indexOf("Features/Visual-Effects-Shared.js");
+  assert.ok(visualSharedIndex >= 0, "the visual effects shared model must load with runtime-2");
+  for (const executor of ["Features/Executors/Distortion.js", "Features/Executors/Tunnel-Vision.js"]) {
+    const executorIndex = runtime2.indexOf(executor);
+    assert.ok(executorIndex > visualSharedIndex, executor + " must load after the visual effects shared model");
+  }
+  const visualUiIndex = runtime2.indexOf("Features/Visual-Effects-UI.js");
+  assert.ok(visualUiIndex > visualSharedIndex, "the shared visual UI helper loads once after the shared model");
+  for (const controlId of ["distortion", "tunnel-vision"]) {
+    const bundlePath = config.CONTROL_BUNDLES[controlId];
+    assert.equal(config.OPTIONAL_BUNDLES.includes(bundlePath), true, controlId + " control bundle must stay lazy");
+    assert.equal(config.REQUIRED_BUNDLES.includes(bundlePath), false, controlId + " control bundle must not be eager");
+    assert.equal(config.BUNDLES[bundlePath].includes("Features/Visual-Effects-UI.js"), false, controlId + " must reuse the shared UI helper");
+  }
   assert.deepEqual([...config.BUNDLES[config.BRANDING_BUNDLE]], ["Core/Branding.js"]);
   assert.equal(Object.values(config.BUNDLES).flat().filter(file => file === "Core/Branding.js").length, 1);
 });

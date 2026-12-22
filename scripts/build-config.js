@@ -4,7 +4,7 @@ const path = require("node:path");
 
 const MANIFEST_VERSION = 2;
 const CHANNEL = "main";
-const MIN_LOADER_VERSION = "0.19.0";
+const MIN_LOADER_VERSION = "0.20.0";
 const RUNTIME_CONTRACT_VERSION = 1;
 const PROTOCOL_VERSION = "PUPPET/1";
 
@@ -24,6 +24,8 @@ const CONTROL_BUNDLES = Object.freeze({
   "luck": "dist/Puppet-Client.control-luck.js",
   "sedate": "dist/Puppet-Client.control-sedate.js",
   "blindness": "dist/Puppet-Client.control-blindness.js",
+  "distortion": "dist/Puppet-Client.control-distortion.js",
+  "tunnel-vision": "dist/Puppet-Client.control-tunnel-vision.js",
   "type": "dist/Puppet-Client.control-type.js",
   "words": "dist/Puppet-Client.control-words.js",
   "text-overlay": "dist/Puppet-Client.control-text-overlay.js",
@@ -82,12 +84,16 @@ const BUNDLES = Object.freeze({
     "Features/Speech-Rules.js",
     "Features/Text-Overlay-Shared.js",
     "Features/Blindness-Timer.js",
+    "Features/Visual-Effects-Shared.js",
+    "Features/Visual-Effects-UI.js",
     "Features/Executors/Sedate.js",
     "Features/Executors/Speech-Controls.js",
     "Features/Executors/Words.js",
     "Features/Executors/Text-Overlay.js",
     "Features/Executors/Luck.js",
     "Features/Executors/Blindness.js",
+    "Features/Executors/Distortion.js",
+    "Features/Executors/Tunnel-Vision.js",
     "Features/Executors/Type.js",
     "Features/Orgasm-Controller-Shared.js",
     "Features/Executors/Orgasm-Controller.js",
@@ -110,6 +116,12 @@ const BUNDLES = Object.freeze({
   ]),
   "dist/Puppet-Client.control-blindness.js": Object.freeze([
     "Features/Controls/Blindness.js"
+  ]),
+  "dist/Puppet-Client.control-distortion.js": Object.freeze([
+    "Features/Controls/Distortion.js"
+  ]),
+  "dist/Puppet-Client.control-tunnel-vision.js": Object.freeze([
+    "Features/Controls/Tunnel-Vision.js"
   ]),
   "dist/Puppet-Client.control-type.js": Object.freeze([
     "Features/Controls/Type.js"

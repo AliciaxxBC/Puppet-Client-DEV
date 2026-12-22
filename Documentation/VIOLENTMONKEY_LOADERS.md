@@ -26,10 +26,10 @@ Install the separate Development userscript from the Development repository:
 ## Loader versions and compatibility
 
 - Stable file: `Puppet-Client.user.js` (loader 0.18.0, untouched by DEV work).
-- Development file: `Puppet-Client-DEV.user.js` (loader 0.19.0, userscript `@version` 0.23.1 follows the application version).
-- DEV manifest: format version 2, minimum loader version 0.19.0, runtime contract 1, protocol `PUPPET/1`.
+- Development file: `Puppet-Client-DEV.user.js` (loader 0.20.0, userscript `@version` 0.24.0 follows the application version).
+- DEV manifest: format version 2, minimum loader version 0.20.0, runtime contract 1, protocol `PUPPET/1`.
 - `@grant none`, `@run-at document-end`, `@inject-into page`, `@noframes`.
-- `@downloadURL` and `@updateURL` both target the main-branch installer. Userscript-manager auto-updates replace the installed DEV userscript in place; users do not uninstall or reinstall it. A 0.18.0 DEV loader that reaches manifest v2 fails closed with `Build manifest version 2 is incompatible with loader v0.18.0.` (category `manifest`) and executes nothing until Violentmonkey updates the userscript.
+- `@downloadURL` and `@updateURL` both target the main-branch installer. Userscript-manager auto-updates replace the installed DEV userscript in place; users do not uninstall or reinstall it. An older DEV loader (for example 0.19.0, which expects the previous 13-bundle manifest) that reaches the new manifest fails closed with a minimum-loader incompatibility error (category `manifest`) and executes nothing until Violentmonkey updates the userscript.
 - No third-party `@require`; Mod SDK 1.2.0 is bundled and loaded first.
 - Exactly one branch selector: `CHANNEL = "main"`.
 - A page-session guard stops a duplicate loader or application from starting twice.
@@ -42,8 +42,8 @@ Install the separate Development userscript from the Development repository:
    - manifest format version 2, channel, application version and build identifier;
    - minimum compatible loader version;
    - runtime contract and protocol versions;
-   - exactly the 13 allowed bundle paths in the required order, with no unexpected fields and no duplicate paths:
-     `bootstrap.js`, `runtime-1.js`, `runtime-2.js`, `branding.js`, and one `control-<id>.js` bundle for `speech-controls`, `luck`, `sedate`, `blindness`, `type`, `words`, `text-overlay`, `orgasm-controller`, `position-controller`;
+   - exactly the 15 allowed bundle paths in the required order, with no unexpected fields and no duplicate paths:
+     `bootstrap.js`, `runtime-1.js`, `runtime-2.js`, `branding.js`, and one `control-<id>.js` bundle for `speech-controls`, `luck`, `sedate`, `blindness`, `distortion`, `tunnel-vision`, `type`, `words`, `text-overlay`, `orgasm-controller`, `position-controller`;
    - exactly one allowed asset: `dist/puppetlogo.png`;
    - positive byte sizes and SHA-256 hashes for every bundle and asset.
    A validated manifest for a pinned commit is cached by commit SHA and reused when the resolved commit has not changed.
@@ -85,7 +85,7 @@ Execution uses nonce-authorised inline script when a page CSP nonce exists, then
 
 ## Publishing and deployment
 
-- `npm run build:bundles` validates `scripts/build-config.js`, refuses stale files in `dist/`, minifies all 13 bundles with esbuild (`scripts/optimise.js`), copies the exact `puppetlogo.png` asset, writes files atomically and emits deterministic manifest v2 (version, build ID, minimum loader, runtime contract, protocol, per-bundle and per-asset size/SHA-256).
+- `npm run build:bundles` validates `scripts/build-config.js`, refuses stale files in `dist/`, minifies all 15 bundles with esbuild (`scripts/optimise.js`), copies the exact `puppetlogo.png` asset, writes files atomically and emits deterministic manifest v2 (version, build ID, minimum loader, runtime contract, protocol, per-bundle and per-asset size/SHA-256).
 - GitHub Actions runs `npm ci`, rebuilds `dist/` and runs `git diff --exit-code -- dist`, then the full test suite.
 - GitHub raw content for the pinned commit is the single hosting mechanism. To publish: change source, run `npm run build:bundles`, commit source and regenerated `dist/` including the asset, and push to `main`. Existing installations pick up the manifest/bundles on the next page load and auto-update the loader through `@updateURL` when the bootstrap itself changes.
 - Roll back with a revert or corrective release on `main`; account data is never erased by a rollback.

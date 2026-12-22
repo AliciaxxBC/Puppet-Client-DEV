@@ -19,6 +19,9 @@ function loadLayers() {
 test("central layer order keeps the menu above Blindness/Words and below Text Overlay", () => {
   const layers = loadLayers();
   assert.ok(layers);
+  assert.ok(layers.DISTORTION > layers.GAME, "Distortion sits above the game");
+  assert.ok(layers.DISTORTION < layers.TUNNEL_VISION, "Distortion sits below Tunnel Vision");
+  assert.ok(layers.TUNNEL_VISION < layers.BLINDNESS, "Tunnel Vision sits below Blindness so Blackout still hides the game");
   assert.ok(layers.BLINDNESS < layers.WORDS, "Blindness sits below Words presentation");
   assert.ok(layers.WORDS < layers.PANEL, "Words presentation sits below the menu");
   assert.ok(layers.BLINDNESS < layers.PANEL, "Blindness never hides the menu");
@@ -35,6 +38,14 @@ test("features use the centralized layer values instead of isolated values", () 
   assert.equal(read("Core/Puppeteer-Core.js").includes("ROOT.PuppetClientLayers"), true);
   assert.equal(read("UI/Tethering-Panel.js").includes("ROOT.PuppetClientLayers"), true);
   assert.equal(read("Features/Executors/Blindness.js").includes("ROOT.PuppetClientLayers"), true);
+  for (const file of ["Features/Executors/Distortion.js", "Features/Executors/Tunnel-Vision.js"]) {
+    assert.equal(read(file).includes("ROOT.PuppetClientLayers"), true, file + " uses the centralized layer values");
+  }
+  const sharedVisual = read("Features/Visual-Effects-Shared.js");
+  assert.equal(sharedVisual.includes("distortionPlan"), true, "shared visual model exposes the distortion plan");
+  assert.equal(sharedVisual.includes("tunnelVisionPlan"), true, "shared visual model exposes the Tunnel Vision plan");
+  assert.equal(read("Features/Executors/Distortion.js").includes("pointerEvents"), true, "Distortion layers are click-through");
+  assert.equal(read("Features/Executors/Tunnel-Vision.js").includes("pointerEvents"), true, "Tunnel Vision layers are click-through");
   assert.equal(read("Features/Executors/Text-Overlay.js").includes("ROOT.PuppetClientLayers"), true);
   assert.equal(read("Features/Executors/Type.js").includes("ROOT.PuppetClientLayers"), true);
   assert.equal(read("Features/Orgasm-Request-Popup.js").includes("ROOT.PuppetClientLayers"), true);

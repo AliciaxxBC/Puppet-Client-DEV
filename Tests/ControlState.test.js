@@ -232,6 +232,14 @@ test("shared control-state module classifies every existing command and validate
   assert.equal(Controls.classifyCommand("positionController.clear").action, "clear");
   assert.equal(Controls.classifyCommand("positionController.get").persistent, false);
   assert.equal(Controls.commandForControl("positionController", "set"), "positionController.set");
+  assert.equal(Controls.classifyCommand("distortion.set").controlId, "distortion");
+  assert.equal(Controls.classifyCommand("distortion.clear").action, "clear");
+  assert.equal(Controls.classifyCommand("distortion.get").persistent, false);
+  assert.equal(Controls.commandForControl("distortion", "set"), "distortion.set");
+  assert.equal(Controls.classifyCommand("tunnel-vision.set").controlId, "tunnel-vision");
+  assert.equal(Controls.classifyCommand("tunnel-vision.clear").action, "clear");
+  assert.equal(Controls.classifyCommand("tunnel-vision.get").persistent, false);
+  assert.equal(Controls.commandForControl("tunnel-vision", "set"), "tunnel-vision.set");
   assert.equal(Controls.classifyCommand("invalid command"), null);
 
   // Multi-overlay and orgasm-controller records stay active when any of
@@ -266,6 +274,12 @@ test("shared control-state module classifies every existing command and validate
   assert.equal(Controls.effectiveEnabled("position-controller", {
     upperPose: null, lowerPose: null, fullPose: "AllFours", lockEnabled: true
   }, "clear"), false, "clear is never effective even for a locked Full Pose");
+  assert.equal(Controls.effectiveEnabled("distortion", { enabled: true }, "set"), true);
+  assert.equal(Controls.effectiveEnabled("distortion", { enabled: false }, "set"), false);
+  assert.equal(Controls.effectiveEnabled("distortion", { enabled: true }, "clear"), false);
+  assert.equal(Controls.effectiveEnabled("tunnel-vision", { enabled: true }, "set"), true);
+  assert.equal(Controls.effectiveEnabled("tunnel-vision", { enabled: false }, "set"), false);
+  assert.equal(Controls.effectiveEnabled("tunnel-vision", { enabled: true }, "clear"), false);
 
   // Sub side needs an active parent bond id.
   assert.equal(Controls.imposedRelationshipFor(store, "2", "1").ok, false);

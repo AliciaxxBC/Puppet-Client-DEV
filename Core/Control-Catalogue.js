@@ -49,6 +49,25 @@
       ]
     },
     {
+      id: "distortion",
+      title: "Distortion",
+      description: "Distort the Puppet's screen with visual interference effects.",
+      keywords: [
+        "distortion", "visual", "chromatic", "aberration", "warp", "static",
+        "noise", "glitch", "haze", "blur", "colour", "color", "vignette",
+        "screen", "effect", "effects"
+      ]
+    },
+    {
+      id: "tunnel-vision",
+      title: "Tunnel Vision",
+      description: "Restrict the Puppet's view to a configurable vision area.",
+      keywords: [
+        "tunnel", "vision", "tunnel vision", "mask", "radius", "cursor", "follow",
+        "spotlight", "dark", "vignette", "screen", "view"
+      ]
+    },
+    {
       id: "type",
       title: "Type",
       description: "Send a private sentence the Puppet must type on screen.",

@@ -19,9 +19,9 @@ This document defines how Puppet Client detects, contains, diagnoses and recover
 
 | Concept | Current value | Owner | Purpose |
 |---|---|---|---|
-| Loader version | `0.19.0` (DEV), `0.18.0` (Stable) | `Puppet-Client-DEV.user.js`, `Puppet-Client.user.js` | Capabilities of the installed userscript. |
-| Userscript package version | `package.json` version (`0.23.1`) | `Puppet-Client-DEV.user.js` header | Userscript manager update detection. |
-| Application version | `package.json` version (`0.23.1`) | manifest `version` | Published application release. |
+| Loader version | `0.20.0` (DEV), `0.18.0` (Stable) | `Puppet-Client-DEV.user.js`, `Puppet-Client.user.js` | Capabilities of the installed userscript. |
+| Userscript package version | `package.json` version (`0.24.0`) | `Puppet-Client-DEV.user.js` header | Userscript manager update detection. |
+| Application version | `package.json` version (`0.24.0`) | manifest `version` | Published application release. |
 | Manifest format version | `2` | loader + builder | JSON shape understood by the loader. |
 | Runtime contract version | `1` | builder + loader + health | Internal module contract generation. |
 | Protocol version | `PUPPET/1`, message version `1` | Transport, Puppet Core, Puppeteer Core, Session | Wire compatibility between accounts. |
@@ -35,7 +35,7 @@ Before execution the loader:
 
 1. Resolves the `main` commit with a fresh GitHub ref lookup (or falls back to cache-busted `main` when the API is unavailable).
 2. Reuses a cached, validated manifest for an unchanged pinned commit; otherwise downloads and validates `dist/manifest.json` from that ref (immutable commit-pinned URL, no cache-busting query).
-3. Validates manifest format version 2, channel, application version, build ID, minimum loader version, runtime contract, protocol version, the exact 13-bundle allow-list with order, sizes and hashes (3 required startup bundles, branding plus 9 control bundles optional) and the single allowed `dist/puppetlogo.png` asset.
+3. Validates manifest format version 2, channel, application version, build ID, minimum loader version, runtime contract, protocol version, the exact 15-bundle allow-list with order, sizes and hashes (3 required startup bundles, branding plus 11 control bundles optional) and the single allowed `dist/puppetlogo.png` asset.
 4. Downloads the three required startup bundles (bootstrap, runtime-1, runtime-2) from the same commit, using verified content-hash caching when CacheStorage is available.
 5. Verifies UTF-8 byte length, minimum source size, absence of HTML, minified-safe IIFE wrapper and SHA-256 for every bundle (cached or downloaded) before execution. Cached assets are re-hashed as raw bytes; corrupt cache entries are discarded and fetched again.
 6. Only after all required bundles pass does it execute bootstrap, verify Mod SDK registration, then execute runtime-1 and runtime-2 in order. Optional branding/control bundles are fetched, verified and executed on demand through `PuppetClientRuntime` (deduplicated, cached, retryable after network failures, permanent fail on integrity/execution errors for that module only).

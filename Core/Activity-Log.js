@@ -282,6 +282,8 @@
       ["luck", "Luck"],
       ["sedate", "Sedate"],
       ["blindness", "Blindness"],
+      ["distortion", "Distortion"],
+      ["tunnel-vision", "Tunnel Vision"],
       ["type", "Type"],
       ["words", "Words"]
     ]) {

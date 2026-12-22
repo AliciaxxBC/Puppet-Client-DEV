@@ -19,7 +19,7 @@ The manifest's `minLoaderVersion` is the minimum loader that can consume the new
 ## Adding or changing a source module
 
 1. Add/edit the file under `Core/`, `UI/` or `Features/`.
-2. Add it to the correct bundle and position in `scripts/build-config.js` (`BUNDLES`). `ALLOWED_BUNDLES` and the loader's hardcoded allow-list stay the exact 13-bundle allow-list; control workspaces go in their own `CONTROL_BUNDLES` entry.
+2. Add it to the correct bundle and position in `scripts/build-config.js` (`BUNDLES`). `ALLOWED_BUNDLES` and the loader's hardcoded allow-list stay the exact 15-bundle allow-list; control workspaces go in their own `CONTROL_BUNDLES` entry. Shared visual-effects modules (`Features/Visual-Effects-Shared.js`, `Features/Visual-Effects-UI.js`) live in `runtime-2`; each visual control bundle contains only its workspace.
 3. Respect load order: `Layers`, `Compatibility`, `Contracts`, `Health`, `Activity-Log`, `Control-State`, `Storage`, `Logo`, `Puppeteer-Core`, `Puppet-Core`, `Transport`, `Bond-Engine`; runtime-2 adds Session, Tethering UI, Puppeteer features, `Control-Catalogue` (before Control-Panel), Control/Logs UI, Puppet features, Speech Rules, shared helpers and executors; `branding.js` holds only `Core/Branding.js`; each `control-*.js` holds one `Features/Controls/*.js` module.
 4. If the module exposes a shared global API, add or update its contract in `Core/Contracts.js`.
 5. Run `npm run build:bundles`, `npm test`, and check `git diff --exit-code -- dist`.

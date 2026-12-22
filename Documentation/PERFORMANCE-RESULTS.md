@@ -123,3 +123,7 @@ Final bundle sizes from the verified build (`f65e43f585cc3d40`, version `0.19.0`
 - `dist/Puppet-Client.runtime-3.js`: 1,461,333 bytes (deferred)
 
 Timed Blindness reliability implementation is documented in `Documentation/TIMED-BLINDNESS.md`; independent sequential QA findings are in `Documentation/QA-REVIEW.md`. Final automated tests: 244 pass, 0 fail. Live browser/Bondage Club measurements remain unavailable; all numbers are deterministic Node VM benchmarks on Node v26.15.1, Windows x64.
+
+## Note (Task 32, version 0.24.0)
+
+The Stage 1–4 measurements above are historical baselines. Current bundle sizing, lazy-loading and rendering notes for Task 32 (Distortion + Tunnel Vision) are in `Documentation/PERFORMANCE-OPTIMISATION.md` under "Task 32 — Distortion and Tunnel Vision additions (0.24.0)" and in `Documentation/VISUAL-EFFECTS.md`.

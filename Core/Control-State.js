@@ -156,6 +156,7 @@
     const data = payload && typeof payload === "object" ? payload : {};
     if (controlId === "luck") return data.enabled === true;
     if (controlId === "blindness") return data.blurEnabled === true || data.blackoutEnabled === true;
+    if (controlId === "distortion" || controlId === "tunnel-vision") return data.enabled === true;
     if (controlId === "sedate") {
       return data.blockSelfEscape === true || data.blockTyingOthers === true ||
         data.blockCommunication === true;
