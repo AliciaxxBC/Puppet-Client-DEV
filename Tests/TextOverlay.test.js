@@ -429,7 +429,7 @@ function createExecutorHarness(options = {}) {
   };
   const watermarkLayer = () => document.documentElement.children.find(node => node.id === "pc-watermark-overlay") || null;
   return {
-    window, document, featureState, commands, puppet, cleanup, layer, textNode, watermarkLayer, listeners,
+    window, document, featureState, commands, puppet, cleanup, layer, textNode, watermarkLayer, listeners, timers,
     presence: () => (presenceProvider ? presenceProvider() : null),
     set: payload => commands.get("textOverlay.set")(payload),
     get: () => commands.get("textOverlay.get")(),
@@ -450,6 +450,19 @@ const CORE_PAYLOAD = {
   enabled: true, text: "Hello", color: "#ffffff", font: "system",
   fontSize: 4, position: "center", offsetX: 0, offsetY: 0
 };
+
+const OVERLAY_STYLE_KEYS = Object.freeze([
+  "position", "left", "top", "transform", "width", "boxSizing", "maxWidth", "textAlign",
+  "fontSize", "fontWeight", "fontFamily", "lineHeight", "letterSpacing",
+  "opacity", "color", "textShadow", "backgroundColor", "padding", "borderRadius",
+  "whiteSpace", "overflowWrap", "pointerEvents", "userSelect"
+]);
+
+function overlayStyleSnapshot(node) {
+  const snapshot = {};
+  for (const key of OVERLAY_STYLE_KEYS) snapshot[key] = node.style[key];
+  return snapshot;
+}
 
 test("executor accepts legacy payloads with safe advanced defaults and renders text safely", () => {
   const env = createExecutorHarness();
@@ -753,6 +766,7 @@ test("watermark persists, follows window resizes, works beside the ordinary over
   assert.ok(env.layer(), "ordinary overlay is rendered");
   env.setWatermark(WATERMARK_PAYLOAD);
   assert.ok(env.watermarkLayer(), "both overlays coexist");
+  assert.equal(env.listeners.resize.length, 2, "ordinary overlay and watermark each register one resize listener");
   assert.equal(env.featureState.get("text-overlay-watermark").text, "PUPPET CLIENT TEST");
   assert.equal(env.featureState.get("text-overlay-watermark").revision, 1);
   assert.equal(env.presence().watermark.angle, -30);
@@ -762,6 +776,7 @@ test("watermark persists, follows window resizes, works beside the ordinary over
   env.clear();
   assert.equal(env.layer(), null);
   assert.ok(env.watermarkLayer(), "watermark stays active when the normal overlay is cleared");
+  assert.equal(env.listeners.resize.length, 1, "clearing the ordinary overlay removes only its resize listener");
 
   // The watermark follows viewport changes with one debounced style update.
   env.window.innerWidth = 1000;
@@ -782,11 +797,13 @@ test("watermark persists, follows window resizes, works beside the ordinary over
 
   // Watermark clear hides only the watermark.
   env.set(CORE_PAYLOAD);
+  assert.equal(env.listeners.resize.length, 2, "ordinary overlay and watermark each register one resize listener");
   env.clearWatermark();
   assert.equal(env.watermarkLayer(), null);
   assert.ok(env.layer(), "ordinary overlay is untouched by watermark clear");
-  assert.equal(env.listeners.resize.length, 0, "resize listener is removed when the watermark is inactive");
+  assert.equal(env.listeners.resize.length, 1, "watermark resize listener is removed while the ordinary overlay keeps its own");
   env.cleanup();
+  assert.equal(env.listeners.resize.length, 0, "cleanup removes the ordinary overlay resize listener");
 
   // Remount restores an enabled watermark from saved account state.
   const stored = {
@@ -974,6 +991,16 @@ test("executor renders multiple independent overlays with stable IDs, multi-line
   assert.equal(secondNode.style.fontSize, "54px");
   assert.equal(secondNode.style.whiteSpace, "pre-wrap");
   assert.ok(secondNode.style.textShadow.includes("#000"));
+  assert.equal(firstNode.style.position, "absolute");
+  assert.equal(firstNode.style.left, "7%");
+  assert.equal(firstNode.style.top, "7%");
+  assert.equal(firstNode.style.transform, "translate(0%,0%)");
+  assert.equal(firstNode.style.width, "max-content");
+  assert.equal(secondNode.style.position, "absolute");
+  assert.equal(secondNode.style.left, "93%");
+  assert.equal(secondNode.style.top, "93%");
+  assert.equal(secondNode.style.transform, "translate(-100%,-100%)");
+  assert.equal(secondNode.style.boxSizing, "border-box");
 
   // Updating one message reuses both nodes and never rebuilds the other.
   env.set({ overlays: [one, { ...two, text: "Changed", color: "#0000ff" }] });
@@ -1200,10 +1227,200 @@ test("control watermark sliders update labels and shared preview live, resize, s
   env.unmount();
 });
 
-async function createOverlayRevisionEnv() {
+test("executor positions overlays at all nine anchors with working offsets and shared appearance", () => {
+  const env = createExecutorHarness();
+  const positionCases = [
+    ["top-left", 7, 7, "0%", "0%", "left"],
+    ["top-center", 50, 7, "-50%", "0%", "center"],
+    ["top-right", 93, 7, "-100%", "0%", "right"],
+    ["middle-left", 7, 50, "0%", "-50%", "left"],
+    ["center", 50, 50, "-50%", "-50%", "center"],
+    ["middle-right", 93, 50, "-100%", "-50%", "right"],
+    ["bottom-left", 7, 93, "0%", "-100%", "left"],
+    ["bottom-center", 50, 93, "-50%", "-100%", "center"],
+    ["bottom-right", 93, 93, "-100%", "-100%", "right"]
+  ];
+  for (const [position, x, y, tx, ty, align] of positionCases) {
+    env.set({ ...CORE_PAYLOAD, text: "At " + position, position, offsetX: 0, offsetY: 0, maxWidth: 80 });
+    const node = env.textNode();
+    assert.equal(node.style.position, "absolute", position + " must use absolute positioning");
+    assert.equal(node.style.left, x + "%", position + " horizontal anchor");
+    assert.equal(node.style.top, y + "%", position + " vertical anchor");
+    assert.equal(node.style.transform, "translate(" + tx + "," + ty + ")", position + " anchor translation");
+    assert.equal(node.style.textAlign, align, position + " derived text alignment");
+    assert.equal(node.style.width, "max-content", position + " width wraps at maxWidth");
+    assert.equal(node.style.boxSizing, "border-box", position + " padding stays inside maxWidth");
+    assert.equal(node.style.maxWidth, "80%");
+  }
+
+  env.set({ ...CORE_PAYLOAD, text: "Offset centre", position: "center", offsetX: 10, offsetY: -15 });
+  let node = env.textNode();
+  assert.equal(node.style.left, "60%");
+  assert.equal(node.style.top, "35%");
+  assert.equal(node.style.transform, "translate(-50%,-50%)");
+  env.set({ ...CORE_PAYLOAD, text: "Clamped top left", position: "top-left", offsetX: -20, offsetY: -20 });
+  node = env.textNode();
+  assert.equal(node.style.left, "2%");
+  assert.equal(node.style.top, "2%");
+  env.set({ ...CORE_PAYLOAD, text: "Clamped bottom right", position: "bottom-right", offsetX: 20, offsetY: 20 });
+  node = env.textNode();
+  assert.equal(node.style.left, "98%");
+  assert.equal(node.style.top, "98%");
+  assert.equal(node.style.transform, "translate(-100%,-100%)");
+
+  env.set({
+    enabled: true, text: "Styled wrapper", color: "#12ab34", font: "mono", fontSize: 5,
+    position: "middle-left", offsetX: 0, offsetY: 0, opacity: 70, weight: "bold",
+    align: "right", lineHeight: 1.5, letterSpacing: 2, maxWidth: 60,
+    effect: "outline", bg: 35
+  });
+  node = env.textNode();
+  assert.equal(node.style.position, "absolute");
+  assert.equal(node.style.left, "7%");
+  assert.equal(node.style.top, "50%");
+  assert.equal(node.style.opacity, "0.7");
+  assert.equal(node.style.color, "#12ab34");
+  assert.equal(node.style.fontWeight, "800");
+  assert.equal(node.style.fontFamily, '"Courier New", monospace');
+  assert.equal(node.style.fontSize, "45px");
+  assert.equal(node.style.lineHeight, "1.5");
+  assert.equal(node.style.letterSpacing, "2px");
+  assert.ok(node.style.textShadow.includes("#000"));
+  assert.equal(node.style.backgroundColor, "rgba(0,0,0,0.35)");
+  assert.equal(node.style.padding, "0.12em 0.3em");
+  assert.equal(node.style.borderRadius, "0.15em");
+  assert.equal(node.style.whiteSpace, "pre-wrap");
+  assert.equal(node.style.overflowWrap, "anywhere");
+  assert.equal(node.style.pointerEvents, "none");
+  assert.equal(node.style.userSelect, "none");
+  assert.equal(node.style.textAlign, "right", "explicit alignment overrides derived alignment");
+  assert.equal(node.style.width, "max-content");
+  assert.equal(node.style.maxWidth, "60%");
+  env.cleanup();
+});
+
+test("preview and combined active preview use the same positioning and appearance styles as the Puppet renderer", () => {
+  const config = overlayResult({
+    enabled: false,
+    text: "Preview and remote agree\nA long second line that wraps within the configured maximum width.",
+    color: "#1a2b3c", font: "serif", fontSize: 5, position: "middle-right",
+    offsetX: -8, offsetY: 12, opacity: 65, weight: "bold", align: "auto",
+    lineHeight: 1.5, letterSpacing: 2.5, maxWidth: 75, effect: "shadow", bg: 35
+  });
+  const remote = createExecutorHarness();
+  remote.window.innerHeight = 720;
+  remote.set({ ...config, enabled: true });
+  const remoteStyle = overlayStyleSnapshot(remote.textNode());
+  assert.equal(remoteStyle.position, "absolute");
+  assert.equal(remoteStyle.left, "85%");
+  assert.equal(remoteStyle.top, "62%");
+  assert.equal(remoteStyle.transform, "translate(-100%,-50%)");
+  assert.equal(remoteStyle.width, "max-content");
+
+  const library = { value: { version: 1, items: [{ id: "ov-parity", name: "Parity", config }] } };
+  const control = createControlHarness({ library });
+  control.previewText().parent.clientHeight = 720;
+  control.button("Edit", control.row("Parity")).click();
+  assert.equal(control.previewText().textContent, config.text);
+  assert.deepEqual(overlayStyleSnapshot(control.previewText()), remoteStyle,
+    "editor preview must use the exact shared positioning and appearance styles");
+
+  const activeBox = control.find(node => node.className === "lto-active-preview");
+  activeBox.clientHeight = 720;
+  control.button("Add message").click();
+  assert.equal(control.sent.length, 1);
+  assert.equal(control.sent[0].command, "textOverlay.set");
+  const payload = control.sent[0].payload;
+  control.response(control.sent[0].requestId, payload);
+  assert.equal(activeBox.children.length, 1);
+  assert.deepEqual(overlayStyleSnapshot(activeBox.children[0]), remoteStyle,
+    "combined active preview must use the exact shared positioning and appearance styles");
+
+  const activeItem = activeBox.children[0];
+  activeBox.clientHeight = 360;
+  control.fireResize();
+  for (const frame of control.window.__frames.splice(0)) frame();
+  assert.equal(activeBox.children[0], activeItem, "resize reuses the active preview node");
+  assert.equal(activeItem.style.fontSize, "18px", "active preview rescales to the new height");
+  assert.equal(activeItem.style.letterSpacing, "1.25px", "preview letter spacing scales with the preview");
+  assert.equal(activeItem.style.left, "85%", "active preview anchor is unchanged by resize");
+  control.unmount();
+  remote.cleanup();
+});
+
+test("ordinary overlays rerender on debounced resize, reuse nodes and clean up listeners with watermark independent", () => {
+  const env = createExecutorHarness();
+  env.set({ ...CORE_PAYLOAD, text: "Resize me", position: "center", fontSize: 4 });
+  const layer = env.layer();
+  const node = env.textNode();
+  assert.equal(node.style.fontSize, "36px");
+  assert.equal(node.style.left, "50%");
+  assert.equal(node.style.top, "50%");
+  assert.equal(node.style.transform, "translate(-50%,-50%)");
+  assert.equal(env.listeners.resize.length, 1, "one resize listener while the overlay is active");
+  assert.equal(env.timers.size, 0, "applying an overlay creates no timers");
+
+  env.window.innerHeight = 500;
+  env.fireResize();
+  assert.equal(node.style.fontSize, "36px", "font size waits for the resize debounce");
+  env.advance(150);
+  assert.equal(node.style.fontSize, "20px", "font size follows the new viewport height");
+  assert.equal(env.layer(), layer, "resize keeps the existing layer");
+  assert.equal(env.textNode(), node, "resize keeps the existing text node");
+  assert.equal(node.style.position, "absolute");
+  assert.equal(node.style.left, "50%");
+  assert.equal(node.style.top, "50%");
+  assert.equal(node.style.transform, "translate(-50%,-50%)");
+
+  env.set({ ...CORE_PAYLOAD, text: "Resize me", position: "center", fontSize: 4 });
+  assert.equal(env.listeners.resize.length, 1, "repeated updates do not duplicate the resize listener");
+  assert.equal(env.timers.size, 0, "repeated updates create no timers");
+
+  env.window.innerHeight = 700;
+  env.fireResize();
+  env.window.innerHeight = 600;
+  env.fireResize();
+  assert.equal(env.timers.size, 1, "a resize burst keeps one debounced timer");
+  env.advance(60);
+  assert.equal(node.style.fontSize, "20px", "rapid resize events stay debounced");
+  env.advance(60);
+  assert.equal(node.style.fontSize, "24px", "only the latest viewport height is applied");
+  assert.equal(env.timers.size, 0, "the debounce timer clears after rendering");
+
+  env.window.innerHeight = 500;
+  env.fireResize();
+  env.clear();
+  assert.equal(env.layer(), null);
+  assert.equal(env.listeners.resize.length, 0, "clearing the overlay removes its resize listener");
+  assert.equal(env.timers.size, 0, "clearing the overlay cancels the pending resize timer");
+  env.advance(150);
+  assert.equal(env.layer(), null, "a pending resize must not recreate a cleared layer");
+
+  env.set({ ...CORE_PAYLOAD, text: "Ordinary again", position: "top-left", fontSize: 4 });
+  env.setWatermark(WATERMARK_PAYLOAD);
+  assert.equal(env.listeners.resize.length, 2, "ordinary overlay and watermark keep independent resize listeners");
+  const watermarkLayer = env.watermarkLayer();
+  env.clear();
+  assert.equal(env.layer(), null);
+  assert.equal(env.watermarkLayer(), watermarkLayer, "clearing the ordinary overlay leaves the watermark layer");
+  assert.equal(env.listeners.resize.length, 1, "only the watermark resize listener remains");
+  env.window.innerWidth = 800;
+  env.window.innerHeight = 400;
+  env.fireResize();
+  env.advance(150);
+  assert.equal(env.watermarkLayer().style.backgroundSize, "280px 72px", "watermark still follows resizes");
+  env.clearWatermark();
+  assert.equal(env.watermarkLayer(), null);
+  assert.equal(env.listeners.resize.length, 0, "clearing the watermark removes its resize listener");
+  env.cleanup();
+  assert.equal(env.listeners.resize.length, 0);
+});
+
+async function createOverlayRevisionEnv(options = {}) {
   const ownId = "1";
   const puppeteerId = "2";
   const player = { MemberNumber: 1, ExtensionSettings: {} };
+  if (options.initial !== undefined) player.ExtensionSettings.PuppetClient = plain(options.initial);
   const window = {
     console,
     Player: player,
@@ -1232,9 +1449,11 @@ async function createOverlayRevisionEnv() {
   }
   const store = window.PuppetClientStorage.create(ownId);
   window.PuppetClientAccountStore = store;
-  const rel = store.getRelationshipRecord();
-  rel.parent = { memberNumber: puppeteerId, bondId: "bond:r1" };
-  store.saveRelationshipRecord(rel);
+  if (!options.skipRelationship) {
+    const rel = store.getRelationshipRecord();
+    rel.parent = { memberNumber: puppeteerId, bondId: "bond:r1" };
+    store.saveRelationshipRecord(rel);
+  }
   assert.ok(moduleDefinition && moduleDefinition.id === "text-overlay");
   const sent = [];
   const puppet = window.PuppetClientPuppetCore.create({
@@ -1291,6 +1510,53 @@ test("stale overlay commands cannot restore a removed message through the contro
   assert.equal(env.store.getImposedControl("2", "text-overlay").revision, 2);
   env.cleanup();
   env.puppet.stop();
+});
+
+test("text overlay positions and offsets persist in the imposed control record and restore on restart", async () => {
+  const env = await createOverlayRevisionEnv();
+  const overlays = [
+    { id: "msg-center", ...CORE_PAYLOAD, text: "Centred", position: "center", offsetX: 10, offsetY: -15 },
+    {
+      id: "msg-corner", ...CORE_PAYLOAD, text: "Bottom right", color: "#ff88aa", fontSize: 5,
+      position: "bottom-right", offsetX: -5, offsetY: 5, maxWidth: 60
+    }
+  ];
+  const reply = await env.send({
+    requestId: "req-pos", command: "textOverlay.set", controlRevision: 1, operationId: "op-pos",
+    payload: { enabled: true, overlays }
+  });
+  assert.equal(reply.status, "ok", JSON.stringify(reply.error));
+  const record = plain(env.store.getImposedControl("2", "text-overlay"));
+  assert.equal(record.status, "active");
+  assert.deepEqual(record.payload.overlays.map(item => [item.position, item.offsetX, item.offsetY]),
+    [["center", 10, -15], ["bottom-right", -5, 5]]);
+  const first = env.layer().children.find(node => node.id === "pc-text-overlay-text-msg-center");
+  assert.equal(first.style.position, "absolute");
+  assert.equal(first.style.left, "60%");
+  assert.equal(first.style.top, "35%");
+  assert.equal(first.style.transform, "translate(-50%,-50%)");
+  assert.equal(first.style.width, "max-content");
+  assert.equal(first.style.boxSizing, "border-box");
+  const persisted = plain(env.window.Player.ExtensionSettings.PuppetClient);
+  env.cleanup();
+  env.puppet.stop();
+
+  const restarted = await createOverlayRevisionEnv({ initial: persisted, skipRelationship: true });
+  const restored = await restarted.puppet.restorePersistedCommands();
+  assert.ok(restored.includes("text-overlay"));
+  const layer = restarted.layer();
+  assert.equal(layer.children.length, 2);
+  const center = layer.children.find(node => node.id === "pc-text-overlay-text-msg-center");
+  const corner = layer.children.find(node => node.id === "pc-text-overlay-text-msg-corner");
+  assert.equal(center.style.left, "60%");
+  assert.equal(center.style.top, "35%");
+  assert.equal(center.style.transform, "translate(-50%,-50%)");
+  assert.equal(corner.style.left, "88%");
+  assert.equal(corner.style.top, "98%");
+  assert.equal(corner.style.transform, "translate(-100%,-100%)");
+  assert.equal(corner.style.maxWidth, "60%");
+  restarted.cleanup();
+  restarted.puppet.stop();
 });
 
 test("control watermark keeps user edits when an unrelated remote sync reply arrives", () => {

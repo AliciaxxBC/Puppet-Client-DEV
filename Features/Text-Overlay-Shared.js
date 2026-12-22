@@ -300,12 +300,22 @@
     return "none";
   }
 
-  // Plain style values shared by the remote renderer and the local preview.
+  // Complete inline style model shared by the remote renderer and the local
+  // preview. position:absolute anchors each item against the fixed overlay
+  // layer or the relative preview box; width:max-content lets max-width cap
+  // wrapping at every anchor instead of the space left of the anchor, and
+  // border-box keeps background padding inside that maximum width.
   function textStyles(state, viewportHeight, scale = 1) {
     const coords = coordinates(state);
     const height = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 900;
     const factor = Number.isFinite(scale) && scale > 0 ? scale : 1;
     const styles = {
+      position: "absolute",
+      left: coords.x + "%",
+      top: coords.y + "%",
+      transform: "translate(" + coords.tx + "," + coords.ty + ")",
+      width: "max-content",
+      boxSizing: "border-box",
       color: state.color,
       fontFamily: FONTS[state.font] || FONTS.system,
       fontWeight: WEIGHTS[state.weight] || WEIGHTS.semibold,
@@ -324,7 +334,7 @@
       pointerEvents: "none",
       userSelect: "none"
     };
-    return { styles, coords };
+    return { styles };
   }
 
   function watermarkDefaults() {

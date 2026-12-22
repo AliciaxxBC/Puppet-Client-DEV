@@ -167,6 +167,7 @@
       let revision = 0;
       let closed = false;
       let layer = null;
+      let overlayResizeTimer = null;
       const nodes = new Map();
       let watermark = SHARED.watermarkDefaults();
       let watermarkRevision = 0;
@@ -227,6 +228,7 @@
           overflow: "hidden"
         });
         document.documentElement.appendChild(layer);
+        ROOT.addEventListener("resize", onOverlayResize, true);
       }
 
       function removeNode(id) {
@@ -238,12 +240,26 @@
       }
 
       function removeOverlay() {
+        if (overlayResizeTimer !== null) {
+          clearTimeout(overlayResizeTimer);
+          overlayResizeTimer = null;
+        }
+        ROOT.removeEventListener("resize", onOverlayResize, true);
         for (const id of [...nodes.keys()]) removeNode(id);
         nodes.clear();
         if (layer) {
           try { layer.remove?.(); } catch {}
         }
         layer = null;
+      }
+
+      function onOverlayResize() {
+        if (closed || !layer || !state.enabled) return;
+        if (overlayResizeTimer !== null) clearTimeout(overlayResizeTimer);
+        overlayResizeTimer = setTimeout(() => {
+          overlayResizeTimer = null;
+          if (!closed && layer && state.enabled) render();
+        }, 120);
       }
 
       function isActiveOverlay(instance) {
@@ -276,12 +292,9 @@
             nodes.set(instance.id, node);
           }
           const config = SHARED.sanitiseOverlay(instance);
-          const { styles, coords } = SHARED.textStyles(config, viewportHeight, 1);
+          const { styles } = SHARED.textStyles(config, viewportHeight, 1);
           Object.assign(node.style, styles);
           node.textContent = instance.text;
-          node.style.left = coords.x + "%";
-          node.style.top = coords.y + "%";
-          node.style.transform = "translate(" + coords.tx + "," + coords.ty + ")";
         }
       }
 
