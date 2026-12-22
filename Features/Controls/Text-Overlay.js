@@ -30,13 +30,398 @@
     return chars.length > 28 ? chars.slice(0, 28).join("") + "…" : line;
   }
 
+  function clonePlain(value) {
+    try { return value == null ? value : JSON.parse(JSON.stringify(value)); }
+    catch { return null; }
+  }
+
+  function looksLikeOverlayState(value) {
+    return !!value && typeof value === "object" && !Array.isArray(value) &&
+      (Array.isArray(value.overlays) || typeof value.text === "string");
+  }
+
+  function looksLikeWatermark(value) {
+    return !!value && typeof value === "object" && !Array.isArray(value) &&
+      ("opacity" in value || "angle" in value || "text" in value || "spacingX" in value);
+  }
+
+  function miniOverlayKnown(api) {
+    let record = null;
+    try { record = api.getControlState?.(); } catch { record = null; }
+    const payload = record && record.payload && typeof record.payload === "object" ? record.payload : null;
+    if (looksLikeOverlayState(payload)) return true;
+    for (const key of ["state", "confirmedState"]) {
+      let saved = null;
+      try { saved = api.get(key, null); } catch { saved = null; }
+      if (looksLikeOverlayState(saved)) return true;
+    }
+    return false;
+  }
+
+  function miniOverlayState(api) {
+    let record = null;
+    try { record = api.getControlState?.(); } catch { record = null; }
+    const payload = record && record.payload && typeof record.payload === "object" ? record.payload : null;
+    if (looksLikeOverlayState(payload)) return SHARED.sanitiseOverlayState(payload);
+    for (const key of ["state", "confirmedState"]) {
+      let saved = null;
+      try { saved = api.get(key, null); } catch { saved = null; }
+      if (looksLikeOverlayState(saved)) return SHARED.sanitiseOverlayState(saved);
+    }
+    return SHARED.buildOverlayState([]);
+  }
+
+  function overlayStateFromResult(result) {
+    if (!result || typeof result !== "object" || Array.isArray(result)) return null;
+    if (Array.isArray(result.overlays)) return SHARED.sanitiseOverlayState(result);
+    const single = normalise(result);
+    if (!single) return null;
+    if (!single.enabled && !String(single.text || "").trim()) return SHARED.buildOverlayState([]);
+    const id = SHARED.validInstanceId(result.id) ? result.id : "primary";
+    return SHARED.buildOverlayState([{ id, ...single }]);
+  }
+
+  function miniWatermarkKnown(api) {
+    let record = null;
+    try { record = api.getControlState?.(); } catch { record = null; }
+    const payload = record && record.payload && typeof record.payload === "object" ? record.payload : null;
+    if (looksLikeWatermark(payload)) return true;
+    let saved = null;
+    try { saved = api.get("state", null); } catch { saved = null; }
+    return looksLikeWatermark(saved);
+  }
+
+  function miniWatermarkState(api) {
+    let record = null;
+    try { record = api.getControlState?.(); } catch { record = null; }
+    const payload = record && record.payload && typeof record.payload === "object" ? record.payload : null;
+    if (looksLikeWatermark(payload)) return SHARED.sanitiseWatermark(payload);
+    let saved = null;
+    try { saved = api.get("state", null); } catch { saved = null; }
+    if (looksLikeWatermark(saved)) return SHARED.sanitiseWatermark(saved);
+    return SHARED.watermarkDefaults();
+  }
+
+  function clampWatermarkNumber(value, min, max) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return min;
+    return Math.round(Math.max(min, Math.min(max, number)));
+  }
+
+  function createOverlayMini(api, host) {
+    const UI = ROOT.PuppetClientMiniUI;
+    if (!UI || typeof UI.createWidget !== "function") {
+      host.textContent = "Quick controls are unavailable.";
+      return () => {};
+    }
+    let current = miniOverlayState(api);
+    let stateKnown = miniOverlayKnown(api);
+    let lastRequestId = null;
+    let lastGetId = null;
+    let getRequestedFor = null;
+    let setupNotice = "";
+    const hasOverlays = () => !!(current.overlays && current.overlays.length);
+    const publish = state => {
+      if (!api.peerId) return;
+      try {
+        ROOT.PuppetClientMiniShared?.publish?.("text-overlay", api.peerId, "mini", clonePlain(state));
+      } catch {}
+    };
+    const toggle = UI.createWidget(
+      { type: "toggle", key: "enabled", label: "Show messages" },
+      { onChange(value) { setEnabled(value === true); } }
+    );
+    const clear = UI.createWidget(
+      { type: "button", label: "Clear messages", variant: "ghost" },
+      { onClick() { clearMessages(); } }
+    );
+    host.appendChild(toggle.element);
+    host.appendChild(clear.element);
+    function requestStateIfNeeded() {
+      if (stateKnown || !api.bonded || !api.peerId || getRequestedFor === api.peerId) return;
+      getRequestedFor = api.peerId;
+      try {
+        const rid = api.send("textOverlay.get", {});
+        lastGetId = rid == null ? "*" : String(rid);
+      } catch { lastGetId = null; }
+    }
+    function refresh(override) {
+      if (override) {
+        current = override;
+        stateKnown = true;
+      } else {
+        current = miniOverlayState(api);
+        if (miniOverlayKnown(api)) stateKnown = true;
+      }
+      const bonded = api.bonded === true;
+      toggle.update(current.enabled === true, !bonded || !stateKnown || !hasOverlays(), current);
+      clear.update(false, !bonded || !stateKnown, current);
+      if (bonded) requestStateIfNeeded();
+      const notice = bonded && !hasOverlays() ? "Set up a message in the full workspace first." : "";
+      if (notice) {
+        setupNotice = notice;
+        api.setStatus(notice);
+      } else if (setupNotice) {
+        setupNotice = "";
+        api.setStatus("");
+      }
+    }
+    function handleGetResponse(message) {
+      if (lastGetId === null) return;
+      const rid = message.requestId != null ? String(message.requestId) : "";
+      if (lastGetId !== "*" && rid && rid !== lastGetId) return;
+      if (message.status === "queued" || message.status === "pending" || message.status === "timeout") return;
+      lastGetId = null;
+      if (message.status === "ok") {
+        const next = overlayStateFromResult(message.result);
+        if (next) {
+          try { api.set("state", next); } catch {}
+          setupNotice = "";
+          api.setStatus("");
+          refresh(next);
+          return;
+        }
+      }
+      setupNotice = "";
+      api.setStatus("");
+      refresh();
+    }
+    function setEnabled(enabled) {
+      if (!api.bonded) { api.setStatus("Select a verified Puppet tether first."); refresh(); return; }
+      if (!stateKnown || !hasOverlays()) { refresh(); return; }
+      const list = (current.overlays || []).map(item => ({ ...item, enabled }));
+      const payload = SHARED.normaliseOverlayPayload(SHARED.buildOverlayState(list));
+      if (!payload) { api.setStatus("Check the message settings in the full workspace."); refresh(); return; }
+      try {
+        const rid = api.send("textOverlay.set", payload);
+        lastRequestId = rid == null ? "*" : String(rid);
+        api.setStatus(enabled ? "Turning messages on…" : "Turning messages off…");
+      } catch (error) {
+        lastRequestId = null;
+        api.setStatus("Could not send: " + (error && error.message ? error.message : error));
+        refresh();
+      }
+    }
+    function clearMessages() {
+      if (!api.bonded) { api.setStatus("Select a verified Puppet tether first."); refresh(); return; }
+      if (!stateKnown) { refresh(); return; }
+      try {
+        const rid = api.send("textOverlay.clear", {});
+        lastRequestId = rid == null ? "*" : String(rid);
+        api.setStatus("Clearing messages…");
+      } catch (error) {
+        lastRequestId = null;
+        api.setStatus("Could not send: " + (error && error.message ? error.message : error));
+      }
+    }
+    const offResponse = api.onResponse(message => {
+      if (!message) return;
+      const command = String(message.command || "");
+      if (command === "textOverlay.get") { handleGetResponse(message); return; }
+      if (lastRequestId === null) return;
+      if (command !== "textOverlay.set" && command !== "textOverlay.clear") return;
+      if (lastRequestId !== "*" && message.requestId != null &&
+          String(message.requestId) !== lastRequestId) return;
+      if (message.status === "ok") {
+        lastRequestId = null;
+        refresh();
+        publish(current);
+      } else if (message.status === "queued" || message.status === "pending" || message.status === "timeout") {
+        lastRequestId = null;
+      } else {
+        lastRequestId = null;
+        refresh();
+      }
+    });
+    const offPeer = api.onPeerChange(() => {
+      lastRequestId = null;
+      lastGetId = null;
+      getRequestedFor = null;
+      stateKnown = miniOverlayKnown(api);
+      setupNotice = "";
+      refresh();
+    });
+    const offSync = api.onSync(event => {
+      if (!event || event.source !== "workspace") return;
+      const next = overlayStateFromResult(event.state);
+      setupNotice = "";
+      api.setStatus("");
+      refresh(next || undefined);
+    });
+    refresh();
+    return () => { offResponse?.(); offPeer?.(); offSync?.(); toggle.destroy?.(); clear.destroy?.(); };
+  }
+
+  function createWatermarkMini(api, host) {
+    const UI = ROOT.PuppetClientMiniUI;
+    if (!UI || typeof UI.createWidget !== "function") {
+      host.textContent = "Quick controls are unavailable.";
+      return () => {};
+    }
+    let current = miniWatermarkState(api);
+    let stateKnown = miniWatermarkKnown(api);
+    let lastRequestId = null;
+    let lastGetId = null;
+    let getRequestedFor = null;
+    let setupNotice = "";
+    const hasText = () => String(current.text || "").trim().length > 0;
+    const publish = state => {
+      if (!api.peerId) return;
+      try {
+        ROOT.PuppetClientMiniShared?.publish?.("text-overlay-watermark", api.peerId, "mini", clonePlain(state));
+      } catch {}
+    };
+    const toggle = UI.createWidget(
+      { type: "toggle", key: "enabled", label: "Watermark" },
+      { onChange(value) { sendChange({ enabled: value === true }); } }
+    );
+    const opacity = UI.createWidget(
+      { type: "range", key: "opacity", label: "Opacity", min: 1, max: 100, step: 1,
+        format: value => Math.round(Number(value) || 0) + "%" },
+      { onChange(value) { sendChange({ opacity: clampWatermarkNumber(value, 1, 100) }); } }
+    );
+    const angle = UI.createWidget(
+      { type: "range", key: "angle", label: "Angle", min: -90, max: 90, step: 1,
+        format: value => Math.round(Number(value) || 0) + "°" },
+      { onChange(value) { sendChange({ angle: clampWatermarkNumber(value, -90, 90) }); } }
+    );
+    host.appendChild(toggle.element);
+    host.appendChild(opacity.element);
+    host.appendChild(angle.element);
+    function requestStateIfNeeded() {
+      if (stateKnown || !api.bonded || !api.peerId || getRequestedFor === api.peerId) return;
+      getRequestedFor = api.peerId;
+      try {
+        const rid = api.send("textOverlay.watermark.get", {});
+        lastGetId = rid == null ? "*" : String(rid);
+      } catch { lastGetId = null; }
+    }
+    function refresh(override) {
+      if (override) {
+        current = SHARED.sanitiseWatermark(override);
+        stateKnown = true;
+      } else {
+        current = miniWatermarkState(api);
+        if (miniWatermarkKnown(api)) stateKnown = true;
+      }
+      const bonded = api.bonded === true;
+      toggle.update(current.enabled === true, !bonded || !stateKnown || (!current.enabled && !hasText()), current);
+      opacity.update(current.opacity, !bonded || !stateKnown, current);
+      angle.update(current.angle, !bonded || !stateKnown, current);
+      if (bonded) requestStateIfNeeded();
+      const notice = bonded && stateKnown && !hasText() ? "Set watermark text in the full workspace first." : "";
+      if (notice) {
+        setupNotice = notice;
+        api.setStatus(notice);
+      } else if (setupNotice) {
+        setupNotice = "";
+        api.setStatus("");
+      }
+    }
+    function handleGetResponse(message) {
+      if (lastGetId === null) return;
+      const rid = message.requestId != null ? String(message.requestId) : "";
+      if (lastGetId !== "*" && rid && rid !== lastGetId) return;
+      if (message.status === "queued" || message.status === "pending" || message.status === "timeout") return;
+      lastGetId = null;
+      if (message.status === "ok" && looksLikeWatermark(message.result)) {
+        const next = SHARED.sanitiseWatermark(message.result);
+        try { api.set("state", next); } catch {}
+        setupNotice = "";
+        api.setStatus("");
+        refresh(next);
+        return;
+      }
+      if (message.status === "unsupported") {
+        api.setStatus("This Puppet's client does not support the screen watermark.");
+        return;
+      }
+      setupNotice = "";
+      api.setStatus("");
+      refresh();
+    }
+    function sendChange(patch) {
+      if (!api.bonded) { api.setStatus("Select a verified Puppet tether first."); refresh(); return; }
+      if (!stateKnown) { refresh(); return; }
+      const next = SHARED.sanitiseWatermark({ ...current, ...patch });
+      if (next.enabled && !String(next.text || "").trim()) {
+        api.setStatus("Set watermark text in the full workspace first.");
+        refresh();
+        return;
+      }
+      const payload = SHARED.normaliseWatermark(next);
+      if (!payload) { api.setStatus("Check the watermark settings in the full workspace."); refresh(); return; }
+      try {
+        const rid = api.send("textOverlay.watermark.set", payload);
+        lastRequestId = rid == null ? "*" : String(rid);
+        try { api.set("state", next); } catch {}
+        api.setStatus("Sending watermark change…");
+      } catch (error) {
+        lastRequestId = null;
+        api.setStatus("Could not send: " + (error && error.message ? error.message : error));
+        refresh();
+      }
+    }
+    const offResponse = api.onResponse(message => {
+      if (!message) return;
+      const command = String(message.command || "");
+      if (command === "textOverlay.watermark.get") { handleGetResponse(message); return; }
+      if (lastRequestId === null) return;
+      if (command !== "textOverlay.watermark.set") return;
+      if (lastRequestId !== "*" && message.requestId != null &&
+          String(message.requestId) !== lastRequestId) return;
+      if (message.status === "ok") {
+        lastRequestId = null;
+        refresh();
+        publish(current);
+      } else if (message.status === "queued" || message.status === "pending" || message.status === "timeout") {
+        lastRequestId = null;
+      } else {
+        lastRequestId = null;
+        refresh();
+      }
+    });
+    const offPeer = api.onPeerChange(() => {
+      lastRequestId = null;
+      lastGetId = null;
+      getRequestedFor = null;
+      stateKnown = miniWatermarkKnown(api);
+      setupNotice = "";
+      refresh();
+    });
+    const offSync = api.onSync(event => {
+      if (!event || event.source !== "workspace") return;
+      const next = looksLikeWatermark(event.state) ? SHARED.sanitiseWatermark(event.state) : null;
+      setupNotice = "";
+      api.setStatus("");
+      refresh(next || undefined);
+    });
+    refresh();
+    return () => { offResponse?.(); offPeer?.(); offSync?.(); toggle.destroy?.(); opacity.destroy?.(); angle.destroy?.(); };
+  }
+
+  const overlayMini = {
+    title: "Text Overlay",
+    width: 224,
+    custom: createOverlayMini
+  };
+
+  const watermarkMini = {
+    title: "Watermark",
+    width: 216,
+    custom: createWatermarkMini
+  };
+
   ROOT.PuppetClientControlPanel.registerControl({
     id: "text-overlay",
     title: "Text Overlay",
     description: "Show text messages and a repeating watermark on the Puppet's screen.",
     keywords: ["text", "overlay", "screen", "message", "font", "colour", "color", "position", "saved", "preset", "template"],
 
+    mini: overlayMini,
+
     mount(context, workspace) {
+      const miniShared = ROOT.PuppetClientMiniShared;
       let selectedId = null;
       let selectedBonded = false;
       let confirmed = SHARED.buildOverlayState([]);
@@ -73,11 +458,24 @@
         if (value !== undefined) node.textContent = String(value);
         return node;
       };
+      const publishOverlayState = value => {
+        if (!selectedId) return;
+        try {
+          miniShared?.publish?.("text-overlay", String(selectedId), "workspace", clonePlain(value));
+        } catch {}
+      };
+      const publishWatermarkState = value => {
+        if (!selectedId) return;
+        try {
+          miniShared?.publish?.("text-overlay-watermark", String(selectedId), "workspace", clonePlain(value));
+        } catch {}
+      };
 
       const style = make("style");
       style.textContent = `
       .pc-text-overlay-control{display:grid;gap:13px;color:var(--pc-text);min-width:0}
       .lto-modebar{display:flex;align-items:center;justify-content:flex-start;gap:6px 12px;flex-wrap:wrap}
+      .lto-modebar .lto-pin-watermark{margin-left:auto;min-height:28px;padding:0 10px;font-size:11px}
       .lto-segment{display:inline-flex;padding:3px;gap:3px;background:var(--pc-well-bg);border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);box-shadow:var(--pc-shadow-inset)}
       .lto-segment-btn{appearance:none;border:1px solid transparent;background:transparent;color:var(--pc-text-2);font:600 12px/1 var(--pc-font);padding:0 14px;min-height:30px;border-radius:5px;cursor:pointer;transition:background var(--pc-ease),color var(--pc-ease),border-color var(--pc-ease),box-shadow var(--pc-ease),transform var(--pc-ease)}
       .lto-segment-btn:hover{color:var(--pc-text);background:var(--pc-surface-2)}
@@ -199,7 +597,14 @@
       watermarkTab.setAttribute("aria-controls", "lto-panel-watermark");
       watermarkTab.tabIndex = -1;
       segment.append(messagesTab, watermarkTab);
-      modeBar.append(segment, make("span", "lto-caption", "Messages and watermarks are separate."));
+      const wmPinButton = make("button", "pc-button pc-button--ghost pc-button--compact lto-pin-watermark", "Pin watermark");
+      wmPinButton.type = "button";
+      wmPinButton.title = "Pin compact watermark controls";
+      wmPinButton.setAttribute("aria-label", "Pin compact watermark controls");
+      wmPinButton.addEventListener("click", () => {
+        try { ROOT.PuppetClientMiniControls?.pin?.("text-overlay-watermark"); } catch {}
+      });
+      modeBar.append(segment, make("span", "lto-caption", "Messages and watermarks are separate."), wmPinButton);
       const messagesPanel = make("div", "lto-mode-panel");
       messagesPanel.id = "lto-panel-messages";
       messagesPanel.setAttribute("role", "tabpanel");
@@ -558,7 +963,7 @@
       statusBar.appendChild(status);
       shell.append(target, modeBar, messagesPanel, watermarkPanel, statusBar);
       workspace.append(style, shell);
-      setMode("messages");
+      setMode(context.getInitialSection?.() === "watermark" ? "watermark" : "messages");
 
       function loadLibrary() {
         let raw = null;
@@ -1593,6 +1998,7 @@
           }
           renderWatermarkPreview();
           renderWatermarkRemote();
+          publishWatermarkState(confirmedWatermark);
           status.textContent = action === "on"
             ? "Puppet confirmed: watermark turned on."
             : action === "off"
@@ -1633,6 +2039,7 @@
               : action === "sync"
                 ? "Received the Puppet's current Text Overlay state."
                 : "Puppet confirmed: Text Overlay changes applied.";
+        publishOverlayState(confirmed);
         updateAvailability(peer);
         if (action === "sync") requestWatermarkState(peer);
       }
@@ -1685,6 +2092,40 @@
         setPeer(peer, true);
       });
       const offResponse = context.onResponse(applyResponse);
+      const offMiniOverlay = miniShared?.subscribe?.("text-overlay", event => {
+        if (!event || event.source !== "mini") return;
+        if (!selectedId || String(event.peerId) !== String(selectedId)) return;
+        if (!event.state || typeof event.state !== "object") return;
+        const next = SHARED.sanitiseOverlayState(event.state);
+        if (!next) return;
+        pending = null;
+        confirmed = next;
+        remoteKnown = true;
+        dirty = false;
+        editingInstanceId = null;
+        draft = configFromState(confirmed);
+        syncForm();
+        renderPreview();
+        renderConfirmed();
+        status.textContent = "Updated from pinned quick controls.";
+      });
+      const offMiniWatermark = miniShared?.subscribe?.("text-overlay-watermark", event => {
+        if (!event || event.source !== "mini") return;
+        if (!selectedId || String(event.peerId) !== String(selectedId)) return;
+        if (!event.state || typeof event.state !== "object") return;
+        pending = null;
+        confirmedWatermark = SHARED.sanitiseWatermark(event.state);
+        watermarkKnown = true;
+        watermarkUnsupported = false;
+        watermarkPendingDraft = null;
+        watermarkDraftDirty = false;
+        watermarkDraft = { ...confirmedWatermark };
+        syncWatermarkForm();
+        renderWatermarkPreview();
+        renderWatermarkRemote();
+        renderButtons();
+        status.textContent = "Watermark updated from pinned quick controls.";
+      });
 
       let previewFrame = null;
       function schedulePreview() {
@@ -1717,6 +2158,8 @@
         offSelection?.();
         offStatus?.();
         offResponse?.();
+        try { offMiniOverlay?.(); } catch {}
+        try { offMiniWatermark?.(); } catch {}
         clearDeleteTimer();
         if (previewFrame !== null) {
           cancelAnimationFrame(previewFrame);
@@ -1730,6 +2173,15 @@
       };
     }
   });
+
+  try {
+    ROOT.PuppetClientMiniControls?.registerMini?.("text-overlay-watermark", {
+      title: "Watermark",
+      description: "Quick watermark activation and visibility.",
+      bundleId: "text-overlay",
+      mini: watermarkMini
+    });
+  } catch {}
 
   console.info("[Puppet Client Text Overlay] browser interface control registered.");
 })();

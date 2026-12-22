@@ -13,6 +13,8 @@
   const MAX_CONTROL_RECORDS = 512;
   const MAX_CONTROL_HISTORY = 120;
   const MAX_CONTROL_PAYLOAD_CHARS = 16000;
+  const MAX_MINI_WINDOWS = 64;
+  const MINI_POSITION_LIMIT = 100000;
   const MAX_JOURNAL_ENTRIES = 80;
   // Hard safety bound: unacknowledged events are never truncated, but the
   // queue cannot grow without limit if the store is abused.
@@ -378,6 +380,28 @@
     return Object.keys(clean).length ? clean : null;
   }
 
+  // Pinned mini-window positions are presentation preferences. They may be
+  // negative or far off-screen by design, so this cleaner keeps the full
+  // signed range and never recentres a window.
+  function cleanMiniWindows(value) {
+    const clean = {};
+    if (!isObject(value)) return clean;
+    let count = 0;
+    for (const key of Object.keys(value)) {
+      if (count >= MAX_MINI_WINDOWS) break;
+      if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(key)) continue;
+      const item = value[key];
+      if (!isObject(item) || !Number.isFinite(item.left) || !Number.isFinite(item.top)) continue;
+      clean[key] = {
+        left: Math.max(-MINI_POSITION_LIMIT, Math.min(MINI_POSITION_LIMIT, Math.round(item.left))),
+        top: Math.max(-MINI_POSITION_LIMIT, Math.min(MINI_POSITION_LIMIT, Math.round(item.top)))
+      };
+      count += 1;
+    }
+    return clean;
+  }
+
   function cleanTextOverlay(value) {
     if (!isObject(value)) return null;
     const fonts = ["system", "arial", "serif", "mono", "rounded"];
@@ -440,6 +464,7 @@
         libraries: {},
         lastControlledPeer: null,
         panelPositions: null,
+        miniWindows: {},
         journal: [],
         journalAcked: [],
         activityLog: [],
@@ -466,6 +491,7 @@
       data.libraries = isObject(data.libraries) ? data.libraries : {};
       data.lastControlledPeer = data.lastControlledPeer ? validMember(data.lastControlledPeer) : null;
       data.panelPositions = cleanPositions(data.panelPositions);
+      data.miniWindows = cleanMiniWindows(data.miniWindows);
       // Never silently discard durable journal entries on load. Every entry
       // in the journal is unacknowledged critical relationship state.
       data.journal = Array.isArray(data.journal)
@@ -1179,9 +1205,14 @@
         return true;
       },
       getPanelPositions: () => clone(data.panelPositions),
+      getMiniWindows: () => clone(data.miniWindows || {}),
       setPanelPositions(value) {
         const positions = cleanPositions(value);
         return queuePreference(next => { next.panelPositions = positions; });
+      },
+      setMiniWindows(value) {
+        const windows = cleanMiniWindows(value);
+        return queuePreference(next => { next.miniWindows = windows; });
       },
       flush: () => flushPendingPreference(),
       getMigrationStatus: () => clone(data.migrations),

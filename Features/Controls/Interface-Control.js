@@ -36,6 +36,43 @@
     description: "Block the Puppet from leaving, opening the wardrobe or selecting players.",
     keywords: ["interface", "control", "block", "leaving", "exit", "door", "room", "wardrobe", "clothes", "player", "interaction", "select", "self"],
 
+    mini: {
+      title: "Interface Control",
+      width: 236,
+      read(api) {
+        let source = null;
+        const record = api.getControlState?.();
+        if (record && record.payload && typeof record.payload === "object" &&
+            typeof record.payload.blockLeaving === "boolean") {
+          source = record.payload;
+        }
+        if (!source) {
+          const saved = api.get("state", null);
+          if (saved && typeof saved === "object") source = saved;
+        }
+        return source ? SHARED.sanitiseInterfaceControl(source) : SHARED.defaults();
+      },
+      normalise(state) {
+        return SHARED.sanitiseInterfaceControl(state);
+      },
+      apply(api, nextState) {
+        const payload = SHARED.normaliseInterfaceControl(nextState);
+        if (!payload) throw new Error("Interface Control settings are invalid.");
+        api.set("state", SHARED.clone(payload));
+        api.send(COMMAND_SET, SHARED.clone(payload));
+        return SHARED.clone(payload);
+      },
+      controls: [
+        { type: "toggle", key: "blockLeaving", label: "Block Leaving" },
+        { type: "toggle", key: "blockWardrobe", label: "Block Wardrobe" },
+        { type: "toggle", key: "blockPlayerInteraction", label: "Block Player Interaction" },
+        {
+          type: "toggle", key: "blockSelf", label: "Also Block Self",
+          when: state => !!state && state.blockPlayerInteraction === true
+        }
+      ]
+    },
+
     mount(context, workspace) {
       let state = SHARED.defaults();
       let selectedId = null;
@@ -302,6 +339,9 @@
         try {
           context.setSetting("state", SHARED.clone(state), selectedId);
         } catch {}
+        try {
+          ROOT.PuppetClientMiniShared?.publish?.(CONTROL_ID, String(selectedId), "workspace", SHARED.clone(state));
+        } catch {}
       }
 
       function updateAvailability(p) {
@@ -440,6 +480,16 @@
             }
           })
         : null;
+      const offMini = ROOT.PuppetClientMiniShared?.subscribe?.(CONTROL_ID, event => {
+        if (destroyed || !event || event.source !== "mini") return;
+        if (!selectedId || String(event.peerId) !== String(selectedId)) return;
+        const next = event.state ? SHARED.normaliseInterfaceControl(event.state) : null;
+        if (!next) return;
+        state = SHARED.clone(next);
+        pendingRequest = null;
+        syncControlsFromState();
+        refreshStatusForConnection();
+      });
 
       try {
         if (typeof workspace.appendChild === "function") workspace.appendChild(root);
@@ -455,6 +505,7 @@
         try { offSelection?.(); } catch {}
         try { offResponse?.(); } catch {}
         try { offParticipantStatus?.(); } catch {}
+        try { offMini?.(); } catch {}
         try {
           if (root && typeof root.remove === "function") root.remove();
           else if (root && root.parentNode && typeof root.parentNode.removeChild === "function") {

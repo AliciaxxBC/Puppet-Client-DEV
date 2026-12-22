@@ -250,6 +250,7 @@
         if (panel) panel.hidden = true;
         if (bubble) bubble.hidden = true;
         renderDashboard();
+        syncMiniSuppressed();
         return true;
       }
       // Unseal by restoring the normal minimised bubble only on the actual
@@ -258,6 +259,7 @@
       if (changed) setMinimized(true);
       restoreRememberedSelection();
       renderDashboard();
+      syncMiniSuppressed();
       return false;
     }
 
@@ -275,6 +277,7 @@
       }
       applyDomBlockVisibility();
       renderDashboard();
+      syncMiniSuppressed();
       return changed;
     }
 
@@ -358,12 +361,24 @@
         if (panel) panel.hidden = true;
         if (bubble) bubble.hidden = true;
         renderDashboard();
+        syncMiniSuppressed();
         return true;
       }
       if (changed) setMinimized(true);
       restoreRememberedSelection();
       renderDashboard();
+      syncMiniSuppressed();
       return false;
+    }
+
+    // Pinned mini-windows follow the same availability gates as the panel:
+    // they hide while sealed or blocked and return without losing their pins.
+    function syncMiniSuppressed() {
+      try {
+        ROOT.PuppetClientMiniControls?.setSuppressed?.(stopped || sealed || locallyBlocked || domBlocked);
+      } catch (error) {
+        console.warn("[Puppet Client Puppeteer] Mini-window visibility update failed:", error);
+      }
     }
 
     const text = (tag, value, className) => {
@@ -589,6 +604,8 @@
       participants.clear();
       renderDashboard();
       updateConnectionStatus();
+      try { ROOT.PuppetClientMiniControls?.handleRuntimeAttach?.(); }
+      catch (error) { console.warn("[Puppet Client Puppeteer] Mini-window restore failed:", error); }
       return true;
     }
 
@@ -634,6 +651,12 @@
       unsubscribeTransport = nextUnsubscribe;
 
       updateConnectionStatus();
+      try {
+        if (transport) ROOT.PuppetClientMiniControls?.handleRuntimeAttach?.();
+        else ROOT.PuppetClientMiniControls?.handleRuntimeDetach?.();
+      } catch (error) {
+        console.warn("[Puppet Client Puppeteer] Mini-window runtime update failed:", error);
+      }
       return true;
     }
 
@@ -1945,7 +1968,7 @@
       /* Shared design tokens and component styles for the whole Puppet Client UI.
        * Tokens live on the panel, bubble and standalone popup so every screen
        * and dialog shares one visual language without touching game CSS. */
-      :is(#pc-puppeteer,#pc-bubble,.pc-tether-popup,.pc-orgasm-popup,.pc-error-badge){
+      :is(#pc-puppeteer,#pc-bubble,.pc-tether-popup,.pc-orgasm-popup,.pc-error-badge,#pc-mini-layer){
         --pc-bg:#09070d;--pc-bg-deep:#040308;--pc-bg-sidebar:#06050a;--pc-bg-header:#110d17;--pc-bg-panel-top:#0d0a13;--pc-bg-header-deep:#0a0710;--pc-bg-workspace:#0b0811;
         --pc-surface-1:#18151e;--pc-surface-2:#211d27;--pc-surface-3:#2a2531;
         --pc-surface-hover:#362e3f;--pc-surface-active:#42384b;
@@ -2399,6 +2422,9 @@
 
       stopped = true;
 
+      try { ROOT.PuppetClientMiniControls?.handleRuntimeDetach?.(); }
+      catch (error) { console.warn("[Puppet Client Puppeteer] Mini-window cleanup failed:", error); }
+
       if (unsubscribeTransport) {
         try {
           unsubscribeTransport();
@@ -2512,6 +2538,16 @@
         return true;
       },
 
+      // Opens an existing workspace without changing the selected Puppet.
+      openFeature: (featureId = "control") => {
+        const target = String(featureId || "control");
+        if (stopped || sealed || locallyBlocked || domBlocked) return false;
+        if (target !== "dashboard" && !features.has(target)) return false;
+        activateFeature(target);
+        if (minimized) setMinimized(false);
+        return true;
+      },
+
       getActiveFeature: () => activeFeature,
 
       sendCommand: (command, payload, participantId) =>
@@ -2519,6 +2555,14 @@
       syncControlsForParticipant,
       cancelPendingForPeer,
       retirePeerForRoleSwap,
+      getControlSetting: (controlId, key, fallback, participantId = selectedId) => {
+        const settings = readSettings(String(controlId), participantId);
+        return own(settings, key) ? settings[key] : fallback;
+      },
+      setControlSetting: (controlId, key, value, participantId = selectedId) =>
+        writeSetting(String(controlId), key, value, participantId),
+      getControlState: (controlId, participantId = selectedId) =>
+        controlStateFor(controlId, participantId),
       getControlStatus: controlStatusFor,
 
       onResponse,

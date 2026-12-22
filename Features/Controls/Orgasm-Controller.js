@@ -166,13 +166,214 @@
       Math.random().toString(36).slice(2, 10);
   }
 
+  function extractOrgasmConfig(result) {
+    if (!result || typeof result !== "object" || Array.isArray(result)) return null;
+    for (const candidate of [result, result.config, result.state, result.confirmed]) {
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate) &&
+          ("lockEnabled" in candidate || "permissionMode" in candidate || "timer" in candidate)) {
+        return sanitiseConfig(candidate);
+      }
+    }
+    return null;
+  }
+
+  function detectOrgasmMiniState(api) {
+    const hasConfig = value => !!value && typeof value === "object" && !Array.isArray(value) &&
+      ("lockEnabled" in value || "permissionMode" in value || "timer" in value);
+    let record = null;
+    try { record = api.getControlState?.(); } catch { record = null; }
+    const payload = record && record.payload && typeof record.payload === "object" ? record.payload : null;
+    if (hasConfig(payload)) return { config: sanitiseConfig(payload), known: true };
+    const meta = api.peer && api.peer.metadata && api.peer.metadata.orgasmController;
+    if (hasConfig(meta)) return { config: sanitiseConfig(meta), known: true };
+    let saved = null;
+    try { saved = api.get("state", null); } catch { saved = null; }
+    if (hasConfig(saved)) return { config: sanitiseConfig(saved), known: true };
+    return { config: defaultConfig(), known: false };
+  }
+
+  function createOrgasmMini(api, host) {
+    const UI = ROOT.PuppetClientMiniUI;
+    if (!UI || typeof UI.createWidget !== "function") {
+      host.textContent = "Quick controls are unavailable.";
+      return () => {};
+    }
+    let current = defaultConfig();
+    let stateKnown = false;
+    let busy = false;
+    let pendingConfig = null;
+    let lastRequestId = null;
+    let lastGetId = null;
+    let getRequestedFor = null;
+    const readCapabilities = () => {
+      const meta = api.peer && api.peer.metadata && api.peer.metadata.orgasmController;
+      const caps = meta && meta.capabilities && typeof meta.capabilities === "object" ? meta.capabilities : {};
+      return { lock: caps.lock !== false, forced: caps.forced !== false };
+    };
+    const publish = state => {
+      if (!api.peerId) return;
+      try {
+        ROOT.PuppetClientMiniShared?.publish?.("orgasm-controller", api.peerId, "mini", clone(state));
+      } catch {}
+    };
+    const lock = UI.createWidget(
+      { type: "toggle", key: "lockEnabled", label: "Orgasm lock" },
+      { onChange(value) { sendConfig({ lockEnabled: value === true }); } }
+    );
+    const timer = UI.createWidget(
+      { type: "toggle", key: "timer.enabled", label: "Auto timer" },
+      { onChange(value) { sendConfig({ timerEnabled: value === true }); } }
+    );
+    const permission = UI.createWidget(
+      { type: "segmented", key: "permissionMode", label: "Approval", options: [
+        { value: "none", label: "None" },
+        { value: "ask-puppet", label: "Ask Puppet" },
+        { value: "puppet-asks", label: "Puppet Asks" }
+      ] },
+      { onChange(value) { if (PERMISSION_MODES.includes(value)) sendConfig({ permissionMode: value }); } }
+    );
+    host.appendChild(lock.element);
+    host.appendChild(timer.element);
+    host.appendChild(permission.element);
+    function requestStateIfNeeded() {
+      if (stateKnown || !api.bonded || !api.peerId) return;
+      if (getRequestedFor === api.peerId) return;
+      getRequestedFor = api.peerId;
+      try {
+        const rid = api.send("orgasmController.get", {});
+        lastGetId = rid == null ? "*" : String(rid);
+        api.setStatus("Loading Puppet state…");
+      } catch {
+        lastGetId = null;
+      }
+    }
+    function refresh(override) {
+      if (override) {
+        current = sanitiseConfig(override);
+        stateKnown = true;
+      } else {
+        const detected = detectOrgasmMiniState(api);
+        current = detected.config;
+        stateKnown = detected.known;
+      }
+      const bonded = api.bonded === true;
+      const caps = readCapabilities();
+      const blocked = !bonded || busy || !stateKnown;
+      lock.update(current.lockEnabled === true, blocked || !caps.lock, current);
+      timer.update(current.timer.enabled === true, blocked || !caps.forced, current);
+      permission.update(current.permissionMode, blocked, current);
+      requestStateIfNeeded();
+    }
+    function sendConfig(patch) {
+      if (!api.bonded) { api.setStatus("Select a verified Puppet tether first."); refresh(); return; }
+      if (!stateKnown) { api.setStatus("Waiting for the Puppet's confirmed state first."); refresh(); return; }
+      if (busy) { api.setStatus("Wait for the current request to finish."); refresh(); return; }
+      const base = current;
+      const timerEnabled = typeof patch.timerEnabled === "boolean" ? patch.timerEnabled : base.timer.enabled === true;
+      const timerStatus = timerEnabled
+        ? (base.timer.status === "paused" && patch.timerEnabled !== true ? "paused" : "running")
+        : "stopped";
+      const candidate = {
+        lockEnabled: typeof patch.lockEnabled === "boolean" ? patch.lockEnabled : base.lockEnabled === true,
+        permissionMode: PERMISSION_MODES.includes(patch.permissionMode) ? patch.permissionMode : base.permissionMode,
+        timer: { enabled: timerEnabled, intervalMs: base.timer.intervalMs, status: timerStatus }
+      };
+      const checked = validateOutgoing(candidate);
+      if (!checked.ok) { api.setStatus(checked.errors[0] || "Check the Orgasm Controller settings."); refresh(); return; }
+      try {
+        const rid = api.send("orgasmController.set", checked.config);
+        lastRequestId = rid == null ? "*" : String(rid);
+        pendingConfig = checked.config;
+        busy = true;
+        api.setStatus("Sending Orgasm Controller settings…");
+        refresh();
+      } catch (error) {
+        lastRequestId = null;
+        pendingConfig = null;
+        busy = false;
+        api.setStatus("Could not send: " + (error && error.message ? error.message : error));
+        refresh();
+      }
+    }
+    const offResponse = api.onResponse(message => {
+      if (!message) return;
+      const command = String(message.command || "");
+      const rid = message.requestId != null ? String(message.requestId) : "";
+      if (command === "orgasmController.get" && lastGetId !== null) {
+        if (lastGetId !== "*" && rid && rid !== lastGetId) return;
+        lastGetId = null;
+        if (message.status === "ok") {
+          const next = extractOrgasmConfig(message.result);
+          if (next) {
+            try { api.set("state", next); } catch {}
+            refresh(next);
+          }
+          api.setStatus("");
+        } else if (message.status === "queued" || message.status === "pending" || message.status === "timeout") {
+          return;
+        } else {
+          api.setStatus("");
+          refresh();
+        }
+        return;
+      }
+      if (command === "orgasmController.set" && lastRequestId !== null) {
+        if (lastRequestId !== "*" && rid && rid !== lastRequestId) return;
+        if (message.status === "ok") {
+          const updated = pendingConfig || extractOrgasmConfig(message.result) || current;
+          lastRequestId = null;
+          pendingConfig = null;
+          busy = false;
+          try { api.set("state", updated); } catch {}
+          refresh(updated);
+          publish(current);
+        } else if (message.status === "queued" || message.status === "pending" || message.status === "timeout") {
+          lastRequestId = null;
+          pendingConfig = null;
+          busy = false;
+        } else {
+          lastRequestId = null;
+          pendingConfig = null;
+          busy = false;
+          refresh();
+        }
+      }
+    });
+    const offPeer = api.onPeerChange(() => {
+      lastRequestId = null;
+      lastGetId = null;
+      pendingConfig = null;
+      busy = false;
+      getRequestedFor = null;
+      refresh();
+    });
+    const offSync = api.onSync(event => {
+      if (!event || event.source !== "workspace") return;
+      if (event.peerId && String(event.peerId) !== String(api.peerId)) return;
+      const next = extractOrgasmConfig(event.state) || extractOrgasmConfig(event.state && event.state.config);
+      refresh(next || undefined);
+    });
+    refresh();
+    return () => {
+      offResponse?.(); offPeer?.(); offSync?.();
+      lock.destroy?.(); timer.destroy?.(); permission.destroy?.();
+    };
+  }
+
   ROOT.PuppetClientControlPanel.registerControl({
     id: CONTROL_ID,
     title: "Orgasm Controller",
     description: "Control orgasm lock, forced orgasms, timers and permissions.",
     keywords: ["orgasm", "lock", "forced", "timer", "automatic", "permission", "ask", "approval", "arousal"],
 
+    mini: {
+      title: "Orgasm Controller",
+      width: 236,
+      custom: createOrgasmMini
+    },
+
     mount(context, workspace) {
+      const miniShared = ROOT.PuppetClientMiniShared;
       let selectedId = null;
       let selectedBonded = false;
       let connectionState = "disconnected";
@@ -679,6 +880,21 @@
         };
       }
 
+      function publishMini() {
+        if (!selectedId) return;
+        try {
+          miniShared?.publish?.("orgasm-controller", String(selectedId), "workspace", clone({
+            lockEnabled: confirmed.lockEnabled,
+            permissionMode: confirmed.permissionMode,
+            timer: {
+              enabled: confirmed.timer.enabled,
+              intervalMs: confirmed.timer.intervalMs,
+              status: confirmed.timer.status
+            }
+          }));
+        } catch {}
+      }
+
       function applyConfigFields(source) {
         if (!source || typeof source !== "object") return;
         const hasConfig = "lockEnabled" in source || "permissionMode" in source || "timer" in source;
@@ -693,6 +909,7 @@
         if (Number.isFinite(rev)) confirmedRevision = rev;
         remoteKnown = true;
         syncInputsFromConfirmed();
+        publishMini();
       }
 
       function applyCapabilities(source) {
@@ -1477,6 +1694,20 @@
         if (statusTicker && typeof statusTicker.unref === "function") statusTicker.unref();
       }
 
+      const offMini = miniShared?.subscribe?.(CONTROL_ID, event => {
+        if (destroyed || !event || event.source !== "mini") return;
+        if (!selectedId || String(event.peerId) !== String(selectedId)) return;
+        if (!event.state || typeof event.state !== "object") return;
+        if (hasPendingBlocking()) return;
+        const next = extractOrgasmConfig(event.state);
+        if (!next) return;
+        confirmed = next;
+        remoteKnown = true;
+        syncInputsFromConfirmed();
+        actionStatus = "Updated from pinned quick controls.";
+        renderControls();
+      });
+
       syncInputsFromConfirmed();
       selectPeer(readPeer(), true);
 
@@ -1485,6 +1716,7 @@
         try { offSelection && offSelection(); } catch {}
         try { offStatus && offStatus(); } catch {}
         try { offResponse && offResponse(); } catch {}
+        try { offMini && offMini(); } catch {}
         if (statusTicker !== null && typeof clearInterval === "function") {
           clearInterval(statusTicker);
         }

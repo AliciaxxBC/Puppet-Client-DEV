@@ -25,9 +25,45 @@
       "limit", "characters", "forced speech", "puppet says", "filter"
     ],
 
+    mini: {
+      title: "Speech Controls",
+      width: 236,
+      read(api) {
+        let record = null;
+        try { record = api.getControlState?.(); } catch { record = null; }
+        const payload = record && record.payload && typeof record.payload === "object" ? record.payload : null;
+        if (payload && (Array.isArray(payload.blockedWords) || Array.isArray(payload.replacements) ||
+            (payload.shouting && typeof payload.shouting === "object"))) {
+          return RULES.sanitiseConfig(payload);
+        }
+        const saved = api.get("state", null);
+        if (saved && typeof saved === "object") return RULES.sanitiseConfig(saved);
+        return RULES.defaultConfig();
+      },
+      normalise(state) {
+        return RULES.sanitiseConfig(state);
+      },
+      apply(api, nextState) {
+        const candidate = RULES.sanitiseConfig(nextState);
+        const checked = RULES.validateConfig(candidate);
+        if (!checked.ok) throw new Error(checked.errors[0] || "Speech Controls settings are invalid.");
+        const plain = JSON.parse(JSON.stringify(checked.config));
+        api.set("state", plain);
+        api.send("speech-controls.set", JSON.parse(JSON.stringify(plain)));
+        return JSON.parse(JSON.stringify(plain));
+      },
+      controls: [
+        { type: "toggle", key: "shouting.enabled", label: "Shouting filter" },
+        { type: "toggle", key: "maxWords.enabled", label: "Max words limit" },
+        { type: "toggle", key: "minWords.enabled", label: "Min words limit" },
+        { type: "toggle", key: "maxCharsPerWord.enabled", label: "Word length limit" }
+      ]
+    },
+
     mount(context, workspace) {
       let selectedId = null;
       let selectedBonded = false;
+      const miniShared = ROOT.PuppetClientMiniShared;
       let config = RULES.defaultConfig();
       let savedSnapshot = JSON.stringify(config);
       let activeSection = "blocked";
@@ -923,6 +959,9 @@
         try {
           lastSent.set(peer.id, JSON.stringify(plain));
           context.sendCommand("speech-controls.set", plain, peer.id);
+          try {
+            miniShared?.publish?.("speech-controls", String(peer.id), "workspace", JSON.parse(JSON.stringify(plain)));
+          } catch {}
         } catch (error) {
           saveState = "error";
           saveStatus.textContent = "Could not send Speech Controls: " + (error.message || error);
@@ -1063,12 +1102,34 @@
         }
       });
 
+      const offMini = miniShared?.subscribe?.("speech-controls", event => {
+        if (!event || event.source !== "mini") return;
+        if (!selectedId || String(event.peerId) !== String(selectedId)) return;
+        if (!event.state || typeof event.state !== "object") return;
+        config = RULES.sanitiseConfig(event.state);
+        savedSnapshot = JSON.stringify(config);
+        saveState = null;
+        editingBlocked = -1;
+        editingReplacement = -1;
+        blockedError.textContent = "";
+        replaceError.textContent = "";
+        refreshLimits();
+        refreshShouting();
+        rebuildBlockedList();
+        rebuildReplacementList();
+        refreshSections();
+        updateSaveBar();
+        saveStatus.textContent = "Updated from pinned quick controls.";
+        updateForcedUi();
+      });
+
       loadFor(context.getSelectedParticipant());
 
       return () => {
         offStatus?.();
         offSelection?.();
         offResponse?.();
+        offMini?.();
         for (const timer of timers) clearTimeout(timer);
         timers.clear();
         style.remove();

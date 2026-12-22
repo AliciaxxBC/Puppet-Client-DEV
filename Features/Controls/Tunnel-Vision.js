@@ -56,6 +56,41 @@
     description: "Restrict the Puppet's view to a configurable vision area.",
     keywords: ["tunnel", "vision", "tunnel vision", "mask", "radius", "cursor", "follow", "spotlight", "dark", "vignette", "screen", "view"],
 
+    mini: {
+      title: "Tunnel Vision",
+      read(api) {
+        return SHARED.sanitiseTunnelVision(api.get("state", null));
+      },
+      normalise(value) {
+        return SHARED.sanitiseTunnelVision(value);
+      },
+      apply(api, nextState) {
+        const checked = SHARED.sanitiseTunnelVision(nextState);
+        const payload = SHARED.normaliseTunnelVision(checked);
+        if (!payload) throw new Error("Tunnel Vision settings are invalid.");
+        api.set("state", clone(payload));
+        api.send("tunnel-vision.set", clone(payload));
+        return clone(payload);
+      },
+      controls: [
+        { type: "toggle", key: "enabled", label: "Enable Tunnel Vision" },
+        {
+          type: "segmented", key: "viewMode", label: "Vision style",
+          options: VIEW_MODE_OPTIONS.map(option => ({ value: option.value, label: option.label }))
+        },
+        {
+          type: "select", key: "mode", label: "Vision mode",
+          options: MODE_OPTIONS.map(option => ({ value: option.value, label: option.label }))
+        },
+        {
+          type: "range", key: "radius", label: "Visible radius",
+          min: 5, max: 85, step: 1,
+          format: value => Math.round(Number(value) || 0) + "%",
+          disabled: state => state.mode === "dynamic"
+        }
+      ]
+    },
+
     mount(context, workspace) {
       const doc = ROOT.document || (typeof document !== "undefined" ? document : null);
       const setTimer = typeof ROOT.setTimeout === "function"
@@ -580,6 +615,9 @@
           // Local storage can be unavailable in a restricted context. The
           // visible control still works and reports send errors separately.
         }
+        try {
+          ROOT.PuppetClientMiniShared?.publish?.(CONTROL_ID, String(selectedId), "workspace", clone(state));
+        } catch (_) {}
       }
 
       function setStatus(text, tone) {
@@ -1011,6 +1049,17 @@
             }
           })
         : null;
+      const offMini = ROOT.PuppetClientMiniShared?.subscribe?.(CONTROL_ID, event => {
+        if (destroyed || !event || event.source !== "mini" ||
+            !selectedId || String(event.peerId) !== String(selectedId)) return;
+        const previousMode = state.mode;
+        state = SHARED.sanitiseTunnelVision(event.state);
+        resetModeInteraction(previousMode, state.mode);
+        syncControlsFromState();
+        refreshModeFields();
+        refreshPreview();
+        if (selectedBonded) setStatus("Updated from pinned controls.", "neutral");
+      });
 
       function onResize() {
         if (destroyed) return;
@@ -1100,6 +1149,7 @@
             preview.stage.removeEventListener("pointerdown", preview.stageListeners.pointer);
           } catch (_) {}
         }
+        try { offMini?.(); } catch (_) {}
         try { offParticipantStatus?.(); } catch (_) {}
         try { offSelection?.(); } catch (_) {}
         try { offResponse?.(); } catch (_) {}

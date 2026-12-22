@@ -9,9 +9,9 @@
   const puppeteer=ROOT.PuppetClientPuppeteer;
   let unregisterFeature=null, activeControl=null, activeCleanup=null, api=null;
   let featureApi=null, indexView=null, detailView=null, grid=null, gridScroll=null, search=null;
-  let lastSelectedId=null, openToken=0;
+  let lastSelectedId=null, openToken=0, requestedSection=null;
   let gridPreloadHandler=null, gridFocusHandler=null;
-  let targetNameEl=null, targetMetaEl=null, targetPillEl=null, detailBody=null, detailTitle=null, detailDescription=null, backButton=null;
+  let targetNameEl=null, targetMetaEl=null, targetPillEl=null, detailBody=null, detailTitle=null, detailTitleRow=null, detailDescription=null, backButton=null, pinButton=null, offMiniPins=null;
   const make=(tag,cls,value)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=String(value);return n;};
   function normaliseKeywords(value){return Array.isArray(value)?value.map(String):[];}
   function entryFor(def){
@@ -19,7 +19,30 @@
     const title=String(def.title??id);
     const description=String(def.description??"");
     const keywords=normaliseKeywords(def.keywords);
-    return {id,title,description,keywords,mount:typeof def.mount==="function"?def.mount:null,searchText:[title,description,...keywords].join(" ").toLocaleLowerCase()};
+    const mini=def.mini&&typeof def.mini==="object"?def.mini:null;
+    return {id,title,description,keywords,mini,mount:typeof def.mount==="function"?def.mount:null,searchText:[title,description,...keywords].join(" ").toLocaleLowerCase()};
+  }
+  function hasMini(item){return !!(item&&item.mini&&(typeof item.mini.custom==="function"||Array.isArray(item.mini.controls)));}
+  function refreshPinButton(){
+    if(!pinButton)return;
+    const item=activeControl?controls.get(activeControl):null;
+    const show=hasMini(item);
+    if(pinButton.hidden!==!show)pinButton.hidden=!show;
+    const manager=ROOT.PuppetClientMiniControls;
+    if(!show){
+      pinButton.disabled=true;
+      pinButton.setAttribute("aria-pressed","false");
+      pinButton.textContent="Pin quick controls";
+      return;
+    }
+    const pinned=!!(manager&&typeof manager.isPinned==="function"&&manager.isPinned(item.id));
+    pinButton.disabled=!(manager&&typeof manager.pin==="function");
+    pinButton.setAttribute("aria-pressed",pinned?"true":"false");
+    const label=pinned?"Pinned":"Pin quick controls";
+    if(pinButton.textContent!==label)pinButton.textContent=label;
+    const hint=pinned?"Quick controls are pinned. Click to bring them to the front.":"Open this control as a small pinned window.";
+    pinButton.title=hint+" "+item.title;
+    pinButton.setAttribute("aria-label",hint+" "+item.title);
   }
   // The lightweight catalogue is loaded in a core runtime bundle. Control
   // metadata and cards are available before any control implementation loads.
@@ -134,23 +157,38 @@
   }
   function close(){
     openToken+=1;
+    requestedSection=null;
     const returning=!!(detailView&&!detailView.hidden);
     try{activeCleanup?.();}catch(e){console.error("[Puppet Client Control] Cleanup failed:",e);}
     activeCleanup=null;activeControl=null;
     if(detailBody)detailBody.replaceChildren();
     if(detailView)detailView.hidden=true;
     if(indexView)indexView.hidden=false;
+    refreshPinButton();
     render();
     if(returning)search?.focus?.();
   }
   function buildContext(item){
     return Object.freeze({
       getSelectedParticipant:selected,getParticipants:()=>featureApi.getParticipants(),
+      getInitialSection:()=>requestedSection,
       sendCommand:(command,payload,participantId)=>featureApi.sendCommand(command,payload,participantId),
       onResponse:fn=>featureApi.onResponse(fn),onSelectionChange:fn=>featureApi.onSelectionChange(fn),
       onParticipantStatus:fn=>featureApi.onParticipantStatus(fn),
       getSetting:(key,fallback,id)=>featureApi.getControlSetting?featureApi.getControlSetting(item.id,key,fallback,id):featureApi.getSetting(key,fallback,id),
-      setSetting:(key,value,id)=>featureApi.setControlSetting?featureApi.setControlSetting(item.id,key,value,id):featureApi.setSetting(key,value,id),
+      publishControlChange:(state,id)=>{
+        const peerId=id!=null?id:(selected()?.id??lastSelectedId);
+        if(peerId==null)return false;
+        try{ROOT.PuppetClientMiniShared?.publish?.(item.id,String(peerId),"workspace",state);return true;}catch{return false;}
+      },
+      setSetting:(key,value,id)=>{
+        const result=featureApi.setControlSetting?featureApi.setControlSetting(item.id,key,value,id):featureApi.setSetting(key,value,id);
+        if(key==="state"||key==="confirmedState"){
+          const peerId=id!=null?id:(selected()?.id??lastSelectedId);
+          if(peerId!=null){try{ROOT.PuppetClientMiniShared?.publish?.(item.id,String(peerId),"workspace",value);}catch{}}
+        }
+        return result;
+      },
       getControlStatus:(controlId,id)=>featureApi.getControlStatus?featureApi.getControlStatus(controlId||item.id,id):null,
       getControlState:(controlId,id)=>featureApi.getControlState?featureApi.getControlState(controlId||item.id,id):null,
       getLibrary:()=>{
@@ -191,13 +229,15 @@
     box.appendChild(retry);
     mountPoint.appendChild(box);
   }
-  function open(id){
+  function open(id,section){
     const item=controls.get(String(id));if(!item||!featureApi)return;
     close();
+    requestedSection=typeof section==="string"?section:null;
     activeControl=item.id;
     indexView.hidden=true;detailView.hidden=false;
     detailTitle.textContent=item.title;detailDescription.textContent=item.description||"";
     if(detailDescription.hidden!==undefined)detailDescription.hidden=!item.description;
+    refreshPinButton();
     backButton?.focus?.();
     const token=openToken;
     const mountPoint=make("div","pc-control-detail-body");detailBody.appendChild(mountPoint);
@@ -225,6 +265,7 @@
       }
       detailTitle.textContent=current.title;detailDescription.textContent=current.description||"";
       if(detailDescription.hidden!==undefined)detailDescription.hidden=!current.description;
+      refreshPinButton();
       mountPoint.replaceChildren();
       mountInto(current,mountPoint);
     },error=>{
@@ -273,7 +314,13 @@
       .pc-control-detail-head{display:grid;gap:4px;min-width:0;padding-bottom:2px}
       .pc-control-back{justify-self:start;margin:0 0 2px -8px;min-height:28px;color:var(--pc-text-2)}
       .pc-control-back:hover:not(:disabled){color:var(--pc-text);background:rgba(var(--pc-soft-rgb),.07);border-color:var(--pc-border-soft);box-shadow:inset 0 1px 0 var(--pc-highlight)}
-      .pc-control-detail-title{font-size:21px;font-weight:700;letter-spacing:-.018em;color:var(--pc-text);margin:0;line-height:1.22}
+      .pc-control-detail-title-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;min-width:0}
+      .pc-control-detail-title{font-size:21px;font-weight:700;letter-spacing:-.018em;color:var(--pc-text);margin:0;line-height:1.22;min-width:0}
+      .pc-control-pin{flex:0 0 auto;gap:6px;min-height:28px;padding:0 10px;border-color:var(--pc-border-accent);color:var(--pc-accent-soft);background:radial-gradient(120% 160% at 0% 0%,rgba(var(--pc-accent-rgb),.16),transparent 62%),linear-gradient(180deg,rgba(var(--pc-accent-rgb),.18),var(--pc-surface-1));box-shadow:inset 0 1px 0 var(--pc-highlight)}
+      .pc-control-pin:hover:not(:disabled){border-color:var(--pc-accent-text);color:var(--pc-accent-soft);background:radial-gradient(120% 160% at 0% 0%,rgba(var(--pc-accent-rgb),.22),transparent 62%),linear-gradient(180deg,rgba(var(--pc-accent-rgb),.26),var(--pc-surface-2));box-shadow:inset 0 1px 0 var(--pc-highlight-strong),0 3px 10px -4px rgba(var(--pc-accent-rgb),.5)}
+      .pc-control-pin[aria-pressed="true"],.pc-control-pin[aria-pressed="true"]:hover:not(:disabled){border-color:var(--pc-accent-strong);color:var(--pc-accent-ink);text-shadow:0 1px 1px rgba(60,8,35,.35);background:linear-gradient(180deg,var(--pc-accent-grad-from),var(--pc-accent-grad-to));box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.34),0 4px 12px -5px rgba(var(--pc-accent-rgb),.6)}
+      .pc-control-pin[aria-pressed="true"]:hover:not(:disabled){background:linear-gradient(180deg,var(--pc-accent-grad-hover-from),var(--pc-accent-grad-hover-to))}
+      .pc-control-pin:disabled{opacity:.65}
       .pc-control-detail-description{font-size:12px;line-height:1.5;color:var(--pc-text-2);margin:0;max-width:64ch}
       .pc-control-detail-inner{display:grid;gap:8px;min-width:0}
       .pc-control-detail-body{display:grid;gap:8px;min-width:0}
@@ -314,7 +361,18 @@
     backButton.type="button";backButton.title="Back to all controls";backButton.addEventListener("click",close);
     detailTitle=make("h1","pc-control-detail-title");
     detailDescription=make("p","pc-control-detail-description");
-    detailHead.append(backButton,detailTitle,detailDescription);
+    pinButton=make("button","pc-button pc-button--ghost pc-button--compact pc-control-pin","Pin quick controls");
+    pinButton.type="button";pinButton.hidden=true;pinButton.setAttribute("aria-pressed","false");
+    pinButton.addEventListener("click",()=>{
+      if(!activeControl)return;
+      const manager=ROOT.PuppetClientMiniControls;
+      if(!manager||typeof manager.pin!=="function")return;
+      try{manager.pin(activeControl);}catch(e){console.error("[Puppet Client Control] Pin failed:",e);}
+      refreshPinButton();
+    });
+    detailTitleRow=make("div","pc-control-detail-title-row");
+    detailTitleRow.append(detailTitle,pinButton);
+    detailHead.append(backButton,detailTitleRow,detailDescription);
     detailBody=make("div","pc-control-detail-inner");
     detailView.append(detailHead,detailBody);workspace.append(indexView,detailView);
     gridPreloadHandler=event=>{const id=cardIdFromEvent(event);if(id)preloadControl(id);};
@@ -323,17 +381,27 @@
     grid.addEventListener("focusin",gridFocusHandler);
     lastSelectedId=null;
     updateTarget();render();
+    try{offMiniPins=ROOT.PuppetClientMiniControls?.subscribe?.(()=>refreshPinButton())||null;}catch(e){offMiniPins=null;}
     const off=apiRef.onSelectionChange(updateTarget);
     const offStatus=apiRef.onParticipantStatus?.(updateTarget);
     return()=>{
       openToken+=1;
       close();off?.();offStatus?.();
+      try{offMiniPins?.();}catch{}
+      offMiniPins=null;
       if(grid){grid.removeEventListener?.("mouseover",gridPreloadHandler);grid.removeEventListener?.("focusin",gridFocusHandler);}
       style.remove();workspace.classList?.remove?.("pc-control-workspace");
       cardEls.clear();pendingLoads.clear();
-      featureApi=null;lastSelectedId=null;gridPreloadHandler=gridFocusHandler=null;
-      indexView=detailView=grid=gridScroll=search=detailBody=detailTitle=detailDescription=targetNameEl=targetMetaEl=targetPillEl=backButton=null;
+      featureApi=null;lastSelectedId=null;requestedSection=null;gridPreloadHandler=gridFocusHandler=null;
+      indexView=detailView=grid=gridScroll=search=detailBody=detailTitle=detailTitleRow=detailDescription=targetNameEl=targetMetaEl=targetPillEl=backButton=pinButton=null;
     };
+  }
+  function registerMiniFor(id,title,description,mini){
+    if(!mini||typeof mini!=="object")return;
+    const manager=ROOT.PuppetClientMiniControls;
+    if(!manager||typeof manager.registerMini!=="function")return;
+    try{manager.registerMini(id,{title,description,mini,bundleId:id});}
+    catch(e){console.warn("[Puppet Client Control] Mini registration failed:",e);}
   }
   function registerControl(def){
     if(!def||typeof def.id!=="string"||!/^[a-z0-9][a-z0-9._-]*$/i.test(def.id))throw new TypeError("Control requires a valid id.");
@@ -344,14 +412,21 @@
       const title=def.title!==undefined?String(def.title):existing.title;
       const description=def.description!==undefined?String(def.description):existing.description;
       const keywords=def.keywords!==undefined?normaliseKeywords(def.keywords):existing.keywords;
+      const mini=def.mini&&typeof def.mini==="object"?def.mini:existing.mini;
       controls.set(def.id,{
-        id:def.id,title,description,keywords,mount:def.mount,
+        id:def.id,title,description,keywords,mini,mount:def.mount,
         searchText:[title,description,...keywords].join(" ").toLocaleLowerCase()
       });
+      registerMiniFor(def.id,title,description,mini);
+      refreshPinButton();
       render();
       return()=>unregisterControl(def.id);
     }
-    controls.set(def.id,entryFor(def));render();
+    const entry=entryFor(def);
+    controls.set(def.id,entry);
+    registerMiniFor(entry.id,entry.title,entry.description,entry.mini);
+    refreshPinButton();
+    render();
     return()=>unregisterControl(def.id);
   }
   function unregisterControl(id){
@@ -365,13 +440,15 @@
     return true;
   }
   function stop(){
+    try{offMiniPins?.();}catch{}
+    offMiniPins=null;
     close();unregisterFeature?.();unregisterFeature=null;
     controls.clear();cardEls.clear();pendingLoads.clear();
     document.getElementById(STYLE_ID)?.remove();
     if(ROOT.PuppetClientControlPanel===api)delete ROOT.PuppetClientControlPanel;
   }
   if(!puppeteer||typeof puppeteer.registerFeature!=="function"){console.error("[Puppet Client Control] Puppeteer core unavailable.");return;}
-  api=Object.freeze({registerControl,unregisterControl,getControls:()=>[...controls.values()].map(({mount,searchText,...x})=>({...x,keywords:[...x.keywords]})),stop});
+  api=Object.freeze({registerControl,unregisterControl,open,getMiniDefinition:id=>controls.get(String(id))?.mini||null,getControls:()=>[...controls.values()].map(({mount,searchText,mini,...x})=>({...x,keywords:[...x.keywords]})),stop});
   ROOT.PuppetClientControlPanel=api;
   unregisterFeature=puppeteer.registerFeature({id:"control",title:"Control",mount});
   console.info("[Puppet Client Control] Workspace ready.");

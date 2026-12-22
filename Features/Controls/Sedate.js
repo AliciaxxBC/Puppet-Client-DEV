@@ -8,6 +8,15 @@
     return;
   }
 
+  const CONTROL_ID = "sedate";
+  function normaliseSedate(value) {
+    return {
+      blockSelfEscape: value?.blockSelfEscape === true,
+      blockTyingOthers: value?.blockTyingOthers === true,
+      blockCommunication: value?.blockCommunication === true
+    };
+  }
+
   ROOT.PuppetClientControlPanel.registerControl({
     id: "sedate",
     title: "Sedate",
@@ -16,6 +25,22 @@
       "sedate", "restrictions", "remove", "struggle", "escape",
       "tie", "items", "chat", "whisper", "emote", "silence"
     ],
+    mini: {
+      title: "Sedate",
+      read(api) { return normaliseSedate(api.get("state", null)); },
+      normalise: normaliseSedate,
+      apply(api, nextState) {
+        const payload = normaliseSedate(nextState);
+        api.set("state", { ...payload });
+        api.send("sedate.set", { ...payload });
+        return { ...payload };
+      },
+      controls: [
+        { type: "toggle", key: "blockSelfEscape", label: "Block removal & escape" },
+        { type: "toggle", key: "blockTyingOthers", label: "Forbid tying others" },
+        { type: "toggle", key: "blockCommunication", label: "Block outgoing chat" }
+      ]
+    },
 
     mount(context, workspace) {
       const state = {
@@ -143,12 +168,11 @@
       shell.append(target, card, status, note);
       workspace.append(style, shell);
 
-      function normalise(value) {
-        return {
-          blockSelfEscape: value?.blockSelfEscape === true,
-          blockTyingOthers: value?.blockTyingOthers === true,
-          blockCommunication: value?.blockCommunication === true
-        };
+      function normalise(value) { return normaliseSedate(value); }
+
+      function publishMini() {
+        if (!selectedId) return;
+        try { ROOT.PuppetClientMiniShared?.publish?.(CONTROL_ID, String(selectedId), "workspace", { ...state }); } catch {}
       }
 
       function update() {
@@ -176,7 +200,7 @@
         }
 
         const payload = { ...state };
-        if (save) context.setSetting("state", payload, peer.id);
+        if (save) { context.setSetting("state", payload, peer.id); publishMini(); }
 
         status.textContent = "Sending restriction settings…";
         try {
@@ -224,6 +248,12 @@
         }
       });
 
+      const offMini = ROOT.PuppetClientMiniShared?.subscribe?.(CONTROL_ID, event => {
+        if (!event || event.source !== "mini" || !selectedId || String(event.peerId) !== String(selectedId)) return;
+        Object.assign(state, normaliseSedate(event.state));
+        update();
+        if (context.getSelectedParticipant?.()?.bonded) status.textContent = "Updated from pinned controls.";
+      });
       loadFor(context.getSelectedParticipant(), true);
       const offStatus = context.onParticipantStatus(peer => {
         if (peer?.id === selectedId && !!peer.bonded !== lastBonded) {
@@ -232,6 +262,7 @@
       });
 
       return () => {
+        try { offMini?.(); } catch {}
         offStatus?.();
         offSelection?.();
         offResponse?.();

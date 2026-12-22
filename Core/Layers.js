@@ -2,6 +2,7 @@
  * One source of truth for stacking order:
  * - Distortion sits above the game, Tunnel Vision (including Focus Blur) above
  *   Distortion, and Blindness above both.
+ * - Pinned mini-windows sit just above the Puppet Client menu.
  * - Text Overlay and full-screen task overlays sit above the Puppet Client menu.
  * - The repeating screen watermark sits above game/Blindness/Words but below the Puppet Client menu.
  * - Text Pulses sit above the watermark and below the Puppet Client menu.
@@ -21,6 +22,7 @@
     WATERMARK: 2147483200,
     TEXT_PULSES: 2147483250,
     PANEL: 2147483300,
+    MINI_WINDOWS: 2147483330,
     TEXT_OVERLAY: 2147483360,
     POPUP: 2147483400,
     TYPE_OVERLAY: 2147483600,

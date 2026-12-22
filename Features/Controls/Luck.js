@@ -3,9 +3,30 @@
   "use strict";
   const ROOT=window;
   if(!ROOT.PuppetClientControlPanel){console.error("[Puppet Client Luck] Control panel is not loaded.");return;}
+  const CONTROL_ID="luck";
+  function normaliseLuck(value){
+    if(!value||typeof value!=="object")return {enabled:false,luck:0};
+    const raw=Number(value.luck);
+    return {enabled:value.enabled===true,luck:Number.isFinite(raw)?Math.max(-99,Math.min(10000,Math.trunc(raw))):0};
+  }
   ROOT.PuppetClientControlPanel.registerControl({
     id:"luck",title:"Luck",description:"Adjust the selected Puppet's dice-roll weighting.",
     keywords:["dice","rolls","random","probability","boost","penalty"],
+    mini:{
+      title:"Luck",
+      read(api){return normaliseLuck(api.get("state",null));},
+      normalise:normaliseLuck,
+      apply(api,nextState){
+        const payload=normaliseLuck(nextState);
+        api.set("state",{...payload});
+        api.send("luck.set",{...payload});
+        return {...payload};
+      },
+      controls:[
+        {type:"toggle",key:"enabled",label:"Luck control"},
+        {type:"number",key:"luck",label:"Luck value",min:-99,max:10000,step:1}
+      ]
+    },
     mount(context,workspace){
       let enabled=false,luck=0,selectedId=null;
       const make=(tag,cls,value)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=String(value);return n;};
@@ -95,15 +116,15 @@
         toggle.disabled=number.disabled=disabled;
         enableLabel.classList.toggle("pc-luck-disabled",disabled);
       }
-      function normaliseState(value){
-        if(!value||typeof value!=="object")return {enabled:false,luck:0};
-        const raw=Number(value.luck);
-        return {enabled:value.enabled===true,luck:Number.isFinite(raw)?Math.max(-99,Math.min(10000,Math.trunc(raw))):0};
+      function normaliseState(value){return normaliseLuck(value);}
+      function publishMini(){
+        if(!selectedId)return;
+        try{ROOT.PuppetClientMiniShared?.publish?.(CONTROL_ID,String(selectedId),"workspace",{enabled,luck});}catch(_){}
       }
       function sendState(peer,save=true){
         if(!peer||!peer.bonded){status.textContent="Select a verified Puppet tether on Dashboard first.";return;}
         const payload={enabled,luck};
-        if(save)context.setSetting("state",payload,peer.id);
+        if(save){context.setSetting("state",payload,peer.id);publishMini();}
         status.textContent="Sending luck settings…";
         try{context.sendCommand("luck.set",payload,peer.id);}
         catch(error){status.textContent="Could not send: "+(error.message||error);}
@@ -143,8 +164,14 @@
           status.textContent="Puppet could not apply settings: "+(message.error?.message||message.status||"unknown error");
         }
       });
+      const offMini=ROOT.PuppetClientMiniShared?.subscribe?.(CONTROL_ID,event=>{
+        if(!event||event.source!=="mini"||!selectedId||String(event.peerId)!==String(selectedId))return;
+        const next=normaliseLuck(event.state);
+        enabled=next.enabled;luck=next.luck;update();
+        if(context.getSelectedParticipant?.()?.bonded)status.textContent="Updated from pinned controls.";
+      });
       loadFor(context.getSelectedParticipant(),true);
-      return()=>{offSelection?.();offResponse?.();style.remove();};
+      return()=>{try{offMini?.();}catch(_){}offSelection?.();offResponse?.();style.remove();};
     }
   });
   console.info("[Puppet Client Luck] browser interface control registered.");

@@ -294,13 +294,300 @@
     return base;
   }
 
+  function hasPositionConfig(value) {
+    return !!value && typeof value === "object" && !Array.isArray(value) &&
+      ("upperPose" in value || "lowerPose" in value || "fullPose" in value ||
+        "lockEnabled" in value || "positionId" in value || "armPosition" in value ||
+        "legPosition" in value || "controlId" in value);
+  }
+
+  function detectPositionMiniSnapshot(api) {
+    let record = null;
+    try { record = api.getControlState?.(); } catch { record = null; }
+    const confirmedStatus = record && (!record.status || ["confirmed", "active", "disabled"].includes(record.status));
+    const payload = record && record.payload && typeof record.payload === "object" ? record.payload : null;
+    if (confirmedStatus && hasPositionConfig(payload)) {
+      return {
+        snapshot: normaliseSnapshot({
+          ...payload,
+          controlId: CONTROL_ID,
+          revision: record.revision,
+          lockEnabled: payload.lockEnabled === true || payload.locked === true,
+          lockState: (payload.lockEnabled === true || payload.locked === true) ? "active" : "disabled"
+        }, defaultSnapshot()),
+        known: true
+      };
+    }
+    const meta = api.peer && api.peer.metadata && api.peer.metadata.positionController;
+    if (meta && typeof meta === "object" && !Array.isArray(meta) &&
+        (hasPositionConfig(meta) || meta.controlId === CONTROL_ID)) {
+      return { snapshot: normaliseSnapshot(meta, defaultSnapshot()), known: true };
+    }
+    return { snapshot: defaultSnapshot(), known: false };
+  }
+
+  function miniUnavailable(snapshot, kind, pose) {
+    const availability = snapshot && snapshot.availability ? snapshot.availability : null;
+    if (!availability) return null;
+    const categories = availability.categories || {};
+    const categoryName = kind === "upper" ? "BodyUpper" : kind === "lower" ? "BodyLower" : "BodyFull";
+    const category = categories[categoryName];
+    if (category && category.available === false) return category;
+    const list = kind === "upper" ? availability.upper : kind === "lower" ? availability.lower : availability.full;
+    const entry = list ? list[kind === "full" ? ALL_FOURS.pose : pose] : null;
+    return entry && entry.available === false ? entry : null;
+  }
+
+  function createPositionMini(api, host) {
+    const UI = ROOT.PuppetClientMiniUI;
+    if (!UI || typeof UI.createWidget !== "function") {
+      host.textContent = "Quick controls are unavailable.";
+      return () => {};
+    }
+    let snapshot = defaultSnapshot();
+    let stateKnown = false;
+    let busy = false;
+    let pendingPayload = null;
+    let lastRequestId = null;
+    let lastGetId = null;
+    let getRequestedFor = null;
+    const publish = snap => {
+      if (!api.peerId) return;
+      try {
+        ROOT.PuppetClientMiniShared?.publish?.("position-controller", api.peerId, "mini", clone(snap));
+      } catch {}
+    };
+    const lock = UI.createWidget(
+      { type: "toggle", key: "lockEnabled", label: "Position lock" },
+      { onChange(value) { sendLock(value === true); } }
+    );
+    const upper = UI.createWidget(
+      { type: "select", key: "upperPose", label: "Upper body", options: UPPER.map(item => ({ value: item.pose, label: item.label })) },
+      { onChange(value) { sendPose("upperPose", value); } }
+    );
+    const lower = UI.createWidget(
+      { type: "select", key: "lowerPose", label: "Lower body", options: LOWER.map(item => ({ value: item.pose, label: item.label })) },
+      { onChange(value) { sendPose("lowerPose", value); } }
+    );
+    const allFours = UI.createWidget(
+      { type: "button", label: "All Fours", variant: "ghost" },
+      { onClick() { sendAllFours(); } }
+    );
+    host.appendChild(lock.element);
+    host.appendChild(upper.element);
+    host.appendChild(lower.element);
+    host.appendChild(allFours.element);
+    const capabilityBlocked = () => !!(snapshot.capabilities && (
+      snapshot.capabilities.ready === false || snapshot.capabilities.poseApi === false ||
+      snapshot.capabilities.availabilityApi === false || snapshot.capabilities.categoryApi === false
+    ));
+    const lockBlocked = () => capabilityBlocked() || !!(snapshot.capabilities && snapshot.capabilities.lockEnforcement === false);
+    const currentUpper = () => snapshot.fullPose ? snapshot.lastUpperPose : (snapshot.upperPose || snapshot.lastUpperPose);
+    const currentLower = () => snapshot.fullPose ? snapshot.lastLowerPose : (snapshot.lowerPose || snapshot.lastLowerPose);
+    function requestStateIfNeeded() {
+      if (!api.bonded || !api.peerId || getRequestedFor === api.peerId) return;
+      getRequestedFor = api.peerId;
+      try {
+        const rid = api.send("positionController.get", {});
+        lastGetId = rid == null ? "*" : String(rid);
+      } catch {
+        lastGetId = null;
+      }
+    }
+    function refresh(override) {
+      if (override) {
+        snapshot = normaliseSnapshot(override, defaultSnapshot());
+        stateKnown = true;
+      } else {
+        const detected = detectPositionMiniSnapshot(api);
+        snapshot = detected.snapshot;
+        stateKnown = detected.known;
+      }
+      const bonded = api.bonded === true;
+      const blocked = !bonded || busy;
+      const poseBlocked = blocked || !stateKnown || capabilityBlocked();
+      lock.update(snapshot.lockEnabled === true, blocked || !stateKnown || lockBlocked(), snapshot);
+      upper.update(currentUpper(), poseBlocked, snapshot);
+      lower.update(currentLower(), poseBlocked, snapshot);
+      allFours.update(false, poseBlocked || snapshot.fullPose === ALL_FOURS.pose, snapshot);
+      requestStateIfNeeded();
+    }
+    function sendPayload(kind, raw) {
+      const checked = SHARED.validatePayload(raw);
+      if (!checked.ok) {
+        api.setStatus(checked.errors[0] || "Check the position settings.");
+        refresh();
+        return;
+      }
+      try {
+        const rid = api.send("positionController.set", checked.payload);
+        lastRequestId = rid == null ? "*" : String(rid);
+        pendingPayload = { kind, payload: checked.payload };
+        busy = true;
+        api.setStatus("Sending position update…");
+        refresh();
+      } catch (error) {
+        lastRequestId = null;
+        pendingPayload = null;
+        busy = false;
+        api.setStatus("Could not send: " + (error && error.message ? error.message : error));
+        refresh();
+      }
+    }
+    function sendLock(nextEnabled) {
+      if (!api.bonded) { api.setStatus("Select a verified Puppet tether first."); refresh(); return; }
+      if (busy) { api.setStatus("Wait for the current position update to finish."); refresh(); return; }
+      if (!stateKnown) { refresh(); return; }
+      if (nextEnabled && lockBlocked()) {
+        api.setStatus("Position Lock cannot be enforced on this Puppet.");
+        refresh();
+        return;
+      }
+      if (nextEnabled && (snapshot.available === false ||
+          (!snapshot.fullPose && (!snapshot.upperPose || !snapshot.lowerPose)))) {
+        api.setStatus("The current position is not supported and cannot be locked.");
+        refresh();
+        return;
+      }
+      sendPayload("lock", { lockEnabled: nextEnabled === true });
+    }
+    function sendPose(field, value) {
+      if (!api.bonded) { api.setStatus("Select a verified Puppet tether first."); refresh(); return; }
+      if (busy) { api.setStatus("Wait for the current position update to finish."); refresh(); return; }
+      if (!stateKnown || capabilityBlocked()) {
+        api.setStatus("Position Controller is unavailable on this Puppet.");
+        refresh();
+        return;
+      }
+      const kind = field === "upperPose" ? "upper" : "lower";
+      const pose = kind === "upper" ? supportedUpper(value) : supportedLower(value);
+      if (!pose) { refresh(); return; }
+      const unavailable = miniUnavailable(snapshot, kind, pose);
+      if (unavailable) {
+        api.setStatus(unavailable.message || "This pose is unavailable with the Puppet's current restraints.");
+        refresh();
+        return;
+      }
+      const payload = kind === "upper"
+        ? { upperPose: pose, lockEnabled: snapshot.lockEnabled === true }
+        : { lowerPose: pose, lockEnabled: snapshot.lockEnabled === true };
+      sendPayload(kind, payload);
+    }
+    function sendAllFours() {
+      if (!api.bonded) { api.setStatus("Select a verified Puppet tether first."); refresh(); return; }
+      if (busy) { api.setStatus("Wait for the current position update to finish."); refresh(); return; }
+      if (!stateKnown || capabilityBlocked()) {
+        api.setStatus("Position Controller is unavailable on this Puppet.");
+        refresh();
+        return;
+      }
+      if (snapshot.fullPose === ALL_FOURS.pose) { refresh(); return; }
+      const unavailable = miniUnavailable(snapshot, "full", ALL_FOURS.pose);
+      if (unavailable) {
+        api.setStatus(unavailable.message || "All Fours is unavailable with the Puppet's current restraints.");
+        refresh();
+        return;
+      }
+      sendPayload("full", { fullPose: ALL_FOURS.pose, lockEnabled: snapshot.lockEnabled === true });
+    }
+    const offResponse = api.onResponse(message => {
+      if (!message) return;
+      const command = String(message.command || "");
+      const rid = message.requestId != null ? String(message.requestId) : "";
+      if (command === "positionController.get" && lastGetId !== null) {
+        if (lastGetId !== "*" && rid && rid !== lastGetId) return;
+        lastGetId = null;
+        if (message.status === "ok") {
+          refresh(message.result);
+        } else if (message.status === "queued" || message.status === "pending" || message.status === "timeout") {
+          return;
+        } else {
+          refresh();
+        }
+        return;
+      }
+      if (command === "positionController.set" && lastRequestId !== null) {
+        if (lastRequestId !== "*" && rid && rid !== lastRequestId) return;
+        if (message.status === "ok") {
+          const next = message.result ? message.result : applyPendingPayload(snapshot, pendingPayload);
+          lastRequestId = null;
+          pendingPayload = null;
+          busy = false;
+          refresh(next);
+          publish(snapshot);
+        } else if (message.status === "queued" || message.status === "pending" || message.status === "timeout") {
+          lastRequestId = null;
+          pendingPayload = null;
+          busy = false;
+          refresh();
+        } else {
+          lastRequestId = null;
+          pendingPayload = null;
+          busy = false;
+          refresh();
+        }
+      }
+    });
+    const offPeer = api.onPeerChange(() => {
+      lastRequestId = null;
+      lastGetId = null;
+      pendingPayload = null;
+      busy = false;
+      getRequestedFor = null;
+      refresh();
+    });
+    const offSync = api.onSync(event => {
+      if (!event || event.source !== "workspace") return;
+      if (event.peerId && String(event.peerId) !== String(api.peerId)) return;
+      if (event.state && typeof event.state === "object") refresh(event.state);
+      else refresh();
+    });
+    refresh();
+    return () => {
+      offResponse?.(); offPeer?.(); offSync?.();
+      lock.destroy?.(); upper.destroy?.(); lower.destroy?.(); allFours.destroy?.();
+    };
+  }
+
+  function applyPendingPayload(snapshot, pending) {
+    if (!pending || !pending.payload) return snapshot;
+    try {
+      const next = clone(snapshot) || defaultSnapshot();
+      if (pending.kind === "lock") {
+        next.lockEnabled = pending.payload.lockEnabled === true;
+        next.locked = next.lockEnabled;
+        next.lockState = next.lockEnabled ? "active" : "disabled";
+      } else if (pending.kind === "upper") {
+        next.upperPose = pending.payload.upperPose;
+        next.lowerPose = snapshot.lowerPose;
+        next.fullPose = null;
+      } else if (pending.kind === "lower") {
+        next.lowerPose = pending.payload.lowerPose;
+        next.upperPose = snapshot.upperPose;
+        next.fullPose = null;
+      } else if (pending.kind === "full") {
+        next.fullPose = pending.payload.fullPose;
+        next.upperPose = null;
+        next.lowerPose = null;
+      }
+      return normaliseSnapshot(next, snapshot);
+    } catch { return snapshot; }
+  }
+
   ROOT.PuppetClientControlPanel.registerControl({
     id: CONTROL_ID,
     title: "Position Controller",
     description: "Set poses or lock the Puppet's position.",
     keywords: ["position", "pose", "stance", "kneel", "stand", "upper body", "lower body", "arms", "legs", "all fours", "lock", "position lock"],
 
+    mini: {
+      title: "Position Controller",
+      width: 236,
+      custom: createPositionMini
+    },
+
     mount(context, workspace) {
+      const miniShared = ROOT.PuppetClientMiniShared;
       let selectedId = null;
       let selectedBonded = false;
       let connectionState = "disconnected";
@@ -1175,7 +1462,21 @@
       }
 
       // ---- Response handling ----------------------------------------------
-      function applySnapshot(result) {
+      function publishMiniState() {
+        if (!selectedId) return;
+        try {
+          miniShared?.publish?.(CONTROL_ID, String(selectedId), "workspace", clone({
+            ...confirmed,
+            controlId: CONTROL_ID,
+            revision: confirmed.revision,
+            lockEnabled: confirmed.lockEnabled === true,
+            locked: confirmed.locked === true,
+            lockState: confirmed.lockState
+          }));
+        } catch {}
+      }
+
+      function applySnapshot(result, fromMini) {
         const next = normaliseSnapshot(result, confirmed);
         const nextRevision = finiteNumber(next.revision);
         const currentRevision = finiteNumber(confirmed.revision);
@@ -1184,6 +1485,7 @@
         remoteKnown = true;
         if (confirmed.lockEnabled && confirmed.lockState === "disabled") confirmed.lockState = "active";
         if (!confirmed.lockEnabled && confirmed.lockState === "active") confirmed.lockState = "disabled";
+        if (!fromMini) publishMiniState();
         return true;
       }
 
@@ -1287,6 +1589,7 @@
         confirmed = incoming;
         remoteKnown = true;
         getLoading = false;
+        publishMiniState();
         render();
       }
 
@@ -1328,6 +1631,7 @@
           };
           confirmed = normaliseSnapshot(snapshot, confirmed);
           remoteKnown = true;
+          publishMiniState();
         }
         if (record.status === "pending" && !hasPendingBlocking()) {
           setAction("Saved locally — pending delivery to the Puppet.", "warn");
@@ -1415,6 +1719,19 @@
           })
         : () => {};
 
+      const offMini = miniShared?.subscribe?.(CONTROL_ID, event => {
+        if (destroyed || !event || event.source !== "mini") return;
+        if (!selectedId || String(event.peerId) !== String(selectedId)) return;
+        if (hasPendingBlocking()) return;
+        if (!event.state || typeof event.state !== "object") return;
+        if (applySnapshot(event.state, true)) {
+          failedTarget = null;
+          actionStatus = "Updated from pinned quick controls.";
+          actionTone = "";
+          render();
+        }
+      });
+
       lockToggle.addEventListener("change", () => {
         if (destroyed) return;
         const next = lockToggle.checked === true;
@@ -1436,6 +1753,7 @@
         try { offSelection && offSelection(); } catch {}
         try { offStatus && offStatus(); } catch {}
         try { offResponse && offResponse(); } catch {}
+        try { offMini && offMini(); } catch {}
         pendingOps.clear();
         selectedId = null;
         remoteKnown = false;

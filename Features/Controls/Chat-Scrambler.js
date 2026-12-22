@@ -39,6 +39,40 @@
     description: "Scramble how chat messages look on the Puppet's screen only.",
     keywords: ["chat", "scrambler", "scramble", "message", "text", "display", "visual", "read", "glitch", "corrupt", "symbols"],
 
+    mini: {
+      title: "Chat Scrambler",
+      read(api) {
+        return SHARED.sanitiseChatScrambler(api.get("state", null));
+      },
+      normalise(value) {
+        return SHARED.sanitiseChatScrambler(value);
+      },
+      apply(api, nextState) {
+        const draft = SHARED.sanitiseChatScrambler(nextState);
+        draft.preset = SHARED.matchNamedPreset(draft.style, draft.intensity);
+        const payload = SHARED.normaliseChatScrambler(draft);
+        if (!payload) throw new Error("Chat Scrambler settings are invalid.");
+        api.set("state", clone(payload));
+        api.send(COMMAND_SET, clone(payload));
+        return clone(payload);
+      },
+      controls: [
+        { type: "toggle", key: "enabled", label: "Enable scrambling" },
+        {
+          type: "range", key: "intensity", label: "Intensity",
+          min: 0, max: SHARED.MAX_INTENSITY, step: 1,
+          format: value => Math.round(Number(value) || 0) + "%"
+        },
+        {
+          type: "select", key: "style", label: "Style",
+          options: SHARED.STYLES.map(name => ({
+            value: name,
+            label: SHARED.STYLE_META[name] ? SHARED.STYLE_META[name].label : name
+          }))
+        }
+      ]
+    },
+
     mount(context, workspace) {
       const doc = ROOT.document || (typeof document !== "undefined" ? document : null);
       let state = SHARED.chatScramblerDefaults();
@@ -387,6 +421,9 @@
         try {
           context.setSetting("state", clone(state), selectedId);
         } catch {}
+        try {
+          ROOT.PuppetClientMiniShared?.publish?.(CONTROL_ID, String(selectedId), "workspace", clone(state));
+        } catch {}
       }
 
       function updateAvailability(p) {
@@ -533,6 +570,14 @@
           })
         : null;
 
+      const offMini = ROOT.PuppetClientMiniShared?.subscribe?.(CONTROL_ID, event => {
+        if (destroyed || !event || event.source !== "mini" ||
+            !selectedId || String(event.peerId) !== String(selectedId)) return;
+        state = SHARED.sanitiseChatScrambler(event.state);
+        syncControlsFromState();
+        if (selectedBonded) setStatus("Updated from pinned controls.", "neutral");
+      });
+
       try {
         if (typeof workspace.appendChild === "function") workspace.appendChild(root);
         else if (typeof workspace.append === "function") workspace.append(root);
@@ -544,6 +589,7 @@
         if (destroyed) return;
         try { saveLocal(); } catch {}
         destroyed = true;
+        try { offMini?.(); } catch {}
         try { offSelection?.(); } catch {}
         try { offResponse?.(); } catch {}
         try { offParticipantStatus?.(); } catch {}

@@ -27,12 +27,66 @@
   const COMMAND_SET = "distortion.set";
   const EFFECT_KEYS = ["chromatic", "warp", "static", "glitch", "haze", "color", "vignette"];
   const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
+  const MINI_PRESETS = Array.isArray(SHARED.DISTORTION_PRESET_NAMES)
+    ? SHARED.DISTORTION_PRESET_NAMES : ["subtle", "unsettling", "glitched", "hazy", "disorienting", "extreme", "custom"];
+  const MINI_PRESET_OPTIONS = MINI_PRESETS.map(name => ({
+    value: name,
+    label: SHARED.DISTORTION_PRESETS && SHARED.DISTORTION_PRESETS[name] && SHARED.DISTORTION_PRESETS[name].label
+      ? SHARED.DISTORTION_PRESETS[name].label : name
+  }));
 
   ROOT.PuppetClientControlPanel.registerControl({
     id: "distortion",
     title: "Distortion",
     description: "Distort the Puppet's screen with visual interference effects.",
     keywords: ["distortion", "visual", "chromatic", "aberration", "warp", "static", "noise", "glitch", "haze", "blur", "colour", "color", "vignette", "screen", "effect", "effects"],
+
+    mini: {
+      title: "Distortion",
+      read(api) {
+        const record = typeof api.getControlState === "function" ? api.getControlState() : null;
+        const payload = record && record.payload && typeof record.payload === "object" && !Array.isArray(record.payload)
+          ? record.payload : null;
+        let source = null;
+        if (payload && ((payload.effects && typeof payload.effects === "object") ||
+            typeof payload.intensity === "number" || typeof payload.preset === "string")) {
+          source = payload;
+        } else {
+          const saved = api.get("state", null);
+          if (saved && typeof saved === "object") source = saved;
+        }
+        const next = SHARED.sanitiseDistortion(source);
+        if (payload && typeof payload.enabled !== "boolean" && record && record.enabled === true) next.enabled = true;
+        return next;
+      },
+      normalise(value) {
+        return SHARED.sanitiseDistortion(value);
+      },
+      apply(api, nextState, change) {
+        let next;
+        if (change && change.key === "preset" && change.value !== "custom") {
+          const applied = SHARED.applyDistortionPreset(String(change.value));
+          next = SHARED.sanitiseDistortion({ ...applied, enabled: nextState.enabled === true, preset: change.value });
+        } else if (change && change.key === "preset") {
+          next = SHARED.sanitiseDistortion({ ...nextState, preset: "custom" });
+        } else {
+          next = SHARED.sanitiseDistortion(nextState);
+          next.preset = SHARED.matchDistortionPreset(next);
+        }
+        api.set("state", clone(next));
+        api.send(COMMAND_SET, clone(next));
+        return clone(next);
+      },
+      controls: [
+        { type: "toggle", key: "enabled", label: "Enable Distortion" },
+        {
+          type: "range", key: "intensity", label: "Overall intensity",
+          min: 0, max: 100, step: 1,
+          format: value => Math.round(Number(value) || 0) + "%"
+        },
+        { type: "select", key: "preset", label: "Preset", options: MINI_PRESET_OPTIONS }
+      ]
+    },
 
     mount(context, workspace) {
       let destroyed = false;
@@ -599,6 +653,12 @@
       }
 
       // ---- State, persistence and sending ---------------------------------
+      function publishMiniState() {
+        const p = participant();
+        if (!p) return;
+        try { ROOT.PuppetClientMiniShared?.publish?.(CONTROL_ID, String(p.id), "workspace", clone(state)); } catch {}
+      }
+
       function saveLocal() {
         const p = participant();
         if (!p || typeof context.setSetting !== "function") return;
@@ -607,6 +667,7 @@
         } catch (error) {
           console.warn("[Puppet Client Distortion] Could not save local settings.", error);
         }
+        publishMiniState();
       }
 
       function send() {
@@ -847,6 +908,7 @@
                 state = confirmed;
                 applyStateToControls();
                 refreshPreview();
+                publishMiniState();
               }
               setStatus(state.enabled ? "Distortion active on Puppet." : "Distortion off on Puppet.", "neutral");
             } else if (["queued", "pending", "timeout"].includes(message.status)) {
@@ -859,6 +921,15 @@
           })
         : () => {};
 
+      const offMini = ROOT.PuppetClientMiniShared?.subscribe?.(CONTROL_ID, event => {
+        if (destroyed || !event || event.source !== "mini" || selectedId === null ||
+            String(event.peerId) !== String(selectedId)) return;
+        state = SHARED.sanitiseDistortion(event.state);
+        applyStateToControls();
+        refreshPreview();
+        if (selectedBonded) setStatus("Updated from pinned controls.", "neutral");
+      });
+
       // Initial load uses the same path as later selection changes.
       loadParticipant(participant());
 
@@ -866,6 +937,7 @@
         destroyed = true;
         previewAnimating = false;
         cancelPreviewFrame();
+        try { offMini?.(); } catch {}
         if (resizeTimer !== null) {
           try { if (typeof ROOT.clearTimeout === "function") ROOT.clearTimeout(resizeTimer); } catch {}
           resizeTimer = null;

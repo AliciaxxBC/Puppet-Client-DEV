@@ -8,16 +8,62 @@
     return;
   }
 
+  function parseWordLimit(value) {
+    if (value === null || value === undefined) return null;
+    const raw = typeof value === "string" ? value.trim() : value;
+    if (raw === "") return null;
+    const parsed = Number(raw);
+    return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 1000000 ? parsed : null;
+  }
+
   ROOT.PuppetClientControlPanel.registerControl({
     id: "words",
     title: "Words",
     description: "Set and monitor the Puppet's chat word allowance.",
     keywords: ["words", "word count", "allowance", "chat", "communication", "limit"],
 
+    mini: {
+      title: "Words",
+      width: 224,
+      read(api) {
+        let record = null;
+        try { record = api.getControlState?.(); } catch { record = null; }
+        const payload = record && record.payload && typeof record.payload === "object" ? record.payload : null;
+        if (payload && parseWordLimit(payload.limit) !== null) return { limit: parseWordLimit(payload.limit) };
+        const meta = api.peer && api.peer.metadata && api.peer.metadata.words;
+        if (meta && meta.enabled === true && Number.isSafeInteger(meta.total)) {
+          return { limit: Math.max(0, Math.min(1000000, meta.total)) };
+        }
+        const saved = api.get("draft", null);
+        if (saved && parseWordLimit(saved.limit) !== null) return { limit: parseWordLimit(saved.limit) };
+        return { limit: 0 };
+      },
+      normalise(state) {
+        const limit = parseWordLimit(state && state.limit);
+        return { limit: limit === null ? 0 : limit };
+      },
+      apply(api, nextState) {
+        const limit = parseWordLimit(nextState && nextState.limit);
+        api.set("draft", { limit: limit === null ? 0 : limit });
+      },
+      controls: [
+        { type: "number", key: "limit", label: "Words allowed", min: 0, max: 1000000, step: 1 },
+        { type: "button", label: "Set allowance", variant: "primary", onClick(api, state) {
+            const limit = parseWordLimit(state && state.limit);
+            if (limit === null) { api.setStatus("Enter a whole number from 0 to 1,000,000."); return; }
+            api.set("draft", { limit });
+            api.send("words.set", { limit });
+          }
+        },
+        { type: "button", label: "Clear counter", variant: "ghost", onClick(api) { api.send("words.clear", {}); } }
+      ]
+    },
+
     mount(context, workspace) {
       let selectedId = null;
       let selectedBonded = false;
       let currentWords = null;
+      const miniShared = ROOT.PuppetClientMiniShared;
 
       const make = (tag, className, value) => {
         const node = document.createElement(tag);
@@ -128,6 +174,14 @@
         clearButton.disabled = !selectedBonded;
       }
 
+      function publishDraft() {
+        if (!selectedId) return;
+        const limit = validLimit();
+        if (limit === null) return;
+        try { context.setSetting?.("draft", { limit }, selectedId); } catch {}
+        try { miniShared?.publish?.("words", String(selectedId), "workspace", { limit }); } catch {}
+      }
+
       function renderWords(snapshot) {
         currentWords = snapshot && typeof snapshot === "object" ? snapshot : null;
         if (!currentWords || currentWords.enabled !== true) {
@@ -173,8 +227,16 @@
       }
 
       function loadFor(peer) {
-        selectedId = peer?.id || null;
+        const nextId = peer?.id || null;
+        const peerChanged = nextId !== selectedId;
+        selectedId = nextId;
         selectedBonded = !!peer?.bonded;
+        if (peerChanged && selectedId) {
+          let saved = null;
+          try { saved = context.getSetting?.("draft", null, selectedId); } catch { saved = null; }
+          const savedLimit = parseWordLimit(saved && saved.limit);
+          input.value = savedLimit === null ? "" : String(savedLimit);
+        }
         target.textContent = peer
           ? "Target Puppet: " + (peer.label || peer.id) + " · ID " + peer.id
           : "No Puppet selected.";
@@ -241,7 +303,7 @@
         }
       }
 
-      input.addEventListener("input", updateButtons);
+      input.addEventListener("input", () => { updateButtons(); publishDraft(); });
       setButton.addEventListener("click", setAllowance);
       clearButton.addEventListener("click", clearAllowance);
 
@@ -251,6 +313,13 @@
         if (message.command === "words.set" || message.command === "words.clear") {
           if (message.status === "ok") {
             renderWords(message.result);
+            if (message.result && Number.isSafeInteger(message.result.total)) {
+              try {
+                miniShared?.publish?.("words", String(selectedId), "workspace", {
+                  limit: message.result.enabled === true ? message.result.total : 0
+                });
+              } catch {}
+            }
             status.textContent = message.result?.enabled
               ? (message.result.locked
                 ? "Allowance set to zero. Sedate's communication lock is active."
@@ -263,6 +332,16 @@
               (message.error?.message || message.status || "unknown error");
           }
         }
+      });
+
+      const offMini = miniShared?.subscribe?.("words", event => {
+        if (!event || event.source !== "mini") return;
+        if (!selectedId || String(event.peerId) !== String(selectedId)) return;
+        const limit = parseWordLimit(event.state && event.state.limit);
+        if (limit === null) return;
+        if (input.value !== String(limit)) input.value = String(limit);
+        updateButtons();
+        status.textContent = "Allowance draft updated from pinned controls.";
       });
 
       loadFor(context.getSelectedParticipant());
@@ -284,6 +363,7 @@
         offStatus?.();
         offSelection?.();
         offResponse?.();
+        offMini?.();
         style.remove();
       };
     }

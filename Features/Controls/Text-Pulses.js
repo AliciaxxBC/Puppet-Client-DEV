@@ -53,9 +53,50 @@
     description: "Show random words and coloured pulses around the middle of the Puppet's screen.",
     keywords: ["text", "pulses", "pulse", "words", "sentences", "burst", "overlay", "screen", "colour", "color", "random", "timer"],
 
+    mini: {
+      title: "Text Pulses",
+      width: 232,
+      read(api) {
+        let record = null;
+        try { record = api.getControlState?.(); } catch { record = null; }
+        const payload = record && record.payload && typeof record.payload === "object" ? record.payload : null;
+        if (payload && (Array.isArray(payload.pool) ||
+            (payload.appearance && typeof payload.appearance === "object") ||
+            (payload.interval && typeof payload.interval === "object"))) {
+          const next = SHARED.sanitiseTextPulses(payload);
+          if (typeof payload.enabled !== "boolean" && record.enabled === true) next.enabled = true;
+          return next;
+        }
+        const saved = api.get("state", null);
+        if (saved && typeof saved === "object") return SHARED.sanitiseTextPulses(saved);
+        return SHARED.sanitiseTextPulses(SHARED.textPulsesDefaults());
+      },
+      normalise(state) {
+        return SHARED.sanitiseTextPulses(state);
+      },
+      apply(api, nextState) {
+        const clean = SHARED.sanitiseTextPulses(nextState);
+        api.set("state", clone(clean));
+        api.send(COMMAND_SET, clone(clean));
+        return clone(clean);
+      },
+      controls: [
+        { type: "toggle", key: "enabled", label: "Text pulses" },
+        { type: "segmented", key: "mode", label: "Mode", options: [
+            { value: "single", label: "Single" }, { value: "burst", label: "Burst" }
+        ] },
+        { type: "number", key: "interval.value", label: "Interval", min: 1, max: 60, step: 1,
+          title: "Interval between pulses or bursts" },
+        { type: "segmented", key: "interval.unit", label: "Unit", options: [
+            { value: "seconds", label: "Sec" }, { value: "minutes", label: "Min" }
+        ] }
+      ]
+    },
+
     mount(context, workspace) {
       let destroyed = false;
       let selectedId = null;
+      const miniShared = ROOT.PuppetClientMiniShared;
       let selectedBonded = false;
       let pendingRequest = null;
       let controlsDisabled = false;
@@ -1149,6 +1190,9 @@
         } catch (error) {
           console.warn("[Puppet Client Text Pulses] Could not save local settings.", error);
         }
+        try {
+          miniShared?.publish?.(CONTROL_ID, String(p.id), "workspace", clone(state));
+        } catch {}
       }
 
       function send() {
@@ -1551,6 +1595,9 @@
                 state = SHARED.sanitiseTextPulses(message.result);
                 rebuildPoolList();
                 syncControls();
+                try {
+                  miniShared?.publish?.(CONTROL_ID, String(selectedId), "workspace", clone(state));
+                } catch {}
               }
               setStatus(state.enabled ? "Text Pulses active on Puppet." : "Text Pulses off on Puppet.", "neutral");
             } else if (["queued", "pending", "timeout"].includes(message.status)) {
@@ -1563,6 +1610,19 @@
           })
         : () => {};
 
+      const offMini = miniShared?.subscribe?.(CONTROL_ID, event => {
+        if (destroyed || !event || event.source !== "mini") return;
+        if (!selectedId || String(event.peerId) !== String(selectedId)) return;
+        if (!event.state || typeof event.state !== "object") return;
+        state = SHARED.sanitiseTextPulses(event.state);
+        pendingRequest = null;
+        clearPreview();
+        rebuildPoolList();
+        syncControls();
+        refreshChrome();
+        setStatus("Updated from pinned quick controls.", "neutral");
+      });
+
       // Initial load uses the same path as later selection changes.
       loadParticipant(participant());
 
@@ -1572,6 +1632,7 @@
         try { offSelection && offSelection(); } catch {}
         try { offStatus && offStatus(); } catch {}
         try { offResponse && offResponse(); } catch {}
+        try { offMini && offMini(); } catch {}
         try { if (typeof root.remove === "function") root.remove(); } catch {}
       };
     }

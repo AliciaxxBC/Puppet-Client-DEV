@@ -8,10 +8,64 @@
     console.error("[Puppet Client Blindness] Control panel unavailable.");
     return;
   }
+  const CONTROL_ID = "blindness";
+  const miniClone = value => value == null ? value : JSON.parse(JSON.stringify(value));
+  function normaliseBlindnessVisual(value) {
+    const base = { blurEnabled: false, blackoutEnabled: false, blurCoverage: "room", blackoutCoverage: "room", blurStrength: 50, blackoutOpacity: 100 };
+    if (!value || typeof value !== "object") return base;
+    return {
+      blurEnabled: value.blurEnabled === true,
+      blackoutEnabled: value.blackoutEnabled === true,
+      blurCoverage: ["room", "chat", "both"].includes(value.blurCoverage) ? value.blurCoverage : "room",
+      blackoutCoverage: ["room", "chat", "both"].includes(value.blackoutCoverage) ? value.blackoutCoverage : "room",
+      blurStrength: Math.max(0, Math.min(100, Math.round(Number(value.blurStrength) || 0))),
+      blackoutOpacity: Math.max(0, Math.min(100, Math.round(Number(value.blackoutOpacity) || 0)))
+    };
+  }
   ROOT.PuppetClientControlPanel.registerControl({
     id: "blindness", title: "Blindness",
     description: "Blur or black out the Puppet's room or chat, optionally on a timer.",
     keywords: ["blindness", "blur", "blackout", "overlay", "opacity", "obscure", "screen", "timer", "countdown", "timed"],
+    mini: {
+      title: "Blindness",
+      read(api) {
+        return normaliseBlindnessVisual(api.get("state", null));
+      },
+      normalise: normaliseBlindnessVisual,
+      apply(api, nextState) {
+        const visual = normaliseBlindnessVisual(nextState);
+        const record = typeof api.getControlState === "function" ? api.getControlState() : null;
+        const existing = record && record.payload && typeof record.payload === "object" && !Array.isArray(record.payload)
+          ? record.payload : null;
+        const saved = api.get("state", null);
+        const wantsVisual = visual.blurEnabled || visual.blackoutEnabled;
+        const timerState = existing && existing.timerState && typeof existing.timerState === "object"
+          ? existing.timerState : null;
+        const timerEnded = !!timerState && (timerState.status === "expired" || timerState.status === "cancelled");
+        let timer = null;
+        if (wantsVisual && !timerEnded) {
+          if (existing && existing.timer && typeof existing.timer === "object") timer = miniClone(existing.timer);
+          else if (saved && saved.timer && typeof saved.timer === "object") timer = miniClone(saved.timer);
+        }
+        api.set("state", { ...visual });
+        api.send("blindness.set", { ...visual, timer });
+        return { ...visual };
+      },
+      controls: [
+        { type: "toggle", key: "blurEnabled", label: "Blur" },
+        {
+          type: "range", key: "blurStrength", label: "Blur strength",
+          min: 0, max: 100, step: 1,
+          format: value => Math.round(Number(value) || 0) + "%"
+        },
+        { type: "toggle", key: "blackoutEnabled", label: "Blackout" },
+        {
+          type: "range", key: "blackoutOpacity", label: "Blackout opacity",
+          min: 0, max: 100, step: 1,
+          format: value => Math.round(Number(value) || 0) + "%"
+        }
+      ]
+    },
     mount(context, workspace) {
       const TIMER = ROOT.PuppetClientBlindnessTimer;
       if (!TIMER) {
@@ -722,7 +776,10 @@
           refreshTimerStatus();
           return false;
         }
-        if (save) context.setSetting("state", { ...state }, p.id);
+        if (save) {
+          context.setSetting("state", { ...state }, p.id);
+          try { ROOT.PuppetClientMiniShared?.publish?.(CONTROL_ID, String(p.id), "workspace", clone(state)); } catch {}
+        }
         status.textContent = options.status || "Sending Blindness settings…";
         refreshTimerControls();
         try {
@@ -962,6 +1019,24 @@
         }
       });
 
+      function applyMiniState(next) {
+        Object.assign(state, normaliseBlindnessVisual(next));
+        for (const k of Object.keys(controls)) controls[k].checked = state[k];
+        if (percentControls.blurStrength) { percentControls.blurStrength.range.value = String(state.blurStrength); percentControls.blurStrength.number.value = String(state.blurStrength); }
+        if (percentControls.blackoutOpacity) { percentControls.blackoutOpacity.range.value = String(state.blackoutOpacity); percentControls.blackoutOpacity.number.value = String(state.blackoutOpacity); }
+        for (const key of ["blurCoverage", "blackoutCoverage"]) {
+          const group = coverageGroups[key];
+          if (!group) continue;
+          for (const b of group.children) b.setAttribute("aria-pressed", String(b.textContent.toLowerCase() === state[key]));
+        }
+        update();
+        refreshPreviews();
+      }
+      const offMini = ROOT.PuppetClientMiniShared?.subscribe?.(CONTROL_ID, event => {
+        if (!event || event.source !== "mini" || !selectedId || String(event.peerId) !== String(selectedId)) return;
+        applyMiniState(event.state);
+        if (lastBonded) status.textContent = "Updated from pinned controls.";
+      });
       const offStatus = context.onParticipantStatus(p => {
         if (!p || p.id !== selectedId) return;
         const hasMeta = p.metadata && Object.prototype.hasOwnProperty.call(p.metadata, "blindnessTimer");
@@ -1036,6 +1111,7 @@
         if (ROOT.document && typeof ROOT.document.removeEventListener === "function") {
           ROOT.document.removeEventListener("visibilitychange", onVisibilityChange);
         }
+        try { offMini?.(); } catch {}
         offStatus?.(); off?.(); offResponse?.(); style.remove();
       };
     }

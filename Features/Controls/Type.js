@@ -8,16 +8,69 @@
     return;
   }
 
+  function normaliseTypeDraft(value) {
+    const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    const raw = Number(source.repetitions);
+    return {
+      text: typeof source.text === "string" ? source.text.slice(0, 2000) : "",
+      repetitions: Number.isFinite(raw) ? Math.max(1, Math.min(100, Math.round(raw))) : 1,
+      blackout: source.blackout === true,
+      strict: source.strict === true
+    };
+  }
+
+  function cleanTypeSentence(value) {
+    return String(value == null ? "" : value).replace(/\s+/g, " ").trim().slice(0, 2000);
+  }
+
   ROOT.PuppetClientControlPanel.registerControl({
     id: "type",
     title: "Type",
     description: "Send a private sentence the Puppet must type on screen.",
     keywords: ["type", "typing", "sentence", "repeat", "blackout", "screen", "task", "strict"],
 
+    mini: {
+      title: "Type",
+      width: 248,
+      read(api) {
+        let record = null;
+        try { record = api.getControlState?.(); } catch { record = null; }
+        if (record && record.enabled === true && record.payload && typeof record.payload === "object") {
+          return normaliseTypeDraft(record.payload);
+        }
+        const saved = api.get("draft", null);
+        if (saved && typeof saved === "object") return normaliseTypeDraft(saved);
+        return normaliseTypeDraft(null);
+      },
+      normalise(state) {
+        return normaliseTypeDraft(state);
+      },
+      apply(api, nextState) {
+        api.set("draft", normaliseTypeDraft(nextState));
+      },
+      controls: [
+        { type: "text", key: "text", label: "Sentence", placeholder: "Sentence to type", maxLength: 2000 },
+        { type: "number", key: "repetitions", label: "Repeats", min: 1, max: 100, step: 1 },
+        { type: "toggle", key: "blackout", label: "Blackout" },
+        { type: "toggle", key: "strict", label: "Strict mode" },
+        { type: "button", label: "Send task", variant: "primary", onClick(api, state) {
+            const draft = normaliseTypeDraft(state);
+            const text = cleanTypeSentence(draft.text);
+            if (!text) { api.setStatus("Enter a sentence first."); return; }
+            const payload = { text, repetitions: draft.repetitions, blackout: draft.blackout, strict: draft.strict };
+            api.set("draft", { ...draft, text });
+            api.send("type.set", payload);
+          }
+        },
+        { type: "button", label: "Clear task", variant: "ghost", onClick(api) { api.send("type.clear", {}); } }
+      ]
+    },
+
     mount(context, workspace) {
       const state = { text: "", repetitions: 1, blackout: false, strict: false };
       let selectedId = null;
       let lastBonded = false;
+      const miniShared = ROOT.PuppetClientMiniShared;
 
       const make = (tag, className, value) => {
         const node = document.createElement(tag);
@@ -161,6 +214,40 @@
         clearButton.disabled = !peer?.bonded;
       }
 
+      function draftFromForm() {
+        const rawCount = Number(repetitions.value);
+        return normaliseTypeDraft({
+          text: String(sentence.value || "").slice(0, 2000),
+          repetitions: Number.isFinite(rawCount) ? rawCount : 1,
+          blackout: blackout.checked === true,
+          strict: strictMode.checked === true
+        });
+      }
+
+      function applyDraftToForm(draft) {
+        const next = normaliseTypeDraft(draft);
+        sentence.value = next.text;
+        repetitions.value = String(next.repetitions);
+        blackout.checked = next.blackout;
+        strictMode.checked = next.strict;
+        state.text = next.text;
+        state.repetitions = next.repetitions;
+        state.blackout = next.blackout;
+        state.strict = next.strict;
+      }
+
+      function saveDraft() {
+        const draft = draftFromForm();
+        state.text = draft.text;
+        state.repetitions = draft.repetitions;
+        state.blackout = draft.blackout;
+        state.strict = draft.strict;
+        if (!selectedId) return draft;
+        try { context.setSetting("draft", draft, selectedId); } catch {}
+        try { miniShared?.publish?.("type", String(selectedId), "workspace", draft); } catch {}
+        return draft;
+      }
+
       function readForm() {
         const text = String(sentence.value || "").replace(/\s+/g, " ").trim();
         const rawCount = Number(repetitions.value);
@@ -197,6 +284,8 @@
           return;
         }
 
+        try { context.setSetting("draft", payload, peer.id); } catch {}
+        try { miniShared?.publish?.("type", String(peer.id), "workspace", payload); } catch {}
         status.textContent = "Sending typing task…";
         update();
         try {
@@ -227,10 +316,11 @@
         lastBonded = !!peer?.bonded;
         const record = peer ? context.getControlState?.("type", peer.id) : null;
         if (record && record.enabled && record.payload && typeof record.payload === "object") {
-          sentence.value = typeof record.payload.text === "string" ? record.payload.text : sentence.value;
-          repetitions.value = String(Number.isInteger(record.payload.repetitions) ? record.payload.repetitions : 1);
-          blackout.checked = record.payload.blackout === true;
-          strictMode.checked = record.payload.strict === true;
+          applyDraftToForm(record.payload);
+        } else {
+          const savedDraft = peer ? context.getSetting("draft", null, peer.id) : null;
+          if (savedDraft && typeof savedDraft === "object") applyDraftToForm(savedDraft);
+          else applyDraftToForm(draftFromForm());
         }
         update();
 
@@ -251,14 +341,17 @@
       }
 
       sentence.addEventListener("input", update);
+      sentence.addEventListener("change", saveDraft);
       repetitions.addEventListener("change", () => {
         const value = Number(repetitions.value);
         repetitions.value = String(Number.isFinite(value)
           ? Math.max(1, Math.min(100, Math.round(value)))
           : 1);
         update();
+        saveDraft();
       });
-      blackout.addEventListener("change", update);
+      blackout.addEventListener("change", () => { update(); saveDraft(); });
+      strictMode.addEventListener("change", () => { update(); saveDraft(); });
       sendButton.addEventListener("click", sendTask);
       clearButton.addEventListener("click", clearTask);
 
@@ -281,6 +374,14 @@
         }
       });
 
+      const offMini = miniShared?.subscribe?.("type", event => {
+        if (!event || event.source !== "mini") return;
+        if (!selectedId || String(event.peerId) !== String(selectedId)) return;
+        if (!event.state || typeof event.state !== "object") return;
+        applyDraftToForm(event.state);
+        update();
+      });
+
       loadFor(context.getSelectedParticipant());
 
       const offStatus = context.onParticipantStatus(peer => {
@@ -293,6 +394,7 @@
         offStatus?.();
         offSelection?.();
         offResponse?.();
+        offMini?.();
         style.remove();
       };
     }

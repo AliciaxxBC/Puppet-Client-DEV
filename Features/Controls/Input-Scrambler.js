@@ -33,6 +33,31 @@
     description: "Randomly replace typed chat letters based on a chance percentage.",
     keywords: ["input", "scrambler", "scramble", "typing", "keyboard", "chance", "probability", "random", "letters", "chat", "controls"],
 
+    mini: {
+      title: "Input Scrambler",
+      read(api) {
+        return SHARED.sanitiseInputScrambler(api.get("state", null));
+      },
+      normalise(value) {
+        return SHARED.sanitiseInputScrambler(value);
+      },
+      apply(api, nextState) {
+        const payload = SHARED.normaliseInputScrambler(SHARED.sanitiseInputScrambler(nextState));
+        if (!payload) throw new Error("Input Scrambler settings are invalid.");
+        api.set("state", clone(payload));
+        api.send(COMMAND_SET, clone(payload));
+        return clone(payload);
+      },
+      controls: [
+        { type: "toggle", key: "enabled", label: "Enable scrambling" },
+        {
+          type: "range", key: "chance", label: "Scramble chance",
+          min: SHARED.MIN_CHANCE, max: SHARED.MAX_CHANCE, step: 1,
+          format: value => Math.round(Number(value) || 0) + "%"
+        }
+      ]
+    },
+
     mount(context, workspace) {
       let state = SHARED.inputScramblerDefaults();
       let selectedId = null;
@@ -283,6 +308,9 @@
           // Local storage can be unavailable in a restricted context. The
           // visible control still works and reports send errors separately.
         }
+        try {
+          ROOT.PuppetClientMiniShared?.publish?.(CONTROL_ID, String(selectedId), "workspace", clone(state));
+        } catch (_) {}
       }
 
       function sendState() {
@@ -415,6 +443,14 @@
             }
           }) : null;
 
+      const offMini = ROOT.PuppetClientMiniShared?.subscribe?.(CONTROL_ID, event => {
+        if (destroyed || !event || event.source !== "mini" ||
+            !selectedId || String(event.peerId) !== String(selectedId)) return;
+        state = SHARED.sanitiseInputScrambler(event.state);
+        syncControlsFromState();
+        if (selectedBonded) setStatus("Updated from pinned controls.", "neutral");
+      });
+
       try {
         if (typeof workspace.appendChild === "function") workspace.appendChild(root);
         else if (typeof workspace.append === "function") workspace.append(root);
@@ -425,6 +461,7 @@
         if (destroyed) return;
         try { saveLocal(); } catch (_) {}
         destroyed = true;
+        try { offMini?.(); } catch (_) {}
         try { offParticipantStatus?.(); } catch (_) {}
         try { offSelection?.(); } catch (_) {}
         try { offResponse?.(); } catch (_) {}
