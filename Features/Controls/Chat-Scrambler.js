@@ -270,7 +270,7 @@
       }
       appendTo(previewBox, originalCol, scrambledCol);
       const previewCaption = UI.make("p", "ve-caption ve-cs-preview-caption", "");
-      const reshuffleButton = trackButton(UI.button({
+      const reshuffleButton = UI.button({
         label: "Reshuffle preview",
         variant: "secondary",
         title: "Generate a new random preview with the current settings.",
@@ -278,7 +278,7 @@
           if (destroyed) return;
           refreshPreview();
         }
-      }));
+      });
       const previewActions = UI.make("div", "ve-cs-actions");
       appendTo(previewActions, previewCaption, reshuffleButton);
       appendTo(previewCard.body, previewBox, previewActions,

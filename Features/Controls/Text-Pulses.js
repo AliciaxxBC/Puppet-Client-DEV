@@ -54,7 +54,6 @@
     keywords: ["text", "pulses", "pulse", "words", "sentences", "burst", "overlay", "screen", "colour", "color", "random", "timer"],
 
     mount(context, workspace) {
-      const doc = ROOT.document || (typeof document !== "undefined" ? document : null);
       let destroyed = false;
       let selectedId = null;
       let selectedBonded = false;
@@ -73,6 +72,14 @@
       const previewClearTimer = typeof ROOT.clearTimeout === "function"
         ? id => ROOT.clearTimeout(id)
         : (typeof clearTimeout === "function" ? id => clearTimeout(id) : null);
+      const prefersReducedMotion = () => {
+        try {
+          return typeof ROOT.matchMedia === "function" &&
+            ROOT.matchMedia("(prefers-reduced-motion: reduce)").matches === true;
+        } catch {
+          return false;
+        }
+      };
 
       const participant = () => {
         try {
@@ -884,13 +891,13 @@
       previewStage.setAttribute("aria-label", "Text Pulses preview");
       const previewCaption = UI.make("p", "ve-caption pc-tp-preview-caption", "Trigger a sample pulse to preview it here.");
       previewCaption.setAttribute("aria-live", "polite");
-      const sampleButton = track(UI.button({
+      const sampleButton = UI.button({
         label: "Sample pulse",
         variant: "primary",
         title: "Preview one sample pulse without waiting for the interval.",
         onClick: () => triggerPreview({ count: 1, gapMs: 0, overlap: true })
-      }));
-      const burstPreviewButton = track(UI.button({
+      });
+      const burstPreviewButton = UI.button({
         label: "Burst preview",
         variant: "secondary",
         title: "Preview the configured burst sequence.",
@@ -904,13 +911,13 @@
             newPosition: state.burst.newPosition
           });
         }
-      }));
-      const tripleButton = track(UI.button({
+      });
+      const tripleButton = UI.button({
         label: "Triple burst",
         variant: "secondary",
         title: "Preview three quick pulses.",
         onClick: () => triggerPreview({ count: 3, gapMs: 450, overlap: true, distinctEntries: true, newPosition: true })
-      }));
+      });
       const previewActions = UI.make("div", "pc-tp-inline-actions");
       appendTo(previewActions, sampleButton, burstPreviewButton, tripleButton);
       appendTo(previewCard.body, previewStage, previewActions, previewCaption);
@@ -1347,7 +1354,7 @@
         appendTo(previewStage, node);
         previewNodes.add(node);
         let animated = false;
-        if (typeof node.animate === "function") {
+        if (typeof node.animate === "function" && !prefersReducedMotion()) {
           try {
             const offset = SHARED.pulseFadeOffset(pulse.fadeSpeed);
             const frames = offset > 0
@@ -1412,8 +1419,9 @@
             if (typeof style.setProperty === "function") style.setProperty("-webkit-text-stroke", stroke);
           } catch {}
         }
-        const entrance = appearance.entrance;
-        node.className = "pc-tp-preview-text" + (entrance !== "none" ? " pc-tp-pv-in-" + entrance : "");
+        // Measure and place the text before adding the entrance animation
+        // class, so a scale transform cannot shrink the measured box.
+        node.className = "pc-tp-preview-text";
         appendTo(previewStage, node);
         previewNodes.add(node);
 
@@ -1426,6 +1434,10 @@
         if (style) {
           style.left = position.x + "px";
           style.top = position.y + "px";
+        }
+        const entrance = appearance.entrance;
+        if (entrance !== "none") {
+          node.className = "pc-tp-preview-text pc-tp-pv-in-" + entrance;
         }
         const centerX = position.x + box.width / 2;
         const centerY = position.y + box.height / 2;

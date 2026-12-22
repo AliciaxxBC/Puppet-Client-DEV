@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "channel": "main",
   "version": "0.26.0",
-  "buildId": "4b095819d1073a2c",
+  "buildId": "6cda7db178c22a3a",
   "minLoaderVersion": "0.22.0",
   "runtimeContract": 1,
   "protocolVersion": "PUPPET/1",
@@ -22,8 +22,8 @@
     {
       "order": 3,
       "path": "dist/Puppet-Client.runtime-2.js",
-      "bytes": 448779,
-      "sha256": "c8ba5bd7bb473f1f2842b7d3e288b58ed5ab6420768873284757db206b37d8d9"
+      "bytes": 449559,
+      "sha256": "c7ee010465d9d20f554b568a4386a50ca229b2aad2cef4feac460e353e9d88bd"
     },
     {
       "order": 4,
@@ -76,14 +76,14 @@
     {
       "order": 12,
       "path": "dist/Puppet-Client.control-chat-scrambler.js",
-      "bytes": 13838,
-      "sha256": "325470ce2b63de2824dad9bc55632f142235c2906c01180dbd325a2c0ce44149"
+      "bytes": 13834,
+      "sha256": "b62236285adb5d45d6611d97abe12bebf39978a39e5a10a04011d3bda4c9cc91"
     },
     {
       "order": 13,
       "path": "dist/Puppet-Client.control-text-pulses.js",
-      "bytes": 36631,
-      "sha256": "349fb20f74dde8e0a307aac9e7b168a9f32cb6088183be6f970bc0987ab2d2fa"
+      "bytes": 36728,
+      "sha256": "b731007d7a6596bdf52ee7029b7d517e958088d6b990f6b8b29e146ebc06e70c"
     },
     {
       "order": 14,

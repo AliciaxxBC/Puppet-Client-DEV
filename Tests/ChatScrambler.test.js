@@ -1065,6 +1065,13 @@ test("control persists per Puppet, handles unbonded selection and cleans up list
   assert.match(info, /Tether not verified/);
   assert.match(q(".ve-status")[0].textContent, /tether is not verified/i);
   assert.equal(q(".ve-cs-preview-caption")[0].textContent.includes("Preview — not active"), true);
+  const reshuffle = env.buttonByText("Reshuffle preview");
+  assert.ok(reshuffle, "preview reshuffle button exists");
+  assert.equal(reshuffle.disabled, false, "local preview stays available without a verified tether");
+  const sentBeforePreview = env.sent.length;
+  reshuffle.dispatch("click");
+  assert.equal(env.sent.length, sentBeforePreview, "preview sends nothing");
+  assert.equal(q(".ve-cs-line--scrambled")[0].textContent.length > 0, true, "preview still renders without a tether");
 
   // Returning to the bonded Puppet reloads its saved state and re-enables edits.
   env.setPeer({ id: "2", label: "Sub", bonded: true });

@@ -34,6 +34,15 @@
     ? id => ROOT.clearTimeout(id)
     : (typeof clearTimeout === "function" ? id => clearTimeout(id) : null);
 
+  function prefersReducedMotion() {
+    try {
+      return typeof ROOT.matchMedia === "function" &&
+        ROOT.matchMedia("(prefers-reduced-motion: reduce)").matches === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   const STYLE_TEXT = `
     .pc-tp-layer{position:fixed;inset:0;overflow:hidden;pointer-events:none;isolation:isolate}
     .pc-tp-text{position:absolute;left:0;top:0;margin:0;padding:0;box-sizing:border-box;font-family:"Segoe UI",system-ui,-apple-system,sans-serif;line-height:1.25;text-align:center;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;user-select:none;pointer-events:none;will-change:transform,opacity;text-rendering:optimizeLegibility}
@@ -319,7 +328,7 @@
         appendNode(layer, node);
         activeNodes.add(node);
         let animated = false;
-        if (typeof node.animate === "function") {
+        if (typeof node.animate === "function" && !prefersReducedMotion()) {
           try {
             const offset = SHARED.pulseFadeOffset(pulse.fadeSpeed);
             const frames = offset > 0
@@ -358,8 +367,9 @@
         const maxWidth = SHARED.maxTextWidth(currentViewport, state.position);
         node.textContent = entry.text;
         applyTextStyle(node, appearance, maxWidth);
-        const entrance = appearance.entrance;
-        node.className = "pc-tp-text" + (entrance !== "none" ? " pc-tp-in-" + entrance : "");
+        // Measure and place the text before adding the entrance animation
+        // class, so a scale transform cannot shrink the measured box.
+        node.className = "pc-tp-text";
         appendNode(layer, node);
         activeNodes.add(node);
 
@@ -372,6 +382,10 @@
         if (node.style) {
           node.style.left = position.x + "px";
           node.style.top = position.y + "px";
+        }
+        const entrance = appearance.entrance;
+        if (entrance !== "none") {
+          node.className = "pc-tp-text pc-tp-in-" + entrance;
         }
 
         const centerX = position.x + box.width / 2;

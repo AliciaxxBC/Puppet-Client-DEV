@@ -107,6 +107,16 @@ class FakeElement {
     for (const handler of [...(this.listeners[type] || [])]) handler.call(this, event);
     return event;
   }
+  dispatchEvent(event) {
+    if (!event || typeof event !== "object") return true;
+    if (!event.target) event.target = this;
+    const type = event.type;
+    for (const handler of [...(this.listeners[type] || [])]) handler.call(this, event);
+    if (event.bubbles && this.ownerDocument && typeof this.ownerDocument.dispatch === "function") {
+      this.ownerDocument.dispatch(type, event);
+    }
+    return true;
+  }
   append(...nodes) {
     for (const node of nodes) {
       if (!node || typeof node !== "object") continue;
@@ -438,6 +448,41 @@ test("executor registers validated commands and applies 100% scrambling to typed
   typeCharacters(env, input, typed);
   assertScrambledVersionOf(typed, input.value);
   assert.equal(input.selectionStart, input.value.length, "caret follows the scrambled text");
+  cleanup();
+});
+
+test("executor announces substituted text with a marked bubbling input event and does not loop", () => {
+  const env = loadExecutor();
+  const cleanup = env.modules[0].register(env.puppet);
+  env.commands.get("input-scrambler.set").handler({ enabled: true, chance: 100 });
+  const input = makeChatInput(env.document);
+  env.document.dispatch("focusin", { type: "focusin", target: input });
+
+  const seen = [];
+  input.addEventListener("input", event => {
+    seen.push({
+      type: event.type,
+      value: input.value,
+      marked: event.__pcInputScramblerSynthetic === true,
+      bubbles: event.bubbles === true
+    });
+  });
+
+  typeCharacters(env, input, "Ab");
+  assert.equal(seen.length, 2, "each substituted letter dispatches one game-side input event");
+  assert.equal(seen.every(item => item.type === "input"), true);
+  assert.equal(seen.every(item => item.marked === true), true, "synthetic event carries the executor marker");
+  assert.equal(seen.every(item => item.bubbles === true), true, "synthetic input event bubbles");
+  assert.equal(seen[1].value, input.value, "game listeners see the substituted value");
+  assert.equal(input.value.length, 2, "no extra characters appear from the synthetic event");
+  assertScrambledVersionOf("Ab", input.value);
+  assert.equal((env.document.listeners.input || []).length, 1, "synthetic event never duplicates listeners");
+
+  // A listener that reacts to the event without changing the value does not
+  // trigger a second scramble pass or a mutation loop.
+  const stable = input.value;
+  input.dispatchEvent({ type: "input", bubbles: true, target: input, __pcInputScramblerSynthetic: true });
+  assert.equal(input.value, stable);
   cleanup();
 });
 

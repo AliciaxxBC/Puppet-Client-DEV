@@ -6,7 +6,7 @@ Task 34 (app `0.26.0`, DEV loader `0.22.0`) removed Attention Spotlight, Input D
 - **Chat Scrambler** (`chat-scrambler`): local visual scrambling of displayed Bondage Club chat messages.
 - **Text Pulses** (`text-pulses`): scheduled random text and coloured pulse events around the middle of the Puppet's screen.
 
-All three use the existing control-state, revision, permission, persistence, role-swap, restore and `PUPPET/1` transport paths. Only configuration is transmitted (`<id>.set`, `<id>.get`, `<id>.clear`); per-keystroke decisions, per-message scrambling and per-pulse events stay local on the Puppet.
+All three use the existing control-state, revision, permission, persistence, role-swap, restore and `PUPPET/1` transport paths. Local preview buttons stay usable without a verified tether; configuration edits stay locked until a Puppet tether is verified. Only configuration is transmitted (`<id>.set`, `<id>.get`, `<id>.clear`); per-keystroke decisions, per-message scrambling and per-pulse events stay local on the Puppet.
 
 ## Removal record
 
@@ -38,7 +38,7 @@ Catalogue order places the three controls between `tunnel-vision` and `type`.
 ```js
 {
   enabled: false,
-  chance: 25, // integer 0..100, default 25
+  chance: 10, // integer 0..100, default 10
   // plus standard control record fields: revision, updatedAt, etc.
 }
 ```

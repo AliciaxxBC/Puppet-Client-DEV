@@ -29,6 +29,7 @@
   const clone = value => value == null ? null : JSON.parse(JSON.stringify(value));
   const TRACKED_EVENTS = Object.freeze(["input", "focusin", "compositionstart", "compositionend"]);
   const SKIPPED_INPUT_TYPES = Object.freeze(["historyUndo", "historyRedo"]);
+  const SYNTHETIC_MARKER = "__pcInputScramblerSynthetic";
 
   function currentDocument() {
     try {
@@ -39,6 +40,31 @@
 
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
+  }
+
+  // Build a bubbling "input" event for the substituted value. The marker lets
+  // this executor ignore its own event so scrambling never loops.
+  function createSyntheticInputEvent() {
+    try {
+      const EventCtor = ROOT.Event || (typeof Event !== "undefined" ? Event : null);
+      if (typeof EventCtor === "function") {
+        const event = new EventCtor("input", { bubbles: true, cancelable: false });
+        try { event[SYNTHETIC_MARKER] = true; } catch (_) {}
+        return event;
+      }
+    } catch (_) {}
+    try {
+      const doc = currentDocument();
+      if (doc && typeof doc.createEvent === "function") {
+        const event = doc.createEvent("Event");
+        event.initEvent("input", true, false);
+        try { event[SYNTHETIC_MARKER] = true; } catch (_) {}
+        return event;
+      }
+    } catch (_) {}
+    const fallback = { type: "input", bubbles: true, cancelable: false };
+    fallback[SYNTHETIC_MARKER] = true;
+    return fallback;
   }
 
   ROOT.PuppetClientPuppetFeatures.registerModule({
@@ -150,6 +176,7 @@
 
       function onInput(event) {
         if (closed || !state.enabled || !event) return;
+        if (event[SYNTHETIC_MARKER] === true) return;
         const target = event.target;
         if (!SHARED.isEligibleChatInput(target)) return;
         const nextValue = target.value == null ? "" : String(target.value);
@@ -204,6 +231,18 @@
           } catch (_) {}
         }
         record.value = result.value;
+        // Tell game-side input listeners (counters, previews, handlers) about
+        // the substituted value. The event bubbles and is marked synthetic so
+        // this executor ignores it and never creates loops or duplicates.
+        try {
+          if (typeof target.dispatchEvent === "function") {
+            const synthetic = createSyntheticInputEvent();
+            if (synthetic) {
+              try { synthetic[SYNTHETIC_MARKER] = true; } catch (_) {}
+              target.dispatchEvent(synthetic);
+            }
+          }
+        } catch (_) {}
       }
 
       function applyState(next) {

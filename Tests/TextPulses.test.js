@@ -1022,8 +1022,11 @@ test("control registers exact catalogue metadata and mounts the full workspace",
   assert.equal(findByClass(mount.workspace, "ve-toggle")[0].disabled, true);
   assert.match(mount.statusNode.textContent, /tether not verified/i);
   const sentBefore = mount.sent.length;
-  findButton(mount.workspace, "Sample pulse").click();
-  assert.equal(mount.sent.length, sentBefore, "locked controls send nothing");
+  const previewButton = findButton(mount.workspace, "Sample pulse");
+  assert.equal(previewButton.disabled, false, "local preview buttons stay usable without a verified tether");
+  previewButton.click();
+  assert.equal(mount.sent.length, sentBefore, "locked settings send nothing from preview");
+  assert.equal(findByClass(mount.stage, "pc-tp-preview-text").length, 1, "preview still works while settings are locked");
   mount.cleanup();
   assert.equal(mount.workspace.children.length, 0, "cleanup removes the workspace root");
 });

@@ -106,12 +106,12 @@ All shared tokens, CSS values and templates in `Core/Puppeteer-Core.js`, `UI/Con
 
 ## Task 34 — Input Scrambler, Chat Scrambler, Text Pulses and feature removal (0.26.0)
 
-Task 34 removed the obsolete Attention Spotlight, Input Delay and manual Key Confusion code and added three controls with local Puppet execution. Current sizing (build `4b095819d1073a2c`, 18 bundles, minLoader 0.22.0):
+Task 34 removed the obsolete Attention Spotlight, Input Delay and manual Key Confusion code and added three controls with local Puppet execution. Current sizing (build `6cda7db178c22a3a`, 18 bundles, minLoader 0.22.0):
 
-- Required startup JS: **693,568 bytes** (bootstrap 8,493; runtime-1 236,296; runtime-2 448,779) — 3,152 bytes less than 0.25.0.
-- Optional JS + branding: **381,876 bytes** (branding 816 + 14 lazy control bundles) — 867 bytes more than 0.25.0.
-- Total JS: **1,075,444 bytes** — 2,285 bytes less than 0.25.0.
-- New lazy workspaces: `control-input-scrambler.js` 12,795 bytes, `control-chat-scrambler.js` 13,838 bytes, `control-text-pulses.js` 36,631 bytes. Removed: `control-attention-spotlight.js` 22,687, `control-key-confusion.js` 18,912, `control-input-delay.js` 20,798.
+- Required startup JS: **694,348 bytes** (bootstrap 8,493; runtime-1 236,296; runtime-2 449,559) — 2,372 bytes less than 0.25.0.
+- Optional JS + branding: **381,969 bytes** (branding 816 + 14 lazy control bundles) — 960 bytes more than 0.25.0.
+- Total JS: **1,076,317 bytes** — 1,412 bytes less than 0.25.0.
+- New lazy workspaces: `control-input-scrambler.js` 12,795 bytes, `control-chat-scrambler.js` 13,834 bytes, `control-text-pulses.js` 36,728 bytes. Removed: `control-attention-spotlight.js` 22,687, `control-key-confusion.js` 18,912, `control-input-delay.js` 20,798.
 - Input Scrambler: local `rng()*100 < chance` per eligible typed letter; document capture listeners exist only while enabled; no polling, no timers, no per-key hidden messages; own synthetic write is marked and ignored.
 - Chat Scrambler: one `MutationObserver` on `#TextAreaChatLog` plus a shallow body observer; event-driven only (no polling or full-chat scans); own writes filtered; original text kept per text node for restoration; no network traffic.
 - Text Pulses: local `setTimeout` chains with tracked timer buckets, bounded reusable node pools, CSS transform/opacity compositing and a single layer/style node; no per-pulse hidden messages; disable cancels all timers and removes nodes, layer and style.
