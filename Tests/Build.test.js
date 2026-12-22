@@ -138,9 +138,16 @@ test("loader allow-list and build configuration cannot drift", () => {
   assert.equal(config.OPTIONAL_BUNDLES.includes(config.BRANDING_BUNDLE), true);
   assert.deepEqual([...config.OPTIONAL_BUNDLES], [config.BRANDING_BUNDLE, ...Object.values(config.CONTROL_BUNDLES)]);
   assert.deepEqual(Object.keys(config.CONTROL_BUNDLES), EXPECTED_CATALOGUE.map(entry => entry.id));
+  const controlHelpers = { "position-controller": ["Features/Position-Icons.js"] };
   for (const [controlId, bundlePath] of Object.entries(config.CONTROL_BUNDLES)) {
     assert.match(bundlePath, /^dist\/Puppet-Client\.control-[a-z0-9-]+\.js$/);
-    assert.equal(config.BUNDLES[bundlePath].length, 1, "each control workspace must have its own bundle: " + controlId);
+    const sources = config.BUNDLES[bundlePath];
+    const helpers = controlHelpers[controlId] || [];
+    const workspaces = sources.filter(file => file.startsWith("Features/Controls/"));
+    assert.equal(workspaces.length, 1, "each control bundle has one workspace: " + controlId);
+    assert.equal(sources.length, 1 + helpers.length, "each control bundle has only its workspace and helpers: " + controlId);
+    assert.equal(sources[sources.length - 1], workspaces[0], "control workspace loads after helpers: " + controlId);
+    for (const helper of helpers) assert.ok(sources.includes(helper), "helper loads with its control bundle: " + helper);
   }
   const runtime2 = [...config.BUNDLES["dist/Puppet-Client.runtime-2.js"]];
   const catalogueIndex = runtime2.indexOf("Core/Control-Catalogue.js");
@@ -280,13 +287,15 @@ test("control catalogue metadata is complete, frozen and matches the control wor
     assert.equal(Object.isFrozen(entry.keywords), true, "catalogue keywords are frozen");
     assert.equal(entry.id, EXPECTED_CATALOGUE[index].id);
     assert.ok(config.CONTROL_BUNDLES[entry.id], "catalogue control has a deferred bundle: " + entry.id);
-    const sourceFile = config.BUNDLES[config.CONTROL_BUNDLES[entry.id]][0];
-    const controlSource = fs.readFileSync(path.join(root, sourceFile), "utf8");
-    assert.ok(controlSource.includes(JSON.stringify(entry.id)), sourceFile + " keeps the catalogue id");
-    assert.ok(controlSource.includes(JSON.stringify(entry.title)), sourceFile + " keeps the catalogue title");
-    assert.ok(controlSource.includes(JSON.stringify(entry.description)), sourceFile + " keeps the catalogue description");
+    const sourceFiles = config.BUNDLES[config.CONTROL_BUNDLES[entry.id]];
+    const workspaceFile = sourceFiles.find(file => file.startsWith("Features/Controls/"));
+    assert.ok(workspaceFile, "catalogue control has a workspace source: " + entry.id);
+    const controlSource = fs.readFileSync(path.join(root, workspaceFile), "utf8");
+    assert.ok(controlSource.includes(JSON.stringify(entry.id)), workspaceFile + " keeps the catalogue id");
+    assert.ok(controlSource.includes(JSON.stringify(entry.title)), workspaceFile + " keeps the catalogue title");
+    assert.ok(controlSource.includes(JSON.stringify(entry.description)), workspaceFile + " keeps the catalogue description");
     for (const keyword of entry.keywords) {
-      assert.ok(controlSource.includes(JSON.stringify(keyword)), sourceFile + " keeps catalogue keyword: " + keyword);
+      assert.ok(controlSource.includes(JSON.stringify(keyword)), workspaceFile + " keeps catalogue keyword: " + keyword);
     }
   });
 });

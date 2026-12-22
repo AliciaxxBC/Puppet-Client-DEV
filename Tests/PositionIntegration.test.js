@@ -131,10 +131,16 @@ test("Position Controller is wired in safe build order and package test scripts"
   assert.equal(runtime1.includes("Core/Branding.js"), false, "full Branding is not eagerly loaded in runtime-1");
   assert.equal(runtime2.includes("Core/Branding.js"), false, "full Branding is not eagerly loaded in runtime-2");
   const sharedIndex = runtime2.indexOf("Features/Position-Controller-Shared.js");
+  const transitionIndex = runtime2.indexOf("Features/Position-Transition.js");
   const executorIndex = runtime2.indexOf("Features/Executors/Position-Controller.js");
+  const iconsIndex = positionControl.indexOf("Features/Position-Icons.js");
   const controlIndex = positionControl.indexOf("Features/Controls/Position-Controller.js");
   assert.ok(sharedIndex >= 0, "Position shared model must be in runtime-2");
+  assert.ok(transitionIndex > sharedIndex && transitionIndex < executorIndex,
+    "Position transition planner must load in runtime-2 after Shared and before the executor");
   assert.ok(executorIndex > sharedIndex, "Position executor must load after its shared model");
+  assert.ok(iconsIndex >= 0 && iconsIndex < controlIndex,
+    "Position stickman icons must load in the control bundle before the workspace module");
   assert.ok(controlIndex >= 0, "Position Controller workspace must have its own deferred control bundle");
   const all = Object.values(config.BUNDLES).flat();
   assert.equal(new Set(all).size, all.length, "no source module may be bundled twice");
@@ -142,7 +148,7 @@ test("Position Controller is wired in safe build order and package test scripts"
     assert.equal(fs.existsSync(path.join(root, modulePath)), true, "missing configured module: " + modulePath);
   }
   const packageJson = JSON.parse(read("package.json"));
-  for (const file of ["Tests/PositionController.test.js", "Tests/PositionUI.test.js", "Tests/PositionIntegration.test.js"]) {
+  for (const file of ["Tests/PositionController.test.js", "Tests/PositionUI.test.js", "Tests/PositionIntegration.test.js", "Tests/PositionTransition.test.js"]) {
     assert.match(packageJson.scripts.test, new RegExp(file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   }
 });
@@ -225,9 +231,17 @@ test("all configured feature modules load, register Position Controller once, an
   puppet.attachTransport({ subscribe: () => () => {}, send: () => true });
 
   const runtime2Features = config.BUNDLES["dist/Puppet-Client.runtime-2.js"].filter(file => file.startsWith("Features/"));
+  const sharedFeature = runtime2Features.indexOf("Features/Position-Controller-Shared.js");
+  if (sharedFeature >= 0 && !runtime2Features.includes("Features/Position-Transition.js")) {
+    runtime2Features.splice(sharedFeature + 1, 0, "Features/Position-Transition.js");
+  }
   const controlFeatures = Object.values(config.CONTROL_BUNDLES)
     .flatMap(bundle => [...config.BUNDLES[bundle]])
     .filter(file => file.startsWith("Features/"));
+  const controlPosition = controlFeatures.indexOf("Features/Controls/Position-Controller.js");
+  if (controlPosition >= 0 && !controlFeatures.includes("Features/Position-Icons.js")) {
+    controlFeatures.splice(controlPosition, 0, "Features/Position-Icons.js");
+  }
   for (const file of [...runtime2Features, ...controlFeatures]) {
     assert.doesNotThrow(() => vm.runInContext(read(file), context, { filename: file }), file + " must load");
   }
@@ -301,17 +315,24 @@ function createPositionEnv() {
     IsPlayer() { return true; },
     ActivePoseMapping: { BodyUpper: "BaseUpper", BodyLower: "BaseLower" },
     PoseMapping: { BodyUpper: "BaseUpper", BodyLower: "BaseLower" },
-    get ActivePose() { return Object.values(this.PoseMapping); },
-    AllowedActivePose: [
-      "BaseUpper", "Yoked", "OverTheHead", "BackBoxTie", "BackElbowTouch", "BackCuffs",
-      "BaseLower", "LegsClosed", "Kneel", "KneelingSpread", "AllFours"
-    ],
+    // Bondage Club Character.ActivePose is the unflattened ActivePoseMapping.
+    get ActivePose() { return Object.values(this.ActivePoseMapping); },
+    // Upstream Character.AllowedActivePose concatenates the mapping values; an
+    // unrestricted character has an empty array while PoseAvailable returns true.
     AllowedActivePoseMapping: {},
+    get AllowedActivePose() {
+      const result = [];
+      for (const poses of Object.values(this.AllowedActivePoseMapping || {})) {
+        if (Array.isArray(poses)) result.push(...poses);
+      }
+      return result;
+    },
     ExtensionSettings: {}
   };
   const poseCalls = [];
   const poseCallDetails = [];
   const refreshCalls = [];
+  const canvasCalls = [];
   const syncCalls = [];
   const poseFemale3DCG = [
     { Name: "BaseUpper", Category: "BodyUpper", AllowMenu: true },
@@ -360,11 +381,13 @@ function createPositionEnv() {
       } else if (record.Category === "BodyFull" || forceChange) {
         character.ActivePoseMapping = { [record.Category]: record.Name };
       } else {
+        // Upstream PoseSetActive clears entries with !pose.AllowMenu (which
+        // includes BodyFull AllFours, whose flag is AllowMenuTransient) and any
+        // BodyFull entry before applying the individual category pose.
         const next = { ...character.ActivePoseMapping };
         for (const [category, name] of Object.entries(next)) {
           const entry = poseRecord[name];
-          const menuSelectable = !!entry && (entry.AllowMenu === true || entry.AllowMenuTransient === true);
-          if (!entry || !menuSelectable || entry.Category === "BodyFull") delete next[category];
+          if (!entry || entry.AllowMenu !== true || entry.Category === "BodyFull") delete next[category];
         }
         next[record.Category] = record.Name;
         character.ActivePoseMapping = next;
@@ -396,8 +419,11 @@ function createPositionEnv() {
     ChatRoomOwnerPresenceRule() { return false; },
     CharacterRefresh(character, push) {
       refreshCalls.push({ character, push });
+      // Upstream CharacterRefresh always calls CharacterLoadCanvas(C).
+      canvasCalls.push({ character });
       if (character === player) character.PoseMapping = effectivePoseMapping(character.ActivePoseMapping);
     },
+    CharacterLoadCanvas(character) { canvasCalls.push({ character }); },
     ServerSend(type, payload) { syncCalls.push({ type, payload: plain(payload) }); }
   };
   const window = {
@@ -416,11 +442,10 @@ function createPositionEnv() {
     PoseCategoryAvailable: (character, category) => game.PoseCategoryAvailable(character, category),
     PoseCanChangeUnaidedStatus: (character, poseName) => game.PoseCanChangeUnaidedStatus(character, poseName),
     ChatRoomOwnerPresenceRule: (rule, character) => game.ChatRoomOwnerPresenceRule(rule, character),
-    CharacterRefresh: (character, push, refreshDialog) => {
-      game.CharacterRefresh(character, push);
-      return runHook("CharacterRefresh", [character, push, refreshDialog],
-        () => game.CharacterRefresh(character, push));
-    },
+    CharacterRefresh: (character, push, refreshDialog) =>
+      runHook("CharacterRefresh", [character, push, refreshDialog],
+        () => game.CharacterRefresh(character, push)),
+    CharacterLoadCanvas: character => game.CharacterLoadCanvas(character),
     DialogSelfMenuMapping: { Pose: { _ClickButton() {} } },
     ChatRoomToggleKneel() {},
     ChatRoomAttemptStandMinigameEnd() {},
@@ -438,7 +463,7 @@ function createPositionEnv() {
   for (const file of [
     "Core/Layers.js", "Core/Compatibility.js", "Core/Control-State.js", "Core/Storage.js",
     "Core/Puppet-Core.js", "Core/Puppet-Features.js", "Features/Position-Controller-Shared.js",
-    "Features/Executors/Position-Controller.js"
+    "Features/Position-Transition.js", "Features/Executors/Position-Controller.js"
   ]) {
     vm.runInContext(read(file), context, { filename: file });
   }
@@ -464,7 +489,7 @@ function createPositionEnv() {
   }
   return {
     window, document, player, store, puppet, sent, hooks, poseCalls, poseCallDetails, refreshCalls,
-    syncCalls, poseFemale3DCG, installed, runHook, countHooks,
+    canvasCalls, syncCalls, poseFemale3DCG, installed, runHook, countHooks,
     presence() {
       for (let i = sent.length - 1; i >= 0; i -= 1) {
         const packet = sent[i];
@@ -697,4 +722,115 @@ test("stored legacy compact Position Controller lock migrates to BodyUpper/BodyL
   assert.equal(menuFallback, 0, "restored migrated lock still blocks manual pose changes");
   env.stop();
   assert.equal(env.countHooks(), 0);
+});
+
+test("All Fours works on an unrestricted character, transitions cleanly and resets to the previous pose", async () => {
+  const env = createPositionEnv();
+  const failed = env.installed.filter(result => !result.installed);
+  assert.equal(failed.length, 0, "Position executor must install: " + JSON.stringify(failed));
+  assert.deepEqual(plain(env.player.AllowedActivePose), [],
+    "an unrestricted Bondage Club character exposes an empty AllowedActivePose array");
+  assert.deepEqual(plain(env.player.AllowedActivePoseMapping), {});
+
+  const enter = await env.send({
+    requestId: "req-full-unrestricted",
+    command: "positionController.set",
+    controlRevision: 1,
+    operationId: "op-full-unrestricted",
+    payload: { fullPose: "AllFours", lockEnabled: false }
+  });
+  assert.ok(enter, "All Fours command must produce a response");
+  assert.equal(enter.status, "ok", JSON.stringify(enter.error));
+  assert.equal(enter.result.fullPose, "AllFours");
+  assert.deepEqual(plain(env.player.ActivePoseMapping), { BodyFull: "AllFours" });
+  assert.deepEqual(plain(env.player.PoseMapping), { BodyFull: "AllFours" });
+  assert.equal(env.poseCallDetails.filter(call => call.poseName === "AllFours").length, 1,
+    "entering All Fours uses one native BodyFull PoseSetActive call");
+  assert.equal(env.poseCallDetails.every(call => call.forceChange === false), true);
+  let sync = env.syncCalls.filter(call => call.type === "ChatRoomCharacterPoseUpdate").pop();
+  assert.deepEqual(plain(sync.payload), { Pose: ["AllFours"] },
+    "multiplayer pose update sends the BodyFull ActivePose array");
+
+  // Leave All Fours with one upper-body component change. The remembered
+  // lower preference is BaseLower, so the native calls are BaseLower then Yoked.
+  const leave = await env.send({
+    requestId: "req-leave-full-unrestricted",
+    command: "positionController.set",
+    controlRevision: 2,
+    operationId: "op-leave-full-unrestricted",
+    payload: { upperPose: "Yoked", lockEnabled: false }
+  });
+  assert.equal(leave.status, "ok", JSON.stringify(leave.error));
+  assert.equal(leave.result.fullPose, null);
+  assert.equal(leave.result.upperPose, "Yoked");
+  assert.equal(leave.result.lowerPose, "BaseLower");
+  assert.deepEqual(plain(env.player.PoseMapping), { BodyUpper: "Yoked", BodyLower: "BaseLower" });
+  const leaveSync = env.syncCalls.filter(call => call.type === "ChatRoomCharacterPoseUpdate").pop();
+  assert.equal(leaveSync.payload.Pose.includes("Yoked"), true);
+  assert.equal(leaveSync.payload.Pose.includes("BaseLower"), true);
+  assert.equal(leaveSync.payload.Pose.includes("AllFours"), false,
+    "leaving All Fours clears the BodyFull pose in the synchronised ActivePose array");
+
+  // Enter All Fours again, then release the control: reset must restore the
+  // live individual mapping captured before the All Fours apply and sync it.
+  const reenter = await env.send({
+    requestId: "req-reenter-full-unrestricted",
+    command: "positionController.set",
+    controlRevision: 3,
+    operationId: "op-reenter-full-unrestricted",
+    payload: { fullPose: "AllFours", lockEnabled: false }
+  });
+  assert.equal(reenter.status, "ok", JSON.stringify(reenter.error));
+  assert.deepEqual(plain(env.player.PoseMapping), { BodyFull: "AllFours" });
+  await env.puppet.resetPuppetControls("2");
+  await flush();
+  assert.deepEqual(plain(env.player.PoseMapping), { BodyUpper: "Yoked", BodyLower: "BaseLower" },
+    "release/reset restores the previous individual mapping after All Fours");
+  const resetSync = env.syncCalls.filter(call => call.type === "ChatRoomCharacterPoseUpdate").pop();
+  assert.equal(resetSync.payload.Pose.includes("Yoked"), true);
+  assert.equal(resetSync.payload.Pose.includes("BaseLower"), true);
+  assert.equal(resetSync.payload.Pose.includes("AllFours"), false);
+  env.stop();
+  assert.equal(env.countHooks(), 0);
+});
+
+test("All Fours availability follows PoseAvailable BodyFull restrictions without trusting AllowedActivePose alone", async () => {
+  const blocked = createPositionEnv();
+  assert.equal(blocked.installed.every(result => result.installed), true);
+  blocked.player.AllowedActivePoseMapping.BodyFull = [];
+  const denied = await blocked.send({
+    requestId: "req-full-forbidden",
+    command: "positionController.set",
+    controlRevision: 1,
+    operationId: "op-full-forbidden",
+    payload: { fullPose: "AllFours", lockEnabled: false }
+  });
+  assert.equal(denied.status, "error");
+  assert.match(denied.error.message, /All Fours is unavailable/,
+    "the command reports the BodyFull availability restriction");
+  assert.equal(blocked.player.PoseMapping.BodyFull, undefined, "forbidden All Fours is not applied");
+  assert.equal(blocked.poseCalls.includes("AllFours"), false);
+  assert.equal(blocked.syncCalls.some(call => call.type === "ChatRoomCharacterPoseUpdate"), false,
+    "forbidden All Fours sends no pose update");
+  assert.deepEqual(plain(blocked.player.ActivePoseMapping), { BodyUpper: "BaseUpper", BodyLower: "BaseLower" });
+  blocked.stop();
+
+  const allowed = createPositionEnv();
+  assert.equal(allowed.installed.every(result => result.installed), true);
+  allowed.player.AllowedActivePoseMapping.BodyFull = ["AllFours"];
+  allowed.player.AllowedActivePoseMapping.BodyUpper = ["BackBoxTie"];
+  const permitted = await allowed.send({
+    requestId: "req-full-explicit",
+    command: "positionController.set",
+    controlRevision: 1,
+    operationId: "op-full-explicit",
+    payload: { fullPose: "AllFours", lockEnabled: false }
+  });
+  assert.equal(permitted.status, "ok", JSON.stringify(permitted.error));
+  assert.equal(permitted.result.fullPose, "AllFours");
+  assert.deepEqual(plain(allowed.player.PoseMapping), { BodyFull: "AllFours" },
+    "explicit BodyFull AllFours allowance succeeds even with restricted upper poses");
+  const allowedSync = allowed.syncCalls.filter(call => call.type === "ChatRoomCharacterPoseUpdate").pop();
+  assert.deepEqual(plain(allowedSync.payload), { Pose: ["AllFours"] });
+  allowed.stop();
 });

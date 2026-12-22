@@ -6,14 +6,16 @@
  *   the unchanged category from the Puppet's authoritative mapping.
  *
  * Verified Bondage Club APIs:
- * - PoseSetActive(C, poseName, ForceChange = false, RefreshDialog = true)
- * - PoseAvailable(C, category, poseName)
+ * - PoseSetActive(C, poseName, ForceChange = false, RefreshDialog = true): changes
+ *   ActivePoseMapping, then calls CharacterRefresh(C, false) (which also loads
+ *   the canvas) when the mapping changed. BodyFull replaces both categories;
+ *   leaving BodyFull restores BaseUpper/BaseLower defaults.
+ * - PoseAvailable(C, category, poseName): true when the category has no item
+ *   restriction list; AllFours uses BodyFull availability only (an empty
+ *   AllowedActivePose array means unrestricted, not forbidden).
  * - PoseCategoryAvailable(C, category)
  * - PoseFemale3DCG catalogue entries { Name, Category }
- * - Player.AllowedActivePose (AllFours requirement)
  * - ServerSend("ChatRoomCharacterPoseUpdate", { Pose: C.ActivePose })
- * - CharacterLoadCanvas(C) after chat-room pose sync
- * - CharacterRefresh(C, false) before applying as in LSCG ForcePose
  * - Manual paths: DialogSelfMenuMapping.Pose._ClickButton, ChatRoomToggleKneel,
  *   ChatRoomAttemptStandMinigameEnd, ChatRoomKneelStandAssist
  * - ChatRoomSafewordRevert for native Safeword release
@@ -33,6 +35,11 @@
   const SHARED = ROOT.PuppetClientPositionShared;
   if (!SHARED) {
     console.error("[Puppet Client Position Controller] Shared Position Controller model is unavailable.");
+    return;
+  }
+  const TRANSITION = ROOT.PuppetClientPositionTransition;
+  if (!TRANSITION) {
+    console.error("[Puppet Client Position Controller] Position transition planner is unavailable.");
     return;
   }
 
@@ -339,18 +346,19 @@
         try {
           const valid = validateTargetPose(full.pose, SHARED.CATEGORIES.FULL);
           if (!valid.ok) return { available: false, code: valid.code, message: valid.message };
-          const category = categoryAvailability(SHARED.CATEGORIES.FULL);
-          if (!category.available) return category;
-          const poseAvailable = ROOT.PoseAvailable(player, SHARED.CATEGORIES.FULL, full.pose) !== false;
-          const allowed = Array.isArray(player.AllowedActivePose) &&
-            player.AllowedActivePose.includes(full.pose);
-          if (!poseAvailable || !allowed) {
+          // PoseAvailable is the authoritative BodyFull restriction check:
+          // an absent AllowedActivePoseMapping.BodyFull means unrestricted,
+          // while an explicit list must contain AllFours. AllowedActivePose is
+          // empty for unrestricted characters and must not gate All Fours.
+          if (ROOT.PoseAvailable(player, SHARED.CATEGORIES.FULL, full.pose) === false) {
             return {
               available: false,
               code: "POSITION_UNAVAILABLE",
               message: "All Fours is unavailable with the Puppet's current restraints and items."
             };
           }
+          const category = categoryAvailability(SHARED.CATEGORIES.FULL);
+          if (!category.available) return category;
           const restricted = checkRoomAndUnaided(player, [full.pose]);
           if (!restricted.available) return restricted;
           return { available: true, code: null, message: null };
@@ -424,13 +432,9 @@
           };
         }
         try {
-          ROOT.ServerSend("ChatRoomCharacterPoseUpdate", { Pose: activePoseList() });
-          if (typeof ROOT.CharacterLoadCanvas === "function") {
-            try { ROOT.CharacterLoadCanvas(playerCharacter()); }
-            catch (canvasError) {
-              console.warn("[Puppet Client Position Controller] Pose canvas refresh failed after sync.", canvasError);
-            }
-          }
+          // PoseSetActive already refreshed the character canvas when the
+          // mapping changed, so only the normal server pose sync is needed.
+          ROOT.ServerSend("ChatRoomCharacterPoseUpdate", TRANSITION.syncPayload(activePoseList()));
           return { ok: true, code: null, message: null };
         } catch (error) {
           return {
@@ -641,19 +645,15 @@
         if (!player || typeof ROOT.PoseSetActive !== "function" || !isObject(previousActive)) {
           return false;
         }
+        const plan = TRANSITION.planRestore(effectiveMapping(), previousActive);
+        if (!plan || !Array.isArray(plan.calls)) return false;
         const savedInternal = internalApply;
         internalApply = true;
         try {
-          if (typeof previousActive.BodyFull === "string" && previousActive.BodyFull) {
-            ROOT.PoseSetActive(player, previousActive.BodyFull);
-          } else {
-            const upper = typeof previousActive.BodyUpper === "string" && previousActive.BodyUpper
-              ? previousActive.BodyUpper : SHARED.DEFAULT_UPPER_POSE;
-            const lower = typeof previousActive.BodyLower === "string" && previousActive.BodyLower
-              ? previousActive.BodyLower : SHARED.DEFAULT_LOWER_POSE;
-            // LSCG ForcePose applies Lower before Upper when both are selected.
-            ROOT.PoseSetActive(player, lower);
-            ROOT.PoseSetActive(player, upper);
+          for (const poseName of plan.calls) {
+            if (typeof poseName === "string" && poseName) {
+              ROOT.PoseSetActive(player, poseName);
+            }
           }
           return true;
         } catch (error) {
@@ -664,11 +664,11 @@
         }
       }
 
-      // Validates availability and applies the verified pose following LSCG
-      // ForcePose: one pre-apply CharacterRefresh, category/pose checks,
-      // Full Pose alone or Lower then Upper, verification, then one chat-room
-      // sync and canvas refresh. Throws on failure after restoring the previous
-      // pose when the mapping changed.
+      // Validates availability and applies the planned native PoseSetActive
+      // calls. PoseSetActive performs the single CharacterRefresh/canvas load
+      // for changed mappings; this executor adds one chat-room pose sync and
+      // never calls CharacterRefresh or CharacterLoadCanvas itself. Throws on
+      // failure after restoring the previous pose when the mapping changed.
       function applyTarget(target) {
         const state = SHARED.resolveState(target);
         if (!state) {
@@ -694,27 +694,22 @@
         const savedInternal = internalApply;
         internalApply = true;
         try {
-          // LSCG calls CharacterRefresh(Player, false) before checking
-          // PoseCategoryAvailable and applying the selection.
-          if (typeof ROOT.CharacterRefresh === "function") {
-            ROOT.CharacterRefresh(player, false);
-          }
           const checked = stateAvailability(state);
           if (!checked.available) throw failError(checked.code, checked.message);
           if (SHARED.matchesTarget(effectiveMapping(), state)) {
             return { applied: false, previousActive };
           }
-          if (state.fullPose) {
-            // BodyFull overrides both individual categories. ForceChange stays
-            // false (the game defaults), as in LSCG.
-            ROOT.PoseSetActive(player, state.fullPose);
-          } else {
-            const current = SHARED.componentsFromMapping(effectiveMapping());
-            const needLower = !current || !!current.fullPose || current.lowerPose !== state.lowerPose;
-            const needUpper = !current || !!current.fullPose || current.upperPose !== state.upperPose;
-            // LSCG applies Lower before Upper when selecting individual poses.
-            if (needLower) ROOT.PoseSetActive(player, state.lowerPose);
-            if (needUpper) ROOT.PoseSetActive(player, state.upperPose);
+          const plan = TRANSITION.planSet(effectiveMapping(), state);
+          if (!plan || !Array.isArray(plan.calls)) {
+            throw failError("TRANSITION_PLAN_FAILED", "The position change could not be planned.");
+          }
+          if (plan.alreadyCurrent || plan.calls.length === 0) {
+            return { applied: false, previousActive };
+          }
+          for (const poseName of plan.calls) {
+            if (typeof poseName === "string" && poseName) {
+              ROOT.PoseSetActive(player, poseName);
+            }
           }
           if (!SHARED.matchesTarget(effectiveMapping(), state)) {
             throw failError(
@@ -726,7 +721,8 @@
           if (!sync.ok) throw failError(sync.code, sync.message);
           return { applied: true, previousActive };
         } catch (error) {
-          if (mappingSignature(effectiveMapping()) !== previousSignature) {
+          if (mappingSignature(effectiveMapping()) !== previousSignature ||
+              mappingSignature(activeMapping()) !== mappingSignature(previousActive)) {
             restoreActiveMapping(previousActive);
           }
           throw error;
@@ -971,8 +967,7 @@
       // ---- Commands ------------------------------------------------------
 
       function isStoredUpper(value) {
-        return SHARED.isUpperPose(value) ||
-          (typeof value === "string" && Object.prototype.hasOwnProperty.call(SHARED.LEGACY_UPPER_KEY_TO_POSE, value));
+        return SHARED.isStoredUpperPose(value);
       }
 
       function isStoredLower(value) {
@@ -995,7 +990,7 @@
             return true;
           }
           if (raw.fullPose !== undefined && raw.fullPose !== null) return false;
-          return SHARED.isUpperPose(raw.upperPose) && SHARED.isLowerPose(raw.lowerPose);
+          return SHARED.isStoredUpperPose(raw.upperPose) && SHARED.isLowerPose(raw.lowerPose);
         }
         if (raw.mode === "allfours") {
           return raw.armPosition == null && raw.legPosition == null;
@@ -1373,13 +1368,10 @@
               restoreActiveMapping(previousActive)) {
             if (ROOT.CurrentScreen === "ChatRoom" && typeof ROOT.ServerSend === "function") {
               try {
-                ROOT.ServerSend("ChatRoomCharacterPoseUpdate", { Pose: activePoseList() });
+                ROOT.ServerSend("ChatRoomCharacterPoseUpdate", TRANSITION.syncPayload(activePoseList()));
               } catch (error) {
                 console.warn("[Puppet Client Position Controller] Cleared-pose sync failed.", error);
               }
-            }
-            if (typeof ROOT.CharacterLoadCanvas === "function") {
-              try { ROOT.CharacterLoadCanvas(playerCharacter()); } catch {}
             }
           }
         }

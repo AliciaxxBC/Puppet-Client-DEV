@@ -182,6 +182,7 @@ const MODULE_FILES = [
   "Features/Text-Overlay-Shared.js",
   "Features/Orgasm-Controller-Shared.js",
   "Features/Position-Controller-Shared.js",
+  "Features/Position-Transition.js",
   "Features/Executors/Luck.js",
   "Features/Executors/Sedate.js",
   "Features/Executors/Blindness.js",

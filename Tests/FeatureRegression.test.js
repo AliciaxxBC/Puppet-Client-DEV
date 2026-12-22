@@ -104,6 +104,9 @@ test("all registered feature controls preserve their catalogue ids and registrat
     }
     if (file.endsWith("Position-Controller.js")) {
       vm.runInContext(fs.readFileSync(path.join(root, "Features/Position-Controller-Shared.js"), "utf8"), context, { filename: "Features/Position-Controller-Shared.js" });
+      if (file.startsWith("Features/Controls/")) {
+        vm.runInContext(fs.readFileSync(path.join(root, "Features/Position-Icons.js"), "utf8"), context, { filename: "Features/Position-Icons.js" });
+      }
     }
     vm.runInContext(fs.readFileSync(path.join(root, file), "utf8"), context, { filename: file });
     assert.equal(registrations.length > 0, true, file + " did not register a control");

@@ -20,8 +20,8 @@ This document defines how Puppet Client detects, contains, diagnoses and recover
 | Concept | Current value | Owner | Purpose |
 |---|---|---|---|
 | Loader version | `0.19.0` (DEV), `0.18.0` (Stable) | `Puppet-Client-DEV.user.js`, `Puppet-Client.user.js` | Capabilities of the installed userscript. |
-| Userscript package version | `package.json` version (`0.22.0`) | `Puppet-Client-DEV.user.js` header | Userscript manager update detection. |
-| Application version | `package.json` version (`0.22.0`) | manifest `version` | Published application release. |
+| Userscript package version | `package.json` version (`0.23.0`) | `Puppet-Client-DEV.user.js` header | Userscript manager update detection. |
+| Application version | `package.json` version (`0.23.0`) | manifest `version` | Published application release. |
 | Manifest format version | `2` | loader + builder | JSON shape understood by the loader. |
 | Runtime contract version | `1` | builder + loader + health | Internal module contract generation. |
 | Protocol version | `PUPPET/1`, message version `1` | Transport, Puppet Core, Puppeteer Core, Session | Wire compatibility between accounts. |

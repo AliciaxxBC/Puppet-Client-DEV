@@ -18,6 +18,7 @@ const sources = {
   features: read("Core/Puppet-Features.js"),
   puppetCore: read("Core/Puppet-Core.js"),
   shared: read("Features/Position-Controller-Shared.js"),
+  transition: read("Features/Position-Transition.js"),
   executor: read("Features/Executors/Position-Controller.js")
 };
 
@@ -51,7 +52,7 @@ const GAME_CATALOGUE = Object.freeze([
 const POSE_RECORD = Object.fromEntries(GAME_CATALOGUE.map(entry => [entry.Name, entry]));
 
 const UPPER_POSES = Object.freeze([
-  "BaseUpper", "Yoked", "OverTheHead", "BackBoxTie", "BackElbowTouch", "BackCuffs"
+  "BaseUpper", "Yoked", "OverTheHead", "BackBoxTie", "BackCuffs"
 ]);
 const LOWER_POSES = Object.freeze([
   "BaseLower", "LegsClosed", "Kneel", "KneelingSpread"
@@ -93,7 +94,7 @@ function createEnv(options = {}) {
     get ActivePose() { return Object.values(this.PoseMapping); },
     AllowedActivePose: options.allowedActivePose !== undefined
       ? options.allowedActivePose.slice()
-      : ["AllFours", "Yoked", "OverTheHead", "BackBoxTie", "BackElbowTouch", "BackCuffs", "Kneel", "KneelingSpread", "LegsClosed"],
+      : ["AllFours", "Yoked", "OverTheHead", "BackBoxTie", "BackCuffs", "Kneel", "KneelingSpread", "LegsClosed"],
     AllowedActivePoseMapping: plain(options.allowedActivePoseMapping || {}),
     ExtensionSettings: {}
   };
@@ -295,6 +296,7 @@ function createEnv(options = {}) {
     ["features", "Core/Puppet-Features.js"],
     ["puppetCore", "Core/Puppet-Core.js"],
     ["shared", "Features/Position-Controller-Shared.js"],
+    ["transition", "Features/Position-Transition.js"],
     ["executor", "Features/Executors/Position-Controller.js"]
   ]) {
     vm.runInContext(sources[key], context, { filename });
@@ -461,8 +463,29 @@ test("shared model exposes verified BodyUpper/BodyLower/BodyFull catalogue and s
     assert.equal(GAME_CATALOGUE.some(entry => entry.Name === pose && entry.Category === "BodyLower" && entry.AllowMenu), true, pose + " exists as menu BodyLower");
   }
   assert.equal(S.UPPER_POSES.some(item => item.pose === "Spread" || item.pose === "Hogtied"), false);
+  assert.equal(S.UPPER_POSES.some(item => item.pose === "BackElbowTouch"), false,
+    "redundant Elbows Together option is retired");
+  assert.equal(S.isUpperPose("BackElbowTouch"), false, "retired pose is not an active BodyUpper pose");
+  assert.equal(S.isStoredUpperPose("BackElbowTouch"), true, "retired pose is still recognised for stored migration");
+  assert.equal(S.resolveUpperValue("BackElbowTouch"), "BackBoxTie", "old BackElbowTouch records migrate to Box Tie");
+  assert.equal(S.resolveUpperValue("elbows"), "BackBoxTie", "old elbows key migrates to Box Tie");
+  assert.equal(S.RETIRED_UPPER_POSE_MAP.BackElbowTouch, "BackBoxTie");
+  assert.equal(S.LEGACY_UPPER_KEY_TO_POSE.elbows, "BackBoxTie");
   assert.equal(S.LOWER_POSES.some(item => item.pose === "Spread"), false, "non-menu Spread is excluded");
   assert.equal(S.ALL_FOURS.pose === "Hogtied", false, "Hogtied is not substituted for All Fours");
+
+  const upperByPose = Object.fromEntries(S.UPPER_POSES.map(item => [item.pose, item]));
+  assert.equal(upperByPose.BaseUpper.label, "Arms Down");
+  assert.equal(upperByPose.BaseUpper.description, "Arms rest at the sides with hands folded in front.");
+  assert.equal(upperByPose.Yoked.label, "Hands Up", "Yoked label describes the real hands-beside-head pose");
+  assert.match(upperByPose.Yoked.description, /hands raised beside the head/i);
+  assert.match(upperByPose.Yoked.tooltip, /Yoked \(BodyUpper\)/);
+  assert.equal(upperByPose.OverTheHead.label, "Arms Over Head");
+  assert.match(upperByPose.OverTheHead.description, /hands together over the crown/i);
+  assert.equal(upperByPose.BackBoxTie.label, "Box Tie");
+  assert.match(upperByPose.BackBoxTie.description, /forearms folded behind the back/i);
+  assert.equal(upperByPose.BackCuffs.label, "Back Cuffs");
+  assert.match(upperByPose.BackCuffs.description, /wrists together at the lower back/i);
 
   const base = plain(S.defaultPayload());
   assert.deepEqual(base, {
@@ -484,6 +507,7 @@ test("shared model exposes verified BodyUpper/BodyLower/BodyFull catalogue and s
   assert.equal(S.validatePayload({ lowerPose: "Kneel", fullPose: "AllFours", lockEnabled: false }).ok, false, "Full Pose cannot combine with Lower");
   assert.equal(S.validatePayload({ fullPose: "Hogtied" }).ok, false, "unsupported BodyFull pose rejected");
   assert.equal(S.validatePayload({ upperPose: "AllFours" }).ok, false, "BodyFull pose rejected in Upper");
+  assert.equal(S.validatePayload({ upperPose: "BackElbowTouch" }).ok, false, "retired BackElbowTouch is rejected for new commands");
   assert.equal(S.validatePayload({ lowerPose: "Yoked" }).ok, false, "BodyUpper pose rejected in Lower");
   assert.equal(S.validatePayload({ upperPose: "Spread" }).ok, false, "non-menu BodyLower rejected in Upper");
   assert.equal(S.validatePayload({ lowerPose: "Hogtied" }).ok, false, "BodyFull rejected in Lower");
@@ -551,7 +575,25 @@ test("shared model exposes verified BodyUpper/BodyLower/BodyFull catalogue and s
   assert.equal(oldCompactFull.lastLowerPose, "Kneel");
   assert.equal(oldCompactFull.lockEnabled, true);
   assert.equal(S.legacyPositionIdFromState({ upperPose: "Yoked", lowerPose: "Kneel", fullPose: null }), "kneel-yoked");
+  assert.equal(S.legacyPositionIdFromState({ upperPose: "BackBoxTie", lowerPose: "Kneel", fullPose: null }), "kneel-back",
+    "Box Tie keeps its canonical legacy id");
   assert.equal(S.legacyPositionIdFromState({ upperPose: null, lowerPose: null, fullPose: "AllFours" }), "allfours");
+
+  // Retired BackElbowTouch and legacy elbows records migrate to Box Tie.
+  const retiredDirect = S.sanitisePayload({ upperPose: "BackElbowTouch", lowerPose: "Kneel", lockEnabled: false });
+  assert.equal(retiredDirect.upperPose, "BackBoxTie");
+  assert.equal(retiredDirect.lastUpperPose, "BackBoxTie");
+  assert.equal(retiredDirect.lowerPose, "Kneel");
+  const retiredLast = S.sanitisePayload({ mode: "individual", armPosition: "yoked", legPosition: "kneel", lastArmPosition: "BackElbowTouch" });
+  assert.equal(retiredLast.lastUpperPose, "BackBoxTie");
+  const retiredLegacyKey = S.sanitisePayload({ mode: "individual", armPosition: "elbows", legPosition: "kneel" });
+  assert.equal(retiredLegacyKey.upperPose, "BackBoxTie");
+  assert.equal(retiredLegacyKey.lastUpperPose, "BackBoxTie");
+  const retiredPositionId = S.sanitisePayload({ positionId: "kneel-elbows", lockEnabled: false });
+  assert.equal(retiredPositionId.upperPose, "BackBoxTie");
+  assert.equal(retiredPositionId.lowerPose, "Kneel");
+  assert.equal(S.validateCategoryPose("BackElbowTouch", "BodyUpper", env.window.PoseFemale3DCG).ok, false,
+    "retired pose is not accepted by catalogue validation");
 
   // Current game catalogue validation.
   assert.equal(S.validateCatalogue(env.window.PoseFemale3DCG).ok, true);
@@ -559,6 +601,11 @@ test("shared model exposes verified BodyUpper/BodyLower/BodyFull catalogue and s
   const missingUpper = S.validateCatalogue(env.window.PoseFemale3DCG.filter(entry => entry.Name !== "Yoked"));
   assert.equal(missingUpper.ok, false);
   assert.match(missingUpper.errors.join(" "), /Yoked/);
+  const missingRetired = S.validateCatalogue(env.window.PoseFemale3DCG.filter(entry => entry.Name !== "BackElbowTouch"));
+  assert.equal(missingRetired.ok, true, "retired pose is not required in the game catalogue");
+  const missingBoxTie = S.validateCatalogue(env.window.PoseFemale3DCG.filter(entry => entry.Name !== "BackBoxTie"));
+  assert.equal(missingBoxTie.ok, false);
+  assert.match(missingBoxTie.errors.join(" "), /BackBoxTie/);
   assert.deepEqual(plain(S.validateCategoryPose("Yoked", "BodyUpper", env.window.PoseFemale3DCG)),
     { ok: true, code: null, message: null, source: "game-catalogue" });
   assert.equal(S.validateCategoryPose("Kneel", "BodyUpper", env.window.PoseFemale3DCG).ok, false);
@@ -608,16 +655,18 @@ test("every BodyUpper pose applies, preserves the current lower pose and syncs o
     assert.equal(env.syncCalls[env.syncCalls.length - 1].payload.Pose.includes(pose), true);
     assert.equal(env.syncCalls[env.syncCalls.length - 1].payload.Pose.includes("Kneel"), true);
 
-    // Verified LSCG sequence: CharacterRefresh before PoseSetActive; sync then canvas refresh.
+    // Native sequence: PoseSetActive performs CharacterRefresh once when the
+    // mapping changes; sync follows without a duplicate pre-refresh or canvas load.
     const firstSet = env.events.indexOf("set:" + pose);
-    const firstRefresh = env.events.indexOf("refresh");
+    const firstRefresh = env.events.indexOf("refresh", firstSet + 1);
     const firstSync = env.events.indexOf("sync");
-    const firstCanvas = env.events.indexOf("loadCanvas");
-    assert.ok(firstRefresh >= 0 && firstRefresh < firstSet,
-      pose + " requires a pre-apply CharacterRefresh before PoseSetActive");
-    assert.ok(firstSync > firstSet, "sync happens after PoseSetActive");
-    assert.ok(firstCanvas > firstSync, "CharacterLoadCanvas follows the single pose sync");
-    assert.equal(env.loadCanvasCalls.length, canvasBefore + 1, pose + " refreshes the canvas once after sync");
+    assert.ok(firstSet >= 0, pose + " applies through PoseSetActive");
+    assert.ok(firstRefresh > firstSet, pose + " refreshes after PoseSetActive changes the pose");
+    assert.ok(firstSync > firstRefresh, "sync happens after PoseSetActive refresh");
+    assert.equal(env.events.filter(event => event === "refresh").length, 1,
+      pose + " performs no duplicate pre-apply CharacterRefresh");
+    assert.equal(env.loadCanvasCalls.length, canvasBefore,
+      pose + " does not perform a redundant canvas load after sync");
     env.stop();
   }
 });
@@ -653,8 +702,9 @@ test("every BodyLower pose applies, preserves the current upper pose and syncs o
     assert.equal(newCalls[0].forceChange, false);
     assert.equal(env.syncCalls.length, syncBefore + 1, pose + " sends exactly one sync");
     const firstSet = env.events.indexOf("set:" + pose);
-    const firstRefresh = env.events.indexOf("refresh");
-    assert.ok(firstRefresh >= 0 && firstRefresh < firstSet, pose + " has pre-apply CharacterRefresh");
+    const firstRefresh = env.events.indexOf("refresh", firstSet + 1);
+    assert.ok(firstRefresh > firstSet, pose + " refreshes once inside PoseSetActive, without a pre-apply refresh");
+    assert.equal(env.events.filter(event => event === "refresh").length, 1, pose + " refreshes only once");
     env.stop();
   }
 });
@@ -812,9 +862,13 @@ test("All Fours Full Pose overrides both categories and leaving restores remembe
   assert.equal(fullCalls[0].poseName, "AllFours");
   assert.equal(fullCalls[0].forceChange, false);
   assert.equal(env.syncCalls.length, syncBeforeFull + 1);
-  assert.ok(env.events.indexOf("refresh") >= 0 && env.events.indexOf("refresh") < env.events.indexOf("set:AllFours"));
-  assert.ok(env.events.indexOf("sync") > env.events.indexOf("set:AllFours"));
-  assert.ok(env.events.indexOf("loadCanvas") > env.events.indexOf("sync"));
+  const allFoursSet = env.events.indexOf("set:AllFours");
+  assert.ok(allFoursSet >= 0, "All Fours applies through PoseSetActive");
+  assert.ok(env.events.indexOf("refresh", allFoursSet + 1) > allFoursSet,
+    "PoseSetActive refreshes after applying All Fours");
+  assert.ok(env.events.indexOf("sync") > allFoursSet, "sync happens after PoseSetActive");
+  assert.equal(env.events.includes("loadCanvas"), false,
+    "no redundant post-sync CharacterLoadCanvas call");
 
   // Leave All Fours by selecting Upper: remembered lower is restored; order lower then upper.
   env.events.length = 0;
@@ -875,10 +929,10 @@ test("All Fours Full Pose overrides both categories and leaving restores remembe
   assert.equal(badLower.status, "error");
   assert.deepEqual(poseMap(env), { BodyFull: "AllFours" });
 
-  const noFull = createEnv({ allowedActivePose: ["BaseUpper", "BaseLower", "Kneel"] });
+  const noFull = createEnv({ allowedActivePoseMapping: { BodyFull: [] } });
   const allFours = await noFull.set({ fullPose: "AllFours", lockEnabled: false }, 1, "op-allfours-unavailable");
   assert.equal(allFours.status, "error");
-  assert.match(allFours.error.message, /All Fours is unavailable/);
+  assert.match(allFours.error.message, /unavailable/i);
   assert.deepEqual(poseMap(noFull), { BodyUpper: "BaseUpper", BodyLower: "BaseLower" });
   noFull.stop();
 
@@ -1409,10 +1463,10 @@ test("snapshot reports honest category capabilities and per-pose availability fo
   assert.equal(availabilityEntry(categoryLimited.result, "lower", "BaseLower").available, true);
   env.game.unavailableCategories.clear();
 
-  const noFull = createEnv({ allowedActivePose: ["BaseUpper", "BaseLower"] });
+  const noFull = createEnv({ allowedActivePoseMapping: { BodyFull: [] } });
   const noFullState = await noFull.get();
   assert.equal(availabilityEntry(noFullState.result, "full", "AllFours").available, false);
-  assert.match(availabilityEntry(noFullState.result, "full", "AllFours").message, /All Fours is unavailable/);
+  assert.match(availabilityEntry(noFullState.result, "full", "AllFours").message, /unavailable/i);
   noFull.stop();
   env.stop();
 });

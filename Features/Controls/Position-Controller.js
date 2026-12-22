@@ -19,6 +19,12 @@
     console.error("[Puppet Client Position Controller] Shared position model is unavailable.");
     return;
   }
+  const ICONS = ROOT.PuppetClientPositionIcons || null;
+  if (!ICONS || typeof ICONS.forUpper !== "function" ||
+      typeof ICONS.forLower !== "function" || typeof ICONS.forFull !== "function") {
+    console.error("[Puppet Client Position Controller] Stickman illustrations are unavailable.");
+    return;
+  }
 
   const LOCK_STATES = SHARED.LOCK_STATES || Object.freeze([
     "disabled", "enabling", "awaiting-confirmation", "active", "updating",
@@ -60,7 +66,7 @@
   // Tile captions come directly from the verified shared pose catalogue; the
   // accessible name and tooltip also carry the exact game pose name and category.
   function tileLabel(item) {
-    return item.label;
+    return item.shortLabel || item.label;
   }
 
   function upperLabel(pose) {
@@ -288,72 +294,6 @@
     return base;
   }
 
-  // Original silhouettes matching the verified Bondage Club pose shapes. No
-  // Bondage Club image assets are copied.
-  function upperPath(pose) {
-    switch (pose) {
-      case "Yoked":
-        // Goalpost: upper arms out, elbows bent, hands raised beside head.
-        return '<path d="M28 22 L16 22 L16 10 M36 22 L48 22 L48 10"/>';
-      case "OverTheHead":
-        // Both arms arched up above the head with hands near the top.
-        return '<path d="M28 22 C25 16 23 11 24 5 L29 7 M36 22 C39 16 41 11 40 5 L35 7"/>';
-      case "BackBoxTie":
-        // Upper arms at the sides, forearms bent behind the back.
-        return '<path d="M28 22 L21 31 L27 34 M36 22 L43 31 L37 34"/>';
-      case "BackElbowTouch":
-        // Elbows drawn together behind the back with arms folded close.
-        return '<path d="M28 22 L24 29 L30 30 M36 22 L40 29 L34 30"/><path d="M30 30 L34 30" opacity=".7"/>';
-      case "BackCuffs":
-        // Elbows bent, wrists brought together and cuffed behind the lower back.
-        return '<path d="M28 22 L21 29 L28 35 M36 22 L43 29 L36 35"/><path d="M28 35 L36 35"/><circle cx="32" cy="35" r="2.4" fill="#ffe0ee" stroke="none"/>';
-      case "BaseUpper":
-      default:
-        return '<path d="M28 22 L22 36 M36 22 L42 36"/>';
-    }
-  }
-
-  function lowerPath(pose) {
-    switch (pose) {
-      case "LegsClosed":
-        return '<path d="M30 38 L30 57 M34 38 L34 57"/>';
-      case "Kneel":
-        return '<path d="M30 38 L28 49 L24 55 M34 38 L36 49 L40 55"/>';
-      case "KneelingSpread":
-        return '<path d="M28 38 L17 48 L9 51 M36 38 L47 48 L55 51"/>';
-      case "BaseLower":
-      default:
-        return '<path d="M30 38 L26 57 M34 38 L38 57"/>';
-    }
-  }
-
-  function svgUri(body) {
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">' +
-      '<g stroke="#ffe0ee" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round">' +
-      body + '</g></svg>';
-    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
-  }
-
-  function svgForUpper(pose) {
-    return svgUri('<circle cx="32" cy="12" r="5" fill="#ffe0ee" stroke="none"/>' +
-      '<path d="M32 22 L32 38"/>' + upperPath(pose) +
-      '<path d="M30 38 L29 56 M34 38 L35 56" opacity=".35"/>');
-  }
-
-  function svgForLower(pose) {
-    return svgUri('<circle cx="32" cy="12" r="5" fill="#ffe0ee" stroke="none" opacity=".45"/>' +
-      '<path d="M32 22 L32 38" opacity=".35"/>' +
-      '<path d="M28 22 L22 36 M36 22 L42 36" opacity=".35"/>' + lowerPath(pose));
-  }
-
-  function svgForAllFours() {
-    return svgUri(
-      '<circle cx="14" cy="26" r="5" fill="#ffe0ee" stroke="none"/>' +
-      '<path d="M21 28 L42 34"/>' +
-      '<path d="M23 31 L23 51 M31 32 L31 51"/>' +
-      '<path d="M41 34 L49 52 M47 35 L57 45"/>');
-  }
-
   ROOT.PuppetClientControlPanel.registerControl({
     id: CONTROL_ID,
     title: "Position Controller",
@@ -564,9 +504,17 @@
         const fallback = make("span", "pc-position-fallback", tileLabel(item).slice(0, 10));
         fallback.setAttribute("aria-hidden", "true");
         fallback.hidden = true;
-        const iconSrc = isUpper ? svgForUpper(item.pose) : svgForLower(item.pose);
-        icon.setAttribute("src", iconSrc);
-        icon.src = iconSrc;
+        // Illustration URIs come from the shared icon module cache. Resolve
+        // once at mount; render() never rebuilds or re-queries them.
+        const iconSrc = isUpper ? ICONS.forUpper(item.pose) : ICONS.forLower(item.pose);
+        if (typeof iconSrc === "string" && iconSrc) {
+          icon.setAttribute("src", iconSrc);
+          icon.src = iconSrc;
+        } else {
+          icon.hidden = true;
+          icon.setAttribute("data-fallback", "true");
+          fallback.hidden = false;
+        }
         icon.addEventListener("error", () => {
           icon.hidden = true;
           icon.setAttribute("data-fallback", "true");
@@ -622,9 +570,15 @@
       const allFallback = make("span", "pc-position-fallback", "All Fours");
       allFallback.setAttribute("aria-hidden", "true");
       allFallback.hidden = true;
-      const allSrc = svgForAllFours();
-      allIcon.setAttribute("src", allSrc);
-      allIcon.src = allSrc;
+      const allSrc = ICONS.forFull(ALL_FOURS.pose);
+      if (typeof allSrc === "string" && allSrc) {
+        allIcon.setAttribute("src", allSrc);
+        allIcon.src = allSrc;
+      } else {
+        allIcon.hidden = true;
+        allIcon.setAttribute("data-fallback", "true");
+        allFallback.hidden = false;
+      }
       allIcon.addEventListener("error", () => {
         allIcon.hidden = true;
         allIcon.setAttribute("data-fallback", "true");

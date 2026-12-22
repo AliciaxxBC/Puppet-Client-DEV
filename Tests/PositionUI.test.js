@@ -13,6 +13,7 @@ const vm = require("node:vm");
 const root = path.resolve(__dirname, "..");
 const read = file => fs.readFileSync(path.join(root, file), "utf8");
 const sharedSource = read("Features/Position-Controller-Shared.js");
+const iconsSource = read("Features/Position-Icons.js");
 const controlSource = read("Features/Controls/Position-Controller.js");
 
 function plain(value) {
@@ -191,6 +192,17 @@ function createHarness(options = {}) {
     setTimeout, clearTimeout
   });
   vm.runInContext(sharedSource, sandbox, { filename: "Features/Position-Controller-Shared.js" });
+  vm.runInContext(iconsSource, sandbox, { filename: "Features/Position-Icons.js" });
+  const sourceIcons = window.PuppetClientPositionIcons;
+  assert.ok(sourceIcons, "Position icon module must initialise");
+  const iconCalls = { upper: {}, lower: {}, full: {} };
+  const bump = (bucket, pose) => { iconCalls[bucket][pose] = (iconCalls[bucket][pose] || 0) + 1; };
+  window.PuppetClientPositionIcons = Object.freeze({
+    forUpper(pose) { bump("upper", pose); return sourceIcons.forUpper(pose); },
+    forLower(pose) { bump("lower", pose); return sourceIcons.forLower(pose); },
+    forFull(pose) { bump("full", pose); return sourceIcons.forFull(pose); },
+    warm() { return sourceIcons.warm(); }
+  });
   vm.runInContext(controlSource, sandbox, { filename: "Features/Controls/Position-Controller.js" });
   assert.ok(control, "Position Controller control must register");
   const cleanup = control.mount(context, workspace);
@@ -291,6 +303,7 @@ function createHarness(options = {}) {
 
   return {
     window, dom, workspace, context, sent, all, byAria, byClass, shared, snapshot, availability,
+    icons: sourceIcons, iconCalls,
     upperTile, lowerTile, allFoursTile, lockToggle, isSelected, isPending, cleanup,
     setSelected(peer) { selected = peer; },
     emitSelection(peer) { if (peer !== undefined) selected = peer; if (selectionHandler) selectionHandler(selected); },
@@ -322,12 +335,12 @@ function createHarness(options = {}) {
   };
 }
 
-test("workspace renders ordered BodyUpper and BodyLower columns, distinct All Fours and corrected pose icons", () => {
+test("workspace renders ordered body columns, five distinct arm options and module-cached pose icons", () => {
   const h = createHarness();
   assert.equal(h.sent.length, 1, "mount requests authoritative state only");
   assert.equal(h.sent[0].command, "positionController.get");
   assert.deepEqual(plain(h.shared.UPPER_POSES.map(item => item.pose)),
-    ["BaseUpper", "Yoked", "OverTheHead", "BackBoxTie", "BackElbowTouch", "BackCuffs"]);
+    ["BaseUpper", "Yoked", "OverTheHead", "BackBoxTie", "BackCuffs"]);
   assert.deepEqual(plain(h.shared.LOWER_POSES.map(item => item.pose)),
     ["BaseLower", "LegsClosed", "Kneel", "KneelingSpread"]);
   assert.equal(h.shared.UPPER_POSES.every(item => item.category === "BodyUpper"), true);
@@ -344,8 +357,16 @@ test("workspace renders ordered BodyUpper and BodyLower columns, distinct All Fo
     assert.equal(tile.getAttribute("data-lower-pose"), null);
     const label = tile.getAttribute("aria-label") || "";
     assert.match(label, new RegExp(item.pose, "i"), "accessible label names the actual BodyUpper pose");
-    const icon = collect(tile).find(node => node.tagName === "IMG" && /^data:image\/svg\+xml/.test(node.src || ""));
-    assert.ok(icon, "upper tile has an SVG icon for " + item.pose);
+    assert.ok(label.includes(item.label), "accessible label uses the shared pose caption for " + item.pose);
+    assert.ok(String(tile.title || "").startsWith(item.tooltip || item.label), "tooltip uses shared metadata for " + item.pose);
+    const visibleLabel = collect(tile).find(node => hasClass(node, "pos-tile-label"));
+    assert.ok(visibleLabel, "visible label exists for " + item.pose);
+    assert.equal(visibleLabel.textContent, item.shortLabel || item.label,
+      "visible label uses the shared short caption for " + item.pose);
+    const icon = collect(tile).find(node => node.tagName === "IMG");
+    assert.ok(icon, "upper tile has an icon node for " + item.pose);
+    assert.equal(icon.hidden, false, "icon is visible for " + item.pose);
+    assert.equal(icon.src, h.icons.forUpper(item.pose), "icon comes from the shared icon module for " + item.pose);
     assert.ok(decodeSvg(icon.src).includes("<svg"), "icon decodes as SVG for " + item.pose);
   }
   for (const item of h.shared.LOWER_POSES) {
@@ -354,18 +375,25 @@ test("workspace renders ordered BodyUpper and BodyLower columns, distinct All Fo
     assert.equal(tile.tagName, "BUTTON");
     assert.equal(tile.getAttribute("aria-pressed"), "false");
     assert.equal(tile.getAttribute("data-upper-pose"), null);
-    const icon = collect(tile).find(node => node.tagName === "IMG" && /^data:image\/svg\+xml/.test(node.src || ""));
-    assert.ok(icon, "lower tile has an SVG icon for " + item.pose);
+    const icon = collect(tile).find(node => node.tagName === "IMG");
+    assert.ok(icon, "lower tile has an icon node for " + item.pose);
+    assert.equal(icon.src, h.icons.forLower(item.pose), "lower icon comes from the shared icon module for " + item.pose);
+    assert.ok(decodeSvg(icon.src).includes("<svg"), "lower icon decodes as SVG for " + item.pose);
+    const visibleLabel = collect(tile).find(node => hasClass(node, "pos-tile-label"));
+    assert.equal(visibleLabel.textContent, item.shortLabel || item.label,
+      "visible lower label uses the shared short caption for " + item.pose);
   }
 
   const upperTiles = h.all().filter(node => node.getAttribute && node.getAttribute("data-upper-pose") !== null);
   const lowerTiles = h.all().filter(node => node.getAttribute && node.getAttribute("data-lower-pose") !== null);
-  assert.equal(upperTiles.length, 6, "exactly six BodyUpper options render");
+  assert.equal(upperTiles.length, 5, "exactly five consolidated BodyUpper options render");
   assert.equal(lowerTiles.length, 4, "exactly four menu BodyLower options render");
   assert.deepEqual(upperTiles.map(node => node.getAttribute("data-upper-pose")),
     plain(h.shared.UPPER_POSES.map(item => item.pose)));
   assert.deepEqual(lowerTiles.map(node => node.getAttribute("data-lower-pose")),
     plain(h.shared.LOWER_POSES.map(item => item.pose)));
+  assert.equal(upperTiles.some(node => node.getAttribute("data-upper-pose") === "BackElbowTouch"), false,
+    "redundant BackElbowTouch tile is removed");
 
   const allFours = h.allFoursTile();
   assert.ok(allFours, "one All Fours button renders");
@@ -374,6 +402,9 @@ test("workspace renders ordered BodyUpper and BodyLower columns, distinct All Fo
   assert.equal(allFours.getAttribute("data-upper-pose"), null, "All Fours is not an upper-body tile");
   assert.equal(allFours.getAttribute("data-lower-pose"), null, "All Fours is not a lower-body tile");
   assert.equal(allFours.getAttribute("aria-pressed"), "false");
+  const allIcon = collect(allFours).find(node => node.tagName === "IMG");
+  assert.ok(allIcon, "All Fours has an icon node");
+  assert.equal(allIcon.src, h.icons.forFull("AllFours"), "All Fours icon comes from the shared icon module");
 
   const text = textOf(h.workspace);
   assert.match(text, /Upper Body/i, "column title reflects BodyUpper");
@@ -381,10 +412,11 @@ test("workspace renders ordered BodyUpper and BodyLower columns, distinct All Fo
   assert.match(text, /Full Body/i, "All Fours column reflects BodyFull");
   assert.doesNotMatch(text, /Arms\s*\/\s*Hands/i, "misleading arm-only title is gone");
   assert.doesNotMatch(text, /Arms Spread/i, "Yoked is no longer mislabelled Arms Spread");
+  assert.doesNotMatch(text, /Elbows Together/i, "removed arm option caption is not rendered");
   assert.equal(h.all().some(node => node.getAttribute && node.getAttribute("data-position") !== null), false,
     "old 25-combination full-body grid is gone");
 
-  // Every tile has a distinct icon and the wrong legacy silhouettes are gone.
+  // Every tile has a distinct icon drawn by the shared icon module.
   const iconSources = [];
   for (const pose of [...plain(h.shared.UPPER_POSES.map(item => item.pose)), ...plain(h.shared.LOWER_POSES.map(item => item.pose))]) {
     const tile = h.upperTile(pose) || h.lowerTile(pose);
@@ -392,26 +424,50 @@ test("workspace renders ordered BodyUpper and BodyLower columns, distinct All Fo
     assert.ok(icon, "tile icon exists for " + pose);
     iconSources.push(icon.src);
   }
-  const fullIcon = collect(allFours).find(node => node.tagName === "IMG");
-  assert.ok(fullIcon, "All Fours has an icon");
-  iconSources.push(fullIcon.src);
+  iconSources.push(allIcon.src);
   assert.equal(new Set(iconSources).size, iconSources.length, "every option maps to a distinct icon");
 
-  const decoded = pose => decodeSvg(collect(h.upperTile(pose) || h.lowerTile(pose)).find(node => node.tagName === "IMG").src);
-  const oldYokedT = "M28 22 L14 22 M36 22 L50 22";
-  const oldElbowsAkimbo = "M28 22 L20 28 L27 34 M36 22 L44 28 L37 34";
-  const oldWrists = "M28 22 L23 31 L28 38 M36 22 L41 31 L36 38";
-  const oldOverHead = "M28 22 C25 16 23 11 22 7 M36 22 C39 16 41 11 42 7";
-  assert.equal(decoded("Yoked").includes(oldYokedT), false, "Yoked is no longer a horizontal T-pose");
-  assert.equal(decoded("BackElbowTouch").includes(oldElbowsAkimbo), false, "BackElbowTouch is no longer akimbo");
-  assert.equal(decoded("BackCuffs").includes(oldWrists), false, "BackCuffs is no longer a straight-down wrists icon");
-  assert.equal(decoded("OverTheHead").includes(oldOverHead), false, "OverTheHead uses corrected raised-arm artwork");
-  assert.match(decoded("Yoked"), /L\s*\d+\s+(?:[0-9]|1[0-5])\b/,
-    "Yoked icon shows raised forearms/hands beside the head (goalpost shape)");
+  // The control resolves each illustration once at mount and reuses the
+  // shared module cache; it does not build SVGs or data URIs itself.
+  for (const item of h.shared.UPPER_POSES) assert.equal(h.iconCalls.upper[item.pose], 1, "upper icon resolved once: " + item.pose);
+  for (const item of h.shared.LOWER_POSES) assert.equal(h.iconCalls.lower[item.pose], 1, "lower icon resolved once: " + item.pose);
+  assert.equal(h.iconCalls.full.AllFours, 1, "All Fours icon resolved once");
+  assert.equal(h.iconCalls.upper.BackElbowTouch, undefined, "removed pose icon is never requested");
   const source = controlSource;
-  assert.doesNotMatch(source, /label:\s*"Arms Spread"|Arms Spread/i, "stale Yoked label is removed from source");
+  assert.doesNotMatch(source, /function\s+(?:svgUri|svgForUpper|svgForLower|svgForAllFours|upperPath|lowerPath)\b/,
+    "local SVG builders are removed from the control");
+  assert.doesNotMatch(source, /data:image\/svg\+xml/, "control does not embed SVG data URIs");
+  assert.match(source, /PuppetClientPositionIcons/, "control requires the shared icon module");
   assert.doesNotMatch(source, /data-arm-position|data-leg-position|data-all-fours/,
     "old arm/leg data selectors are removed");
+  h.cleanup();
+});
+
+test("render updates reuse mounted tiles and cached icons without rebuilding DOM", () => {
+  const h = createHarness();
+  h.respond({ command: "positionController.get", result: h.snapshot({ revision: 2, upperPose: "Yoked", lowerPose: "Kneel" }) });
+  const tile = h.upperTile("Yoked");
+  const icon = collect(tile).find(node => node.tagName === "IMG");
+  const iconSrc = icon.src;
+  const allTile = h.allFoursTile();
+  const allIcon = collect(allTile).find(node => node.tagName === "IMG");
+  const callsBefore = JSON.stringify(h.iconCalls);
+  const tilesBefore = h.all().filter(node => node.getAttribute && (node.getAttribute("data-upper-pose") || node.getAttribute("data-lower-pose") || node.getAttribute("data-full-pose")));
+  h.upperTile("OverTheHead").click();
+  const pending = h.lastSent();
+  assert.equal(h.isPending(h.upperTile("OverTheHead")), true, "state change triggers an incremental update");
+  h.respondTo(pending.requestId, {
+    command: "positionController.set", status: "ok",
+    result: h.snapshot({ revision: 3, upperPose: "OverTheHead", lowerPose: "Kneel" })
+  });
+  assert.equal(h.upperTile("Yoked"), tile, "selected/unselected updates reuse the same tile node");
+  assert.equal(collect(tile).find(node => node.tagName === "IMG"), icon, "icon node is not recreated");
+  assert.equal(icon.src, iconSrc, "cached icon source string is reused");
+  assert.equal(h.allFoursTile(), allTile, "All Fours tile node is reused");
+  assert.equal(collect(allTile).find(node => node.tagName === "IMG"), allIcon, "All Fours icon node is not recreated");
+  const tilesAfter = h.all().filter(node => node.getAttribute && (node.getAttribute("data-upper-pose") || node.getAttribute("data-lower-pose") || node.getAttribute("data-full-pose")));
+  assert.deepEqual(tilesAfter, tilesBefore, "option grid nodes are never rebuilt");
+  assert.equal(JSON.stringify(h.iconCalls), callsBefore, "render updates never re-query the icon module");
   h.cleanup();
 });
 
@@ -432,8 +488,10 @@ test("confirmed screenshot state highlights second upper (Yoked), third lower (K
   assert.equal(h.allFoursTile().getAttribute("aria-pressed"), "false");
   const text = textOf(h.workspace);
   assert.match(text, /individual/i);
-  assert.match(text, /Yoked/i);
-  assert.match(text, /Kneel/i);
+  const yokedMeta = h.shared.UPPER_POSES.find(item => item.pose === "Yoked");
+  const kneelMeta = h.shared.LOWER_POSES.find(item => item.pose === "Kneel");
+  assert.ok(text.includes(yokedMeta.label) || text.includes(yokedMeta.shortLabel), "summary names the active upper pose");
+  assert.ok(text.includes(kneelMeta.label) || text.includes(kneelMeta.shortLabel), "summary names the active lower pose");
   const lock = h.lockToggle();
   assert.ok(lock, "Position Lock toggle exists");
   assert.equal(lock.checked, false);
@@ -866,8 +924,13 @@ test("selection switch clears pending work, ignores old peer responses and reque
   });
   assert.equal(h.isSelected(h.upperTile("OverTheHead")), true);
   assert.equal(h.isSelected(h.lowerTile("LegsClosed")), true);
-  assert.match(textOf(h.workspace), /OverTheHead|Over Head|OverTheHead/i);
-  assert.match(textOf(h.workspace), /LegsClosed|Legs Closed/i);
+  const switchedText = textOf(h.workspace);
+  const overheadMeta = h.shared.UPPER_POSES.find(item => item.pose === "OverTheHead");
+  const closedMeta = h.shared.LOWER_POSES.find(item => item.pose === "LegsClosed");
+  assert.ok(switchedText.includes(overheadMeta.label) || switchedText.includes(overheadMeta.shortLabel),
+    "summary names the selected upper pose for the new peer");
+  assert.ok(switchedText.includes(closedMeta.label) || switchedText.includes(closedMeta.shortLabel),
+    "summary names the selected lower pose for the new peer");
   h.cleanup();
 });
 

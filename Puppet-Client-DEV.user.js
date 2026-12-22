@@ -2,7 +2,7 @@
 // @name         Puppet Client DEV
 // @namespace    https://github.com/AliciaxxBC/Puppet-Client-DEV
 // @description  One shared Bondage Club client for Puppeteer/Puppet features. Development build.
-// @version      0.22.0
+// @version      0.23.0
 // @include      /^https:\/\/(?:[a-z0-9-]+\.)*(?:bondageprojects\.elementfx\.com|bondage-europe\.com|bondageeurope\.com|bondageprojects\.com|bondage-asia\.com)(?:\/.*)?$/
 // @exclude      *://*/changelog.html*
 // @run-at       document-end

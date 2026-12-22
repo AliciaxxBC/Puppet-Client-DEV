@@ -1,7 +1,9 @@
 /* Puppet Client Position Controller shared model.
  * Category-accurate model matching LSCG's Assume Pose and the real Bondage
  * Club pose catalogue:
- * - BodyUpper: BaseUpper, Yoked, OverTheHead, BackBoxTie, BackElbowTouch, BackCuffs
+ * - BodyUpper: BaseUpper, Yoked, OverTheHead, BackBoxTie, BackCuffs (the
+ *   redundant BackElbowTouch pose is retired and stored records migrate to
+ *   BackBoxTie)
  * - BodyLower: BaseLower, LegsClosed, Kneel, KneelingSpread (Spread is not a
  *   normal menu pose and is intentionally excluded)
  * - BodyFull: AllFours (the one Full Pose shortcut; Hogtied is not substituted)
@@ -30,46 +32,40 @@
   });
 
   // Order is intentional and verified against the current BC menu catalogue.
-  // The compact workspace keeps Arms Down, Yoked, OverTheHead, Box Tie,
-  // Elbows Together, Back Cuffs on the upper side, and Standing, Legs Closed,
-  // Kneeling, Knees Spread on the lower side so the reference state remains
-  // second upper pose (Yoked) + third lower pose (Kneel).
+  // The upper column offers five genuinely distinct arm positions: Arms Down,
+  // Hands Up (Yoked), Arms Over Head, Box Tie and Back Cuffs. BackElbowTouch
+  // was retired because its arms are hidden behind the torso and look almost
+  // identical to Box Tie from the front; stored records migrate to Box Tie.
   const UPPER_POSES = Object.freeze([
     Object.freeze({
       pose: "BaseUpper", key: "BaseUpper", category: "BodyUpper", icon: "base-upper",
       label: "Arms Down", shortLabel: "Arms Down",
-      description: "Neutral upper-body pose with arms down.",
-      tooltip: "BaseUpper (BodyUpper) — Arms Down"
+      description: "Arms rest at the sides with hands folded in front.",
+      tooltip: "BaseUpper (BodyUpper) — Arms down, hands folded in front"
     }),
     Object.freeze({
       pose: "Yoked", key: "Yoked", category: "BodyUpper", icon: "yoked",
-      label: "Yoked", shortLabel: "Yoked",
-      description: "Upper arms out, elbows bent, hands raised beside the head.",
-      tooltip: "Yoked (BodyUpper) — Arms out, hands up"
+      label: "Hands Up", shortLabel: "Hands Up",
+      description: "Elbows bent out to the sides with hands raised beside the head.",
+      tooltip: "Yoked (BodyUpper) — Elbows out, hands raised beside head"
     }),
     Object.freeze({
       pose: "OverTheHead", key: "OverTheHead", category: "BodyUpper", icon: "over-the-head",
       label: "Arms Over Head", shortLabel: "Over Head",
-      description: "Both arms raised above the head.",
+      description: "Both arms raised above the head with hands together over the crown.",
       tooltip: "OverTheHead (BodyUpper) — Arms raised over head"
     }),
     Object.freeze({
       pose: "BackBoxTie", key: "BackBoxTie", category: "BodyUpper", icon: "back-box-tie",
       label: "Box Tie", shortLabel: "Box Tie",
-      description: "Upper arms at the sides with forearms bent behind the back.",
-      tooltip: "BackBoxTie (BodyUpper) — Hands behind back, elbows out"
-    }),
-    Object.freeze({
-      pose: "BackElbowTouch", key: "BackElbowTouch", category: "BodyUpper", icon: "back-elbow-touch",
-      label: "Elbows Together", shortLabel: "Elbows",
-      description: "Elbows drawn together behind the back with arms folded close.",
-      tooltip: "BackElbowTouch (BodyUpper) — Elbows together behind back"
+      description: "Upper arms at the sides with elbows slightly out and forearms folded behind the back.",
+      tooltip: "BackBoxTie (BodyUpper) — Forearms folded behind back"
     }),
     Object.freeze({
       pose: "BackCuffs", key: "BackCuffs", category: "BodyUpper", icon: "back-cuffs",
       label: "Back Cuffs", shortLabel: "Back Cuffs",
-      description: "Elbows bent with wrists brought together behind the lower back.",
-      tooltip: "BackCuffs (BodyUpper) — Wrists cuffed behind back"
+      description: "Arms held down behind the back with wrists together at the lower back.",
+      tooltip: "BackCuffs (BodyUpper) — Wrists together behind lower back"
     })
   ]);
 
@@ -111,7 +107,7 @@
     kind: "full",
     title: "All Fours",
     description: "Combined full-body pose that overrides the upper and lower poses.",
-    tooltip: "AllFours (BodyFull) — All Fours; requires supporting items and AllowedActivePose"
+    tooltip: "AllFours (BodyFull) — On hands and knees; available unless restraints block it"
   });
 
   const FULL_POSES = Object.freeze([ALL_FOURS]);
@@ -122,13 +118,19 @@
   const LOWER_BY_POSE = new Map(LOWER_POSES.map(item => [item.pose, item]));
   const FULL_BY_POSE = new Map(FULL_POSES.map(item => [item.pose, item]));
 
+  // Retired active poses still accepted from stored records and migrated to
+  // the closest remaining pose. New commands reject them.
+  const RETIRED_UPPER_POSE_MAP = Object.freeze({
+    BackElbowTouch: "BackBoxTie"
+  });
+
   // Legacy UI keys from the old compact model. Migration only; never emitted.
   const LEGACY_UPPER_KEY_TO_POSE = Object.freeze({
     down: "BaseUpper",
     yoked: "Yoked",
     up: "OverTheHead",
     back: "BackBoxTie",
-    elbows: "BackElbowTouch",
+    elbows: "BackBoxTie",
     wrists: "BackCuffs"
   });
   const LEGACY_LOWER_KEY_TO_POSE = Object.freeze({
@@ -137,9 +139,15 @@
     kneel: "Kneel",
     kneelspread: "KneelingSpread"
   });
-  const LEGACY_UPPER_POSE_TO_KEY = Object.freeze(Object.fromEntries(
-    Object.entries(LEGACY_UPPER_KEY_TO_POSE).map(([key, pose]) => [pose, key])
-  ));
+  // Canonical reverse map only; retired duplicates (elbows and back both map
+  // to BackBoxTie) never change the emitted legacy position id.
+  const LEGACY_UPPER_POSE_TO_KEY = Object.freeze({
+    BaseUpper: "down",
+    Yoked: "yoked",
+    OverTheHead: "up",
+    BackBoxTie: "back",
+    BackCuffs: "wrists"
+  });
   const LEGACY_LOWER_POSE_TO_KEY = Object.freeze(Object.fromEntries(
     Object.entries(LEGACY_LOWER_KEY_TO_POSE).map(([key, pose]) => [pose, key])
   ));
@@ -195,10 +203,24 @@
   // Lenient resolvers used only while reading legacy stored records.
   function resolveUpperValue(value) {
     if (isUpperPose(value)) return value;
+    if (typeof value === "string" && hasOwn(RETIRED_UPPER_POSE_MAP, value)) {
+      return RETIRED_UPPER_POSE_MAP[value];
+    }
     if (typeof value === "string" && hasOwn(LEGACY_UPPER_KEY_TO_POSE, value)) {
       return LEGACY_UPPER_KEY_TO_POSE[value];
     }
     return null;
+  }
+
+  // True when a stored value can be understood (active pose, retired pose or
+  // legacy compact key). Used by stored-record recognition; never by new
+  // command validation.
+  function isStoredUpperPose(value) {
+    return typeof value === "string" && (
+      isUpperPose(value) ||
+      hasOwn(RETIRED_UPPER_POSE_MAP, value) ||
+      hasOwn(LEGACY_UPPER_KEY_TO_POSE, value)
+    );
   }
 
   function resolveLowerValue(value) {
@@ -613,12 +635,15 @@
     ALL_FOURS,
     DEFAULT_UPPER_POSE,
     DEFAULT_LOWER_POSE,
+    RETIRED_UPPER_POSE_MAP,
     LEGACY_UPPER_KEY_TO_POSE,
     LEGACY_LOWER_KEY_TO_POSE,
     clone,
     isUpperPose,
     isLowerPose,
     isFullPose,
+    isStoredUpperPose,
+    resolveUpperValue,
     getUpperPose,
     getLowerPose,
     getFullPose,

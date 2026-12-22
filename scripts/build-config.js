@@ -93,6 +93,7 @@ const BUNDLES = Object.freeze({
     "Features/Executors/Orgasm-Controller.js",
     "Features/Orgasm-Request-Popup.js",
     "Features/Position-Controller-Shared.js",
+    "Features/Position-Transition.js",
     "Features/Executors/Position-Controller.js"
   ]),
   "dist/Puppet-Client.branding.js": Object.freeze([
@@ -123,6 +124,7 @@ const BUNDLES = Object.freeze({
     "Features/Controls/Orgasm-Controller.js"
   ]),
   "dist/Puppet-Client.control-position-controller.js": Object.freeze([
+    "Features/Position-Icons.js",
     "Features/Controls/Position-Controller.js"
   ])
 });
