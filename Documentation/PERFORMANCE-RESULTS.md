@@ -131,3 +131,8 @@ The Stage 1–4 measurements above are historical baselines. Current bundle sizi
 ## Note (Task 33, version 0.25.0)
 
 Task 33 adds Attention Spotlight, Key Confusion, Input Delay and Focus Blur inside Tunnel Vision. Current sizing is in `Documentation/PERFORMANCE-OPTIMISATION.md` under "Task 33 — Attention Spotlight, Key Confusion, Input Delay and Focus Blur (0.25.0)": 0.25.0 build `a385a9686bab6a85` has 696,720 bytes required startup JS (+62,176 / +9.7% vs 0.24.0), 381,009 bytes optional JS (+66,418 / +21.1%) and 1,077,729 bytes total JS (+122,594 / +12.8%) across 18 bundles. The three new control workspaces are lazy bundles (22,687 / 18,912 / 20,798 bytes); `control-tunnel-vision` is 22,670 bytes. Interaction schemas, input safety and verification limits are in `Documentation/INTERACTION-CONTROLS.md` and `Documentation/VISUAL-EFFECTS.md`.
+
+
+## Note (Task 34, version 0.26.0)
+
+Task 34 removes Attention Spotlight, Input Delay and old Key Confusion and adds Input Scrambler, Chat Scrambler and Text Pulses. Current sizing is in `Documentation/PERFORMANCE-OPTIMISATION.md` under "Task 34 — Input Scrambler, Chat Scrambler, Text Pulses and feature removal (0.26.0)": 0.26.0 build `4b095819d1073a2c` has 693,568 bytes required startup JS (−3,152 vs 0.25.0), 381,876 bytes optional+branding JS (+867) and 1,075,444 bytes total JS (−2,285) across 18 bundles. New lazy control bundles are 12,795 (input-scrambler), 13,838 (chat-scrambler) and 36,631 (text-pulses) bytes. The earlier sections above record historical Task 4–33 measurements and are not current.

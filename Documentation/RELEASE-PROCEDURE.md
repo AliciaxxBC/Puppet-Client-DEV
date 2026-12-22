@@ -29,7 +29,7 @@ The CI workflow `.github/workflows/bond-engine.yml` performs the same build, `gi
 - [ ] All stage commits pushed to the working branch.
 - [ ] Full test suite passes (current expectation: 209 tests).
 - [ ] Build succeeds and `dist/` matches source exactly.
-- [ ] `dist/manifest.json` has the intended version, build ID, `minLoaderVersion`, `runtimeContract`, `protocolVersion`, four ordered bundles, byte sizes and SHA-256 hashes.
+- [ ] `dist/manifest.json` has the intended version, build ID, `minLoaderVersion`, `runtimeContract`, `protocolVersion`, 18 ordered bundles, byte sizes and SHA-256 hashes.
 - [ ] No stale extra file exists in `dist/` (the build refuses to run if one is present).
 - [ ] Build configuration validation passes (`Tests/Build.test.js`).
 - [ ] Loader tests include invalid/incompatible manifest, missing/extra/duplicate/wrong-order bundle, HTML, size/hash, retry exhaustion, CSP/execution failure and newer-build auto-update.
@@ -47,7 +47,7 @@ The CI workflow `.github/workflows/bond-engine.yml` performs the same build, `gi
 5. Verify published files from that exact commit, not from a branch or older cache:
    - `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client/main/Puppet-Client.user.js`
    - `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client/main/dist/manifest.json`
-   - all four `dist/Puppet-Client.*.js` bundles.
+   - all 18 `dist/Puppet-Client.*.js` bundles.
 6. Download each published file and compare SHA-256/bytes with the committed files and with the manifest.
 7. Confirm the manifest build ID equals the SHA-256 of the `path:sha256` lines, truncated to 16 hex characters.
 8. Confirm the manifest version matches `package.json` and the userscript `@version`/`LOADER_VERSION` values are as intended.

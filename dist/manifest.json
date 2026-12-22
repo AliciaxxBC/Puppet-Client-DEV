@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
   "channel": "main",
-  "version": "0.25.0",
-  "buildId": "a385a9686bab6a85",
-  "minLoaderVersion": "0.21.0",
+  "version": "0.26.0",
+  "buildId": "4b095819d1073a2c",
+  "minLoaderVersion": "0.22.0",
   "runtimeContract": 1,
   "protocolVersion": "PUPPET/1",
   "bundles": [
@@ -16,14 +16,14 @@
     {
       "order": 2,
       "path": "dist/Puppet-Client.runtime-1.js",
-      "bytes": 236306,
-      "sha256": "00bbbb9c0b8b5d6d06f0aa7416d12e22228ee7f90cdb9dfa87b45c5f905bb769"
+      "bytes": 236296,
+      "sha256": "5243c09e991a4c99ce9b92b0dfe86f6a4a342969617b952fc350f81e3b16fd94"
     },
     {
       "order": 3,
       "path": "dist/Puppet-Client.runtime-2.js",
-      "bytes": 451921,
-      "sha256": "1aca627bf240e0b05173bc5da7bc3826330de36b5f977b42c5f76723aeaec6d9"
+      "bytes": 448779,
+      "sha256": "c8ba5bd7bb473f1f2842b7d3e288b58ed5ab6420768873284757db206b37d8d9"
     },
     {
       "order": 4,
@@ -69,21 +69,21 @@
     },
     {
       "order": 11,
-      "path": "dist/Puppet-Client.control-attention-spotlight.js",
-      "bytes": 22687,
-      "sha256": "ca5565d1d92ee344f03932769be4f7c064c16638f41aa1af2e74e6fdceffb517"
+      "path": "dist/Puppet-Client.control-input-scrambler.js",
+      "bytes": 12795,
+      "sha256": "121f38e65ad4495a6facd58800437e1a8b7c6557bd4c5e2e3fc25119e3b62a77"
     },
     {
       "order": 12,
-      "path": "dist/Puppet-Client.control-key-confusion.js",
-      "bytes": 18912,
-      "sha256": "3e1d33c3113d39b7146ee08c530aefdda80ea42706757bd19c461fc5601ba276"
+      "path": "dist/Puppet-Client.control-chat-scrambler.js",
+      "bytes": 13838,
+      "sha256": "325470ce2b63de2824dad9bc55632f142235c2906c01180dbd325a2c0ce44149"
     },
     {
       "order": 13,
-      "path": "dist/Puppet-Client.control-input-delay.js",
-      "bytes": 20798,
-      "sha256": "994e04e92197c7f787c42ca4be1e9f40ab6071cddafb84e6a2567664d895811f"
+      "path": "dist/Puppet-Client.control-text-pulses.js",
+      "bytes": 36631,
+      "sha256": "349fb20f74dde8e0a307aac9e7b168a9f32cb6088183be6f970bc0987ab2d2fa"
     },
     {
       "order": 14,

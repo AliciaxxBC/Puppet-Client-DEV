@@ -26,8 +26,8 @@ Install the separate Development userscript from the Development repository:
 ## Loader versions and compatibility
 
 - Stable file: `Puppet-Client.user.js` (loader 0.18.0, untouched by DEV work).
-- Development file: `Puppet-Client-DEV.user.js` (loader 0.21.0, userscript `@version` 0.25.0 follows the application version).
-- DEV manifest: format version 2, minimum loader version 0.21.0, runtime contract 1, protocol `PUPPET/1`.
+- Development file: `Puppet-Client-DEV.user.js` (loader 0.22.0, userscript `@version` 0.26.0 follows the application version).
+- DEV manifest: format version 2, minimum loader version 0.22.0, runtime contract 1, protocol `PUPPET/1`.
 - `@grant none`, `@run-at document-end`, `@inject-into page`, `@noframes`.
 - `@downloadURL` and `@updateURL` both target the main-branch installer. Userscript-manager auto-updates replace the installed DEV userscript in place; users do not uninstall or reinstall it. An older DEV loader (for example 0.20.0, which expects the previous 15-bundle manifest) that reaches the new manifest fails closed with a minimum-loader incompatibility error (category `manifest`) and executes nothing until Violentmonkey updates the userscript.
 - No third-party `@require`; Mod SDK 1.2.0 is bundled and loaded first.

@@ -102,3 +102,17 @@ All shared tokens, CSS values and templates in `Core/Puppeteer-Core.js`, `UI/Con
 - Input Delay uses two bounded pending maps (one entry per physical key plus at most 24 combined pending key/click entries), one timer per pending entry, no polling, no unbounded queue, and cancels timers/releases delivered keys on every configuration change, disable, clear, blur, hidden tab, pagehide or unmount. Auto-repeat creates no queued keydowns; queue saturation passes the original event through unmodified.
 - Focus Blur reuses the existing Tunnel Vision root, focus engine, pointer/resize/visibility/rAF lifecycle and single preview stage, adding one reusable backdrop-blur node; preserving the shared dark-mask nodes avoids a second overlay system.
 - Verification: build `a385a9686bab6a85`, 549 pass / 0 fail across 55 test files. The +717-byte runtime-2 growth after the single audit pass is the input safety hardening (offline cleanup, key-up ownership, interactive-target pass-through); Tunnel Vision +3 bytes is header copy. A temporary local headless-Edge harness with real shared/UI/control browser code and the actual core design-token CSS checked all four workspaces (no page/console errors, no horizontal overflow at 760 px and 496 px content width) and found/fixed two CSS issues (stretched tint input, overlapping timeline labels). It used a local rAF timer shim where headless frames stop and is not live Bondage Club; real-browser GPU/paint profiling, long-session performance, live two-account sync, BCX/BC+ coexistence and CacheStorage are **NOT TESTED**.
+
+
+## Task 34 — Input Scrambler, Chat Scrambler, Text Pulses and feature removal (0.26.0)
+
+Task 34 removed the obsolete Attention Spotlight, Input Delay and manual Key Confusion code and added three controls with local Puppet execution. Current sizing (build `4b095819d1073a2c`, 18 bundles, minLoader 0.22.0):
+
+- Required startup JS: **693,568 bytes** (bootstrap 8,493; runtime-1 236,296; runtime-2 448,779) — 3,152 bytes less than 0.25.0.
+- Optional JS + branding: **381,876 bytes** (branding 816 + 14 lazy control bundles) — 867 bytes more than 0.25.0.
+- Total JS: **1,075,444 bytes** — 2,285 bytes less than 0.25.0.
+- New lazy workspaces: `control-input-scrambler.js` 12,795 bytes, `control-chat-scrambler.js` 13,838 bytes, `control-text-pulses.js` 36,631 bytes. Removed: `control-attention-spotlight.js` 22,687, `control-key-confusion.js` 18,912, `control-input-delay.js` 20,798.
+- Input Scrambler: local `rng()*100 < chance` per eligible typed letter; document capture listeners exist only while enabled; no polling, no timers, no per-key hidden messages; own synthetic write is marked and ignored.
+- Chat Scrambler: one `MutationObserver` on `#TextAreaChatLog` plus a shallow body observer; event-driven only (no polling or full-chat scans); own writes filtered; original text kept per text node for restoration; no network traffic.
+- Text Pulses: local `setTimeout` chains with tracked timer buckets, bounded reusable node pools, CSS transform/opacity compositing and a single layer/style node; no per-pulse hidden messages; disable cancels all timers and removes nodes, layer and style.
+- Only control configuration is sent through the existing `PUPPET/1` control-state transport; no new protocol messages were added. Focus Blur remains inside Tunnel Vision.

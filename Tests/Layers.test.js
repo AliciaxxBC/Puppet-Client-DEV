@@ -20,12 +20,13 @@ test("central layer order keeps the menu above Blindness/Words and below Text Ov
   const layers = loadLayers();
   assert.ok(layers);
   assert.ok(layers.DISTORTION > layers.GAME, "Distortion sits above the game");
-  assert.equal(layers.SPOTLIGHT, 2147482900, "Attention Spotlight uses its fixed layer priority");
-  assert.ok(layers.DISTORTION < layers.SPOTLIGHT, "Attention Spotlight sits above Distortion");
-  assert.ok(layers.SPOTLIGHT < layers.TUNNEL_VISION, "Attention Spotlight sits below Tunnel Vision");
+  assert.equal("SPOTLIGHT" in layers, false, "the removed Attention Spotlight layer is gone");
   assert.ok(layers.DISTORTION < layers.TUNNEL_VISION, "Distortion sits below Tunnel Vision");
   assert.ok(layers.TUNNEL_VISION < layers.BLINDNESS, "Tunnel Vision sits below Blindness so Blackout still hides the game");
-  assert.ok(layers.SPOTLIGHT < layers.BLINDNESS, "Attention Spotlight sits below Blindness so Blackout still hides the game");
+  assert.equal(layers.TEXT_PULSES, 2147483250, "Text Pulses uses its fixed layer priority");
+  assert.ok(layers.BLINDNESS < layers.TEXT_PULSES, "Text Pulses sit above Blindness and Words");
+  assert.ok(layers.WATERMARK < layers.TEXT_PULSES, "Text Pulses sit above the repeating watermark");
+  assert.ok(layers.TEXT_PULSES < layers.PANEL, "Text Pulses never hide the Puppet Client menu");
   assert.ok(layers.BLINDNESS < layers.WORDS, "Blindness sits below Words presentation");
   assert.ok(layers.WORDS < layers.PANEL, "Words presentation sits below the menu");
   assert.ok(layers.BLINDNESS < layers.PANEL, "Blindness never hides the menu");
@@ -51,6 +52,7 @@ test("features use the centralized layer values instead of isolated values", () 
   assert.equal(read("Features/Executors/Distortion.js").includes("pointerEvents"), true, "Distortion layers are click-through");
   assert.equal(read("Features/Executors/Tunnel-Vision.js").includes("pointerEvents"), true, "Tunnel Vision layers are click-through");
   assert.equal(read("Features/Executors/Text-Overlay.js").includes("ROOT.PuppetClientLayers"), true);
+  assert.equal(read("Features/Executors/Text-Pulses.js").includes("ROOT.PuppetClientLayers"), true, "Text Pulses uses the centralized layer values");
   assert.equal(read("Features/Executors/Type.js").includes("ROOT.PuppetClientLayers"), true);
   assert.equal(read("Features/Orgasm-Request-Popup.js").includes("ROOT.PuppetClientLayers"), true);
   assert.equal(read("Features/Executors/Orgasm-Controller.js").includes("ROOT.PuppetClientLayers"), true);

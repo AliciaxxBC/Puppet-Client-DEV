@@ -1,10 +1,9 @@
-# Distortion, Tunnel Vision / Focus Blur and Attention Spotlight
+# Distortion and Tunnel Vision / Focus Blur
 
-Task 32 added two independent visual controls to Puppet Client DEV, and Task 33 expanded Tunnel Vision and added Attention Spotlight:
+Task 32 added two independent visual controls to Puppet Client DEV, and Task 33 expanded Tunnel Vision with Focus Blur (Task 34 removed Text Pulses):
 
 - **Distortion** (`distortion`) changes how the game looks without hiding it.
 - **Tunnel Vision** (`tunnel-vision`) restricts the visible area with either a dark mask (Tunnel Vision) or a blurred surround around a clear focus area (Focus Blur, a vision style inside the same control).
-- **Attention Spotlight** (`attention-spotlight`) is a separate Task 33 control that illuminates a focused region while the surrounding screen darkens. Its schema, executor, UI and safety notes are in `Documentation/INTERACTION-CONTROLS.md`; Task 33 Focus Blur details are at the end of this file.
 
 Both controls use the generic control-state, revision, persistence, role-swap and restore path. Both are separate from Blindness. Blindness remains unchanged and keeps its own layers, timers, payload and settings.
 
@@ -16,7 +15,7 @@ Both controls use the generic control-state, revision, persistence, role-swap an
 | --- | --- | --- |
 | `GAME` | 0 | Game canvas and native UI |
 | `DISTORTION` | 2147482800 | Distortion backdrop layers, noise, glitch and canvas filter |
-| `SPOTLIGHT` | 2147482900 | Attention Spotlight light and shadow layers (Task 33) |
+| `TEXT_PULSES` | 2147483250 | Task 34 Text Pulses click-through overlay |
 | `TUNNEL_VISION` | 2147482950 | Tunnel Vision dark mask and Focus Blur layer |
 | `BLINDNESS` | 2147483000 | Existing Blur and Blackout |
 | `WORDS` | 2147483100 | Existing Words presentation |
@@ -27,7 +26,7 @@ Both controls use the generic control-state, revision, persistence, role-swap an
 | `TYPE_OVERLAY` | 2147483600 | Full-screen Type task |
 | `ERROR_BADGE` | 2147483647 | Startup error badge |
 
-Attention Spotlight lights above Distortion and below Tunnel Vision. Tunnel Vision (and Focus Blur) sits above Attention Spotlight and darkens or blurs what is below it. Blindness Blur and Blackout sit above all of them, so a full Blackout still hides the game effects. All visual-effect layers use `pointer-events: none !important` and never capture game clicks.
+Tunnel Vision (and Focus Blur) sits above Distortion and darkens or blurs what is below it. Text Pulses sits above the watermark and below the panel. Blindness Blur and Blackout sit above both, so a full Blackout still hides the game effects. All visual-effect layers use `pointer-events: none !important` and never capture game clicks.
 
 ## Controls and commands
 
@@ -56,7 +55,7 @@ Catalogue metadata (must match `Core/Control-Catalogue.js`, `Tests/Build.test.js
 }
 ```
 
-Catalogue and bundle order place Distortion and Tunnel Vision after `blindness`, followed by the Task 33 controls `attention-spotlight`, `key-confusion` and `input-delay`, and then `type`. Focus Blur has no separate catalogue entry or bundle.
+Catalogue and bundle order place Distortion and Tunnel Vision after `blindness`, followed by the Task 34 controls `input-scrambler`, `chat-scrambler` and `text-pulses`, and then `type`. Focus Blur has no separate catalogue entry or bundle.
 
 ## Distortion configuration
 
@@ -316,9 +315,11 @@ Performance boundaries: no automatic hardware-tier detection or frame-time downg
 
 ## Task 33 — Focus Blur inside Tunnel Vision (0.25.0)
 
+> Task 34 removed Text Pulses; Chat Scrambler and Text Pulses were replaced by Input Scrambler, Chat Scrambler and Text Pulses (see `INTERACTION-CONTROLS.md`). The Task 33 notes below are historical; Focus Blur remains inside Tunnel Vision.
+
 - Tunnel Vision now has `viewMode: "tunnel" | "focus-blur"` and an independent `focusBlur` appearance object (`intensity` 0..100, `maxBlur` 0..40 px, `softness` 0..100, `falloff` 0..100, `clarity` 0..100, `variation` 0..100; defaults 72/18/55/50/60/15). Shared focus settings (mode, shape, radius, offsets, sensitivity, smoothing, lag, dynamic radius, breathing, transition) remain single fields used by both styles. Tunnel Vision's existing `darkness` and `softness` remain untouched when Focus Blur is selected, and Focus Blur settings remain stored while Tunnel Vision is selected.
 - Legacy saved configurations and payloads without `viewMode` or `focusBlur` stay valid and normalise to `viewMode: "tunnel"` plus the default `focusBlur` object, so existing users keep their current dark-mask behaviour. Invalid `viewMode`/`focusBlur` values are rejected by the strict normaliser; the lenient sanitiser repairs them with defaults.
 - `tunnelVisionPlan(...)` now returns `viewMode` plus, in Focus Blur mode, `blurStyle` (complete full-viewport masked backdrop-blur style with `display: "none"` when inactive/zero blur) and `style` hidden, while dark-mask mode keeps the existing `style` and hides `blurStyle`. The effective blur is `maxBlur * intensity/100 * variationScale` (clamped 0..40 px); focus clarity controls the clear inner stop, softness and falloff widen the transition, and subtle variation animates only when not reduced-motion. `clearStop`, `blurPx`, `blurOuterStop`, `blurFalloff` and `animated` are included in the plan.
 - The control adds a prominent `.ve-vision-mode-switch` quick selector at the top with explanatory copy. Switching style is immediate, preserves the focus position, movement mode, shape and radius, keeps both appearance configurations, shows only the relevant appearance controls (Tunnel Vision darkness/edge or Focus Blur intensity/max blur/edge/falloff/clarity/variation) and updates both mask and blur preview nodes. The preview shares the executor plan and supports direct pointer movement in cursor mode. The lazy control bundle grew from 18,649 to 22,670 bytes.
 - The executor reuses the existing Tunnel Vision root and pointer/resize/visibility/matchMedia/rAF lifecycle and adds a reusable Focus Blur layer (`#pc-ve-focus-blur`) beside the dark mask inside the same root. Only one style is visible at a time; both are click-through. Cleanup removes the whole root, both layers, listeners, timers and rAF work. Focus Blur is not a separate control, catalogue entry, feature card or bundle.
-- Automated coverage: `Tests/VisualEffects.test.js` adds Focus Blur schema, legacy migration, plan/blur rendering, executor switching and control quick-switch/contextual-control checks. The full Task 33 suite is 549 pass / 0 fail across 55 files. A temporary headless-Edge harness with real shared/UI/control code verified quick switching, contextual controls, shared appearance preservation, live preview blur display and send payload at 760 px and 496 px content width with no horizontal overflow or console errors. **NOT TESTED** live in Bondage Club: real backdrop-filter/mask rendering and frame cost in the live game, two-account sync, BCX/BC+ coexistence, CacheStorage and long-session performance.
+- Automated coverage: `Tests/VisualEffects.test.js` adds Focus Blur schema, legacy migration, plan/blur rendering, executor switching and control quick-switch/contextual-control checks. The full Task 33 suite is 563 pass / 0 fail across 54 files. A temporary headless-Edge harness with real shared/UI/control code verified quick switching, contextual controls, shared appearance preservation, live preview blur display and send payload at 760 px and 496 px content width with no horizontal overflow or console errors. **NOT TESTED** live in Bondage Club: real backdrop-filter/mask rendering and frame cost in the live game, two-account sync, BCX/BC+ coexistence, CacheStorage and long-session performance.

@@ -116,8 +116,8 @@
       if (controlId === "luck") return data.enabled === true;
       if (controlId === "blindness") return data.blurEnabled === true || data.blackoutEnabled === true;
       if (controlId === "distortion" || controlId === "tunnel-vision" ||
-          controlId === "attention-spotlight" || controlId === "key-confusion" ||
-          controlId === "input-delay") return data.enabled === true;
+          controlId === "input-scrambler" || controlId === "chat-scrambler" ||
+          controlId === "text-pulses") return data.enabled === true;
       if (controlId === "sedate") {
         return data.blockSelfEscape === true || data.blockTyingOthers === true ||
           data.blockCommunication === true;

@@ -68,30 +68,30 @@
       ]
     },
     {
-      id: "attention-spotlight",
-      title: "Attention Spotlight",
-      description: "Illuminate a focused region while the surrounding screen darkens.",
+      id: "input-scrambler",
+      title: "Input Scrambler",
+      description: "Randomly replace typed chat letters based on a chance percentage.",
       keywords: [
-        "attention", "spotlight", "light", "illuminate", "focus", "cursor", "follow",
-        "dark", "screen", "visual", "effect"
+        "input", "scrambler", "scramble", "typing", "keyboard", "chance",
+        "probability", "random", "letters", "chat", "controls"
       ]
     },
     {
-      id: "key-confusion",
-      title: "Key Confusion",
-      description: "Redirect supported movement keys to different actions.",
+      id: "chat-scrambler",
+      title: "Chat Scrambler",
+      description: "Scramble how chat messages look on the Puppet's screen only.",
       keywords: [
-        "key", "keys", "keyboard", "confusion", "remap", "mapping", "swap",
-        "movement", "arrows", "input", "controls"
+        "chat", "scrambler", "scramble", "message", "text", "display", "visual",
+        "read", "glitch", "corrupt", "symbols"
       ]
     },
     {
-      id: "input-delay",
-      title: "Input Delay",
-      description: "Delay supported keyboard and mouse input on the Puppet.",
+      id: "text-pulses",
+      title: "Text Pulses",
+      description: "Show random words and coloured pulses around the middle of the Puppet's screen.",
       keywords: [
-        "input", "delay", "lag", "latency", "keyboard", "mouse", "timing",
-        "response", "slow", "controls"
+        "text", "pulses", "pulse", "words", "sentences", "burst", "overlay",
+        "screen", "colour", "color", "random", "timer"
       ]
     },
     {

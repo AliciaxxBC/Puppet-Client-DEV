@@ -95,22 +95,22 @@ const EXPECTED_CATALOGUE = [
     keywords: ["tunnel", "vision", "tunnel vision", "mask", "radius", "cursor", "follow", "spotlight", "dark", "vignette", "screen", "view"]
   },
   {
-    id: "attention-spotlight",
-    title: "Attention Spotlight",
-    description: "Illuminate a focused region while the surrounding screen darkens.",
-    keywords: ["attention", "spotlight", "light", "illuminate", "focus", "cursor", "follow", "dark", "screen", "visual", "effect"]
+    id: "input-scrambler",
+    title: "Input Scrambler",
+    description: "Randomly replace typed chat letters based on a chance percentage.",
+    keywords: ["input", "scrambler", "scramble", "typing", "keyboard", "chance", "probability", "random", "letters", "chat", "controls"]
   },
   {
-    id: "key-confusion",
-    title: "Key Confusion",
-    description: "Redirect supported movement keys to different actions.",
-    keywords: ["key", "keys", "keyboard", "confusion", "remap", "mapping", "swap", "movement", "arrows", "input", "controls"]
+    id: "chat-scrambler",
+    title: "Chat Scrambler",
+    description: "Scramble how chat messages look on the Puppet's screen only.",
+    keywords: ["chat", "scrambler", "scramble", "message", "text", "display", "visual", "read", "glitch", "corrupt", "symbols"]
   },
   {
-    id: "input-delay",
-    title: "Input Delay",
-    description: "Delay supported keyboard and mouse input on the Puppet.",
-    keywords: ["input", "delay", "lag", "latency", "keyboard", "mouse", "timing", "response", "slow", "controls"]
+    id: "text-pulses",
+    title: "Text Pulses",
+    description: "Show random words and coloured pulses around the middle of the Puppet's screen.",
+    keywords: ["text", "pulses", "pulse", "words", "sentences", "burst", "overlay", "screen", "colour", "color", "random", "timer"]
   },
   {
     id: "type",
@@ -192,18 +192,24 @@ test("loader allow-list and build configuration cannot drift", () => {
   }
   const visualUiIndex = runtime2.indexOf("Features/Visual-Effects-UI.js");
   assert.ok(visualUiIndex > visualSharedIndex, "the shared visual UI helper loads once after the shared model");
-  const inputSharedIndex = runtime2.indexOf("Features/Input-Hook-Shared.js");
-  assert.ok(inputSharedIndex > visualUiIndex, "the shared input-hook helpers load with runtime-2");
-  for (const sharedModule of ["Features/Attention-Spotlight-Shared.js", "Features/Key-Confusion-Shared.js", "Features/Input-Delay-Shared.js"]) {
+  for (const sharedModule of ["Features/Input-Scrambler-Shared.js", "Features/Chat-Scrambler-Shared.js", "Features/Text-Pulses-Shared.js"]) {
     const sharedIndex = runtime2.indexOf(sharedModule);
-    assert.ok(sharedIndex > inputSharedIndex || sharedIndex > visualUiIndex, sharedModule + " must load with runtime-2");
+    assert.ok(sharedIndex > visualUiIndex, sharedModule + " must load with runtime-2 after the shared UI helper");
   }
-  assert.ok(runtime2.indexOf("Features/Key-Confusion-Shared.js") > inputSharedIndex, "Key Confusion shared model loads after input helpers");
-  for (const executor of ["Features/Executors/Attention-Spotlight.js", "Features/Executors/Key-Confusion.js", "Features/Executors/Input-Delay.js"]) {
+  for (const removedModule of ["Features/Input-Hook-Shared.js", "Features/Attention-Spotlight-Shared.js", "Features/Key-Confusion-Shared.js", "Features/Input-Delay-Shared.js", "Features/Executors/Attention-Spotlight.js", "Features/Executors/Key-Confusion.js", "Features/Executors/Input-Delay.js"]) {
+    assert.equal(runtime2.includes(removedModule), false, removedModule + " must not be bundled");
+  }
+  for (const executor of ["Features/Executors/Input-Scrambler.js", "Features/Executors/Chat-Scrambler.js", "Features/Executors/Text-Pulses.js"]) {
     const executorIndex = runtime2.indexOf(executor);
     assert.ok(executorIndex > visualSharedIndex, executor + " must load after shared visual effects");
+    for (const sharedModule of ["Features/Input-Scrambler-Shared.js", "Features/Chat-Scrambler-Shared.js", "Features/Text-Pulses-Shared.js"]) {
+      assert.ok(executorIndex > runtime2.indexOf(sharedModule), executor + " loads after " + sharedModule);
+    }
   }
-  for (const controlId of ["distortion", "tunnel-vision", "attention-spotlight", "key-confusion", "input-delay"]) {
+  for (const removedId of ["attention-spotlight", "key-confusion", "input-delay"]) {
+    assert.equal(Object.prototype.hasOwnProperty.call(config.CONTROL_BUNDLES, removedId), false, removedId + " control bundle is removed");
+  }
+  for (const controlId of ["distortion", "tunnel-vision", "input-scrambler", "chat-scrambler", "text-pulses"]) {
     const bundlePath = config.CONTROL_BUNDLES[controlId];
     assert.equal(config.OPTIONAL_BUNDLES.includes(bundlePath), true, controlId + " control bundle must stay lazy");
     assert.equal(config.REQUIRED_BUNDLES.includes(bundlePath), false, controlId + " control bundle must not be eager");

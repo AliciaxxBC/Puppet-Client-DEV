@@ -26,9 +26,9 @@ const allowedPaths = [
   "dist/Puppet-Client.control-blindness.js",
   "dist/Puppet-Client.control-distortion.js",
   "dist/Puppet-Client.control-tunnel-vision.js",
-  "dist/Puppet-Client.control-attention-spotlight.js",
-  "dist/Puppet-Client.control-key-confusion.js",
-  "dist/Puppet-Client.control-input-delay.js",
+  "dist/Puppet-Client.control-input-scrambler.js",
+  "dist/Puppet-Client.control-chat-scrambler.js",
+  "dist/Puppet-Client.control-text-pulses.js",
   "dist/Puppet-Client.control-type.js",
   "dist/Puppet-Client.control-words.js",
   "dist/Puppet-Client.control-text-overlay.js",
@@ -44,9 +44,9 @@ const controlPaths = Object.freeze({
   "blindness": "dist/Puppet-Client.control-blindness.js",
   "distortion": "dist/Puppet-Client.control-distortion.js",
   "tunnel-vision": "dist/Puppet-Client.control-tunnel-vision.js",
-  "attention-spotlight": "dist/Puppet-Client.control-attention-spotlight.js",
-  "key-confusion": "dist/Puppet-Client.control-key-confusion.js",
-  "input-delay": "dist/Puppet-Client.control-input-delay.js",
+  "input-scrambler": "dist/Puppet-Client.control-input-scrambler.js",
+  "chat-scrambler": "dist/Puppet-Client.control-chat-scrambler.js",
+  "text-pulses": "dist/Puppet-Client.control-text-pulses.js",
   "type": "dist/Puppet-Client.control-type.js",
   "words": "dist/Puppet-Client.control-words.js",
   "text-overlay": "dist/Puppet-Client.control-text-overlay.js",
@@ -95,7 +95,7 @@ test("the DEV permanent loader advertises the expected metadata and manifest v2 
   assert.equal(devSource.includes('const REPOSITORY="AliciaxxBC/Puppet-Client-DEV";'), true);
   assert.equal(devSource.includes('const CHANNEL="main";'), true);
   assert.equal(devSource.includes('const PREFIX="[Puppet Client DEV]";'), true);
-  assert.equal(devSource.includes('const LOADER_VERSION="0.21.0";'), true);
+  assert.equal(devSource.includes('const LOADER_VERSION="0.22.0";'), true);
   assert.equal(devSource.includes('const MANIFEST_VERSION=2;'), true);
   assert.equal(devSource.includes('const MANIFEST_PATH="dist/manifest.json"'), true);
   assert.equal(devSource.includes('const CACHE_NAME="puppet-client-v2"'), true);
@@ -142,7 +142,7 @@ test("the committed manifest v2 matches the committed bundles, asset and package
   assert.equal(manifest.manifestVersion, 2);
   assert.equal(manifest.channel, "main");
   assert.equal(manifest.version, packageJson.version);
-  assert.equal(manifest.minLoaderVersion, "0.21.0");
+  assert.equal(manifest.minLoaderVersion, "0.22.0");
   assert.equal(manifest.runtimeContract, 1);
   assert.equal(manifest.protocolVersion, "PUPPET/1");
   assert.match(manifest.buildId, /^[0-9a-f]{16}$/);
@@ -241,7 +241,7 @@ function makeManifest(version, bundles, assetBytes, mutate) {
     channel: "main",
     version,
     buildId: sha256(Buffer.from(entries.map(item => `${item.path}:${item.sha256}`).concat(assets.map(item => `asset:${item.path}:${item.sha256}`)).join("\n"), "utf8")).slice(0, 16),
-    minLoaderVersion: "0.21.0",
+    minLoaderVersion: "0.22.0",
     runtimeContract: 1,
     protocolVersion: "PUPPET/1",
     bundles: entries,
@@ -553,7 +553,7 @@ test("loader downloads only required bundles with pinned immutable URLs, verifie
     assert.equal(state.error, undefined);
     assert.equal(state.executed, 3);
     assert.equal(state.commit, REF);
-    assert.equal(state.loaderVersion, "0.21.0");
+    assert.equal(state.loaderVersion, "0.22.0");
     assert.equal(state.cacheAvailable, true);
     assert.equal(state.optionalStatus, "idle");
     assert.deepEqual(env.executionOrder, requiredPaths);

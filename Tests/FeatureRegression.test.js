@@ -16,9 +16,9 @@ const EXECUTORS = [
   ["Features/Executors/Blindness.js", "blindness"],
   ["Features/Executors/Distortion.js", "distortion"],
   ["Features/Executors/Tunnel-Vision.js", "tunnel-vision"],
-  ["Features/Executors/Attention-Spotlight.js", "attention-spotlight"],
-  ["Features/Executors/Key-Confusion.js", "key-confusion"],
-  ["Features/Executors/Input-Delay.js", "input-delay"],
+  ["Features/Executors/Input-Scrambler.js", "input-scrambler"],
+  ["Features/Executors/Chat-Scrambler.js", "chat-scrambler"],
+  ["Features/Executors/Text-Pulses.js", "text-pulses"],
   ["Features/Executors/Type.js", "type"],
   ["Features/Executors/Words.js", "words"],
   ["Features/Executors/Speech-Controls.js", "speech-controls"],
@@ -32,9 +32,9 @@ const CONTROLS = [
   ["Features/Controls/Blindness.js", "blindness", "Blindness"],
   ["Features/Controls/Distortion.js", "distortion", "Distortion"],
   ["Features/Controls/Tunnel-Vision.js", "tunnel-vision", "Tunnel Vision"],
-  ["Features/Controls/Attention-Spotlight.js", "attention-spotlight", "Attention Spotlight"],
-  ["Features/Controls/Key-Confusion.js", "key-confusion", "Key Confusion"],
-  ["Features/Controls/Input-Delay.js", "input-delay", "Input Delay"],
+  ["Features/Controls/Input-Scrambler.js", "input-scrambler", "Input Scrambler"],
+  ["Features/Controls/Chat-Scrambler.js", "chat-scrambler", "Chat Scrambler"],
+  ["Features/Controls/Text-Pulses.js", "text-pulses", "Text Pulses"],
   ["Features/Controls/Type.js", "type", "Type"],
   ["Features/Controls/Words.js", "words", "Words"],
   ["Features/Controls/Speech-Controls.js", "speech-controls", "Speech Controls"],
@@ -50,7 +50,7 @@ test("every built feature module exists and is covered by a regression test file
     assert.equal(fs.existsSync(path.join(root, file)), true, "missing configured source " + file);
   }
   const testFiles = fs.readdirSync(path.join(root, "Tests")).filter(name => name.endsWith(".test.js"));
-  for (const name of ["Bond-Engine", "Loader", "Build", "Compatibility", "Contracts", "Migration", "Protocol", "Health", "FeatureRegression", "ControlState", "ControlPersistence", "ControlSync", "SpeechControls", "SpeechRules", "SpeakingEnforcement", "TextOverlay", "ActivityLog", "Logs-UI", "UI", "Connectivity", "Persistence", "Session-Reconcile", "Core-DomBlock", "Layers", "FeatureInstaller", "Words", "PositionController", "PositionUI", "PositionIntegration", "VisualEffects", "AttentionSpotlight", "KeyConfusion", "InputDelay", "InteractionUI", "InteractionCore"]) {
+  for (const name of ["Bond-Engine", "Loader", "Build", "Compatibility", "Contracts", "Migration", "Protocol", "Health", "FeatureRegression", "ControlState", "ControlPersistence", "ControlSync", "SpeechControls", "SpeechRules", "SpeakingEnforcement", "TextOverlay", "ActivityLog", "Logs-UI", "UI", "Connectivity", "Persistence", "Session-Reconcile", "Core-DomBlock", "Layers", "FeatureInstaller", "Words", "PositionController", "PositionUI", "PositionIntegration", "VisualEffects", "InputScrambler", "ChatScrambler", "TextPulses", "InteractionUI", "InteractionCore"]) {
     assert.ok(testFiles.includes(name + ".test.js"), "missing regression test " + name);
   }
 });
@@ -119,8 +119,8 @@ test("all registered feature controls preserve their catalogue ids and registrat
       }
     }
     if (file.endsWith("Controls/Distortion.js") || file.endsWith("Controls/Tunnel-Vision.js") ||
-        file.endsWith("Controls/Attention-Spotlight.js") || file.endsWith("Controls/Key-Confusion.js") ||
-        file.endsWith("Controls/Input-Delay.js")) {
+        file.endsWith("Controls/Input-Scrambler.js") || file.endsWith("Controls/Chat-Scrambler.js") ||
+        file.endsWith("Controls/Text-Pulses.js")) {
       window.document = window.document || {
         createElement() {
           return { style: {}, className: "", id: "", textContent: "", children: [], setAttribute() {}, append() {}, appendChild() {}, remove() {}, addEventListener() {}, removeEventListener() {} };
@@ -131,10 +131,9 @@ test("all registered feature controls preserve their catalogue ids and registrat
       };
       vm.runInContext(fs.readFileSync(path.join(root, "Features/Visual-Effects-Shared.js"), "utf8"), context, { filename: "Features/Visual-Effects-Shared.js" });
       vm.runInContext(fs.readFileSync(path.join(root, "Features/Visual-Effects-UI.js"), "utf8"), context, { filename: "Features/Visual-Effects-UI.js" });
-      vm.runInContext(fs.readFileSync(path.join(root, "Features/Input-Hook-Shared.js"), "utf8"), context, { filename: "Features/Input-Hook-Shared.js" });
-      vm.runInContext(fs.readFileSync(path.join(root, "Features/Attention-Spotlight-Shared.js"), "utf8"), context, { filename: "Features/Attention-Spotlight-Shared.js" });
-      vm.runInContext(fs.readFileSync(path.join(root, "Features/Key-Confusion-Shared.js"), "utf8"), context, { filename: "Features/Key-Confusion-Shared.js" });
-      vm.runInContext(fs.readFileSync(path.join(root, "Features/Input-Delay-Shared.js"), "utf8"), context, { filename: "Features/Input-Delay-Shared.js" });
+      vm.runInContext(fs.readFileSync(path.join(root, "Features/Input-Scrambler-Shared.js"), "utf8"), context, { filename: "Features/Input-Scrambler-Shared.js" });
+      vm.runInContext(fs.readFileSync(path.join(root, "Features/Chat-Scrambler-Shared.js"), "utf8"), context, { filename: "Features/Chat-Scrambler-Shared.js" });
+      vm.runInContext(fs.readFileSync(path.join(root, "Features/Text-Pulses-Shared.js"), "utf8"), context, { filename: "Features/Text-Pulses-Shared.js" });
     }
     vm.runInContext(fs.readFileSync(path.join(root, file), "utf8"), context, { filename: file });
     assert.equal(registrations.length > 0, true, file + " did not register a control");

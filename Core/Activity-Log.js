@@ -284,9 +284,9 @@
       ["blindness", "Blindness"],
       ["distortion", "Distortion"],
       ["tunnel-vision", "Tunnel Vision"],
-      ["attention-spotlight", "Attention Spotlight"],
-      ["key-confusion", "Key Confusion"],
-      ["input-delay", "Input Delay"],
+      ["input-scrambler", "Input Scrambler"],
+      ["chat-scrambler", "Chat Scrambler"],
+      ["text-pulses", "Text Pulses"],
       ["type", "Type"],
       ["words", "Words"]
     ]) {

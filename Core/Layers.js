@@ -1,9 +1,10 @@
 /* Puppet Client centralized layer priorities.
  * One source of truth for stacking order:
- * - Distortion sits above the game, Attention Spotlight above Distortion,
- *   Tunnel Vision above Attention Spotlight, and Blindness above all three.
+ * - Distortion sits above the game, Tunnel Vision (including Focus Blur) above
+ *   Distortion, and Blindness above both.
  * - Text Overlay and full-screen task overlays sit above the Puppet Client menu.
  * - The repeating screen watermark sits above game/Blindness/Words but below the Puppet Client menu.
+ * - Text Pulses sit above the watermark and below the Puppet Client menu.
  * - The Puppet Client menu sits above Blindness effects and Words presentation.
  * - Request popups and dialogs sit above the menu.
  * - Startup error badge stays highest.
@@ -14,11 +15,11 @@
   const LAYERS = Object.freeze({
     GAME: 0,
     DISTORTION: 2147482800,
-    SPOTLIGHT: 2147482900,
     TUNNEL_VISION: 2147482950,
     BLINDNESS: 2147483000,
     WORDS: 2147483100,
     WATERMARK: 2147483200,
+    TEXT_PULSES: 2147483250,
     PANEL: 2147483300,
     TEXT_OVERLAY: 2147483360,
     POPUP: 2147483400,

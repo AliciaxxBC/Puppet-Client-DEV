@@ -135,15 +135,15 @@ test("a control is applied, persisted before the ok response, and restored after
   restarted.puppet.stop();
 });
 
-test("Task 33 controls persist, restore after restart and clear with durable tombstones", async () => {
-  const ids = ["attention-spotlight", "key-confusion", "input-delay"];
+test("new controls persist, restore after restart and clear with durable tombstones", async () => {
+  const ids = ["input-scrambler", "chat-scrambler", "text-pulses"];
   const payloads = {
-    "attention-spotlight": { enabled: true, mode: "center", shape: "circle" },
-    "key-confusion": {
-      enabled: true, preset: "light",
-      mappings: [{ id: "light-1", from: "ArrowLeft", to: "ArrowRight", enabled: true }]
+    "input-scrambler": { enabled: true, chance: 25 },
+    "chat-scrambler": {
+      enabled: true, style: "symbols", intensity: 60, preset: "custom",
+      customSymbols: "!@#$%&?*"
     },
-    "input-delay": { enabled: true, mode: "fixed", delayMs: 150, categories: { keyboard: true, mouse: false } }
+    "text-pulses": { enabled: true, mode: "burst" }
   };
   function registerControls(env) {
     const applied = new Map();
@@ -192,13 +192,13 @@ test("Task 33 controls persist, restore after restart and clear with durable tom
   }
 
   const clear = await restarted.send({
-    requestId: "req-new-clear", command: "input-delay.clear", payload: {},
-    controlRevision: 2, operationId: "op-new-clear", feature: "input-delay"
+    requestId: "req-new-clear", command: "text-pulses.clear", payload: {},
+    controlRevision: 2, operationId: "op-new-clear", feature: "text-pulses"
   });
   assert.equal(clear.status, "ok");
   assert.equal(clear.controlRevision, 2);
-  assert.equal(restoredApplied.has("input-delay"), false);
-  const tombstone = restarted.store.getImposedControl("2", "input-delay");
+  assert.equal(restoredApplied.has("text-pulses"), false);
+  const tombstone = restarted.store.getImposedControl("2", "text-pulses");
   assert.equal(tombstone.enabled, false);
   assert.equal(tombstone.status, "disabled");
   restarted.puppet.stop();
@@ -206,11 +206,11 @@ test("Task 33 controls persist, restore after restart and clear with durable tom
   const afterClear = createEnv({ initial: restarted.snapshot(), skipRelationship: true });
   const afterApplied = registerControls(afterClear);
   const restoredAfter = await afterClear.puppet.restorePersistedCommands();
-  assert.deepEqual([...plain(restoredAfter)].sort(), ["attention-spotlight", "key-confusion"],
+  assert.deepEqual([...plain(restoredAfter)].sort(), ["chat-scrambler", "input-scrambler"],
     "cleared tombstone is not re-applied");
-  assert.equal(afterApplied.has("input-delay"), false);
-  assert.deepEqual(plain(afterApplied.get("attention-spotlight")), payloads["attention-spotlight"]);
-  assert.deepEqual(plain(afterApplied.get("key-confusion")), payloads["key-confusion"]);
+  assert.equal(afterApplied.has("text-pulses"), false);
+  assert.deepEqual(plain(afterApplied.get("chat-scrambler")), payloads["chat-scrambler"]);
+  assert.deepEqual(plain(afterApplied.get("input-scrambler")), payloads["input-scrambler"]);
   afterClear.puppet.stop();
 });
 

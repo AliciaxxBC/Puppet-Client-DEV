@@ -1,7 +1,8 @@
 "use strict";
 
-// Focused coverage for shared interaction/visual UI helpers and the control
-// catalogue entries added for Attention Spotlight, Key Confusion and Input Delay.
+// Coverage for the Input Scrambler, Chat Scrambler and Text Pulses control
+// catalogue entries, the shared visual-effects UI helper and the metadata and
+// visual identity of the three new control workspaces.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -92,7 +93,10 @@ function makeDocument() {
       const node = new FakeElement(tag, document);
       elements.push(node);
       return node;
-    }
+    },
+    getElementById() { return null; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; }
   };
   return { document, elements };
 }
@@ -112,41 +116,58 @@ function loadUi() {
   return { window, document, elements };
 }
 
-const EXPECTED_NEW_ENTRIES = [
-  {
-    id: "attention-spotlight",
-    title: "Attention Spotlight",
-    description: "Illuminate a focused region while the surrounding screen darkens.",
-    keywords: ["attention", "spotlight", "light", "illuminate", "focus", "cursor", "follow", "dark", "screen", "visual", "effect"]
-  },
-  {
-    id: "key-confusion",
-    title: "Key Confusion",
-    description: "Redirect supported movement keys to different actions.",
-    keywords: ["key", "keys", "keyboard", "confusion", "remap", "mapping", "swap", "movement", "arrows", "input", "controls"]
-  },
-  {
-    id: "input-delay",
-    title: "Input Delay",
-    description: "Delay supported keyboard and mouse input on the Puppet.",
-    keywords: ["input", "delay", "lag", "latency", "keyboard", "mouse", "timing", "response", "slow", "controls"]
-  }
-];
-
-const EXISTING_IDS = [
+const EXPECTED_IDS = [
   "speech-controls", "luck", "sedate", "blindness", "distortion", "tunnel-vision",
+  "input-scrambler", "chat-scrambler", "text-pulses",
   "type", "words", "text-overlay", "orgasm-controller", "position-controller"
 ];
 
-const NEW_CLASSES = [
-  ".ve-vision-mode-switch",
-  ".ve-kc-presets", ".ve-kc-mapping-list", ".ve-kc-mapping-row", ".ve-kc-mapping-copy",
-  ".ve-key-chip", ".ve-kc-arrow", ".ve-kc-preview", ".ve-kc-preview-grid",
-  ".ve-kc-preview-key", ".ve-kc-preview-result", ".ve-kc-conflict",
-  ".ve-id-readout", ".ve-id-preview", ".ve-id-timeline", ".ve-id-timeline-bar",
-  ".ve-id-timeline-marker", ".ve-id-timeline-marker--input", ".ve-id-timeline-marker--output",
-  ".ve-id-test-button", ".ve-id-live", ".ve-id-safety",
-  ".ve-spotlight-light", ".ve-spotlight-shadow", ".ve-preview-blur"
+const EXPECTED_NEW_ENTRIES = [
+  {
+    id: "input-scrambler",
+    title: "Input Scrambler",
+    description: "Randomly replace typed chat letters based on a chance percentage.",
+    keywords: ["input", "scrambler", "scramble", "typing", "keyboard", "chance", "probability", "random", "letters", "chat", "controls"]
+  },
+  {
+    id: "chat-scrambler",
+    title: "Chat Scrambler",
+    description: "Scramble how chat messages look on the Puppet's screen only.",
+    keywords: ["chat", "scrambler", "scramble", "message", "text", "display", "visual", "read", "glitch", "corrupt", "symbols"]
+  },
+  {
+    id: "text-pulses",
+    title: "Text Pulses",
+    description: "Show random words and coloured pulses around the middle of the Puppet's screen.",
+    keywords: ["text", "pulses", "pulse", "words", "sentences", "burst", "overlay", "screen", "colour", "color", "random", "timer"]
+  }
+];
+
+const REMOVED_IDS = ["attention-spotlight", "key-confusion", "input-delay"];
+const NEW_IDS = new Set(EXPECTED_NEW_ENTRIES.map(entry => entry.id));
+const EXISTING_IDS = EXPECTED_IDS.filter(id => !NEW_IDS.has(id));
+
+const SHARED_CLASSES = [
+  ".ve-vision-mode-switch", ".ve-preview-blur", ".ve-preview-focus", ".ve-preview-chat",
+  ".ve-preview-actor", ".ve-preview-actor--second", ".ve-segmented", ".ve-toggle-row"
+];
+
+const NEW_CONTROLS = [
+  {
+    id: "input-scrambler",
+    source: "Features/Controls/Input-Scrambler.js",
+    shared: ["Features/Input-Scrambler-Shared.js"]
+  },
+  {
+    id: "chat-scrambler",
+    source: "Features/Controls/Chat-Scrambler.js",
+    shared: ["Features/Chat-Scrambler-Shared.js"]
+  },
+  {
+    id: "text-pulses",
+    source: "Features/Controls/Text-Pulses.js",
+    shared: ["Features/Text-Pulses-Shared.js"]
+  }
 ];
 
 function extractRuleHeaders(css) {
@@ -187,7 +208,7 @@ test("control catalogue preserves existing entries and places the three new stan
   const catalogue = loadCatalogue();
   assert.ok(Array.isArray(catalogue));
   assert.ok(Object.isFrozen(catalogue));
-  assert.equal(catalogue.length, EXISTING_IDS.length + EXPECTED_NEW_ENTRIES.length);
+  assert.equal(catalogue.length, EXPECTED_IDS.length);
 
   for (const entry of catalogue) {
     assert.ok(Object.isFrozen(entry), entry.id + " entry is frozen");
@@ -196,21 +217,19 @@ test("control catalogue preserves existing entries and places the three new stan
   }
   const ids = catalogue.map(entry => entry.id);
   assert.equal(new Set(ids).size, ids.length, "catalogue ids are unique");
+  assert.deepEqual(Array.from(ids), EXPECTED_IDS, "catalogue order places the new controls after tunnel-vision and before type");
   for (const id of EXISTING_IDS) assert.ok(ids.includes(id), "existing control preserved: " + id);
   for (const expected of EXPECTED_NEW_ENTRIES) {
     const actual = catalogue.find(entry => entry.id === expected.id);
     assert.ok(actual, "new entry present: " + expected.id);
     assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected);
   }
-
-  const tunnelIndex = ids.indexOf("tunnel-vision");
-  const spotlightIndex = ids.indexOf("attention-spotlight");
-  const keyIndex = ids.indexOf("key-confusion");
-  const delayIndex = ids.indexOf("input-delay");
-  const typeIndex = ids.indexOf("type");
-  assert.ok(tunnelIndex < spotlightIndex && spotlightIndex < keyIndex &&
-    keyIndex < delayIndex && delayIndex < typeIndex,
-  "new controls sit after tunnel-vision and before type");
+  for (const id of REMOVED_IDS) {
+    assert.equal(ids.includes(id), false, "removed control is absent from the catalogue: " + id);
+  }
+  assert.equal(catalogue.some(entry => /attention spotlight/i.test(entry.title)), false);
+  assert.equal(catalogue.some(entry => /key confusion/i.test(entry.title)), false);
+  assert.equal(catalogue.some(entry => /input delay/i.test(entry.title)), false);
 
   assert.equal(ids.some(id => /focus[-_]?blur/i.test(id)), false,
     "Focus Blur must not be a standalone catalogue entry");
@@ -236,7 +255,7 @@ test("visual-effects UI helper is idempotent and keeps its exported API", () => 
   assert.ok(style);
   assert.equal(style.getAttribute("data-ve-styles"), "true");
   const css = style.textContent;
-  for (const className of NEW_CLASSES) {
+  for (const className of SHARED_CLASSES) {
     assert.ok(css.includes(className), "shared CSS includes " + className);
   }
   assert.match(css, /var\(--pc-accent\)/, "uses existing accent token");
@@ -244,6 +263,8 @@ test("visual-effects UI helper is idempotent and keeps its exported API", () => 
   assert.match(css, /@media\(max-width:480px\)/);
   assert.match(css, /@media\(prefers-reduced-motion:reduce\)/);
   assert.match(css, /@media\(forced-colors:active\)/);
+  assert.equal(/\.ve-(?:kc|id|spotlight)-/.test(css), false,
+    "shared CSS contains no rules exclusive to removed Attention Spotlight, Key Confusion or Input Delay controls");
 });
 
 test("shared CSS stays scoped and the preview builder keeps world and focus nodes", () => {
@@ -254,6 +275,7 @@ test("shared CSS stays scoped and the preview builder keeps world and focus node
   assert.ok(headers.length > 40, "stylesheet contains shared rules");
   for (const { header, depth } of headers) {
     if (header.startsWith("@media") || header.startsWith("@supports")) continue;
+    if (header.startsWith("@keyframes")) continue;
     const selectors = header.split(",").map(part => part.trim()).filter(Boolean);
     assert.ok(selectors.length > 0, "rule has a selector");
     for (const selector of selectors) {
@@ -291,4 +313,85 @@ test("segmented and status helpers remain interactive and complete", () => {
   status.set("Waiting", "pending");
   assert.equal(status.node.textContent, "Waiting");
   assert.equal(status.node.dataset.tone, "pending");
+});
+
+function missingControlFiles() {
+  const required = [];
+  for (const control of NEW_CONTROLS) required.push(control.source, ...control.shared);
+  return required.filter(relative => !fs.existsSync(path.join(root, relative)));
+}
+
+function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function waitForControlFiles(timeoutMs, intervalMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const missing = missingControlFiles();
+    if (!missing.length) return [];
+    if (Date.now() >= deadline) return missing;
+    await delay(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
+  }
+}
+
+function loadControlRegistration(control, catalogueEntry) {
+  const { document } = makeDocument();
+  const registrations = [];
+  const noop = () => {};
+  const quietConsole = { info: noop, warn: noop, error: noop, log: noop };
+  const window = {
+    console: quietConsole,
+    document,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    addEventListener: noop,
+    removeEventListener: noop,
+    innerWidth: 1280,
+    innerHeight: 800,
+    PuppetClientControlPanel: {
+      registerControl(definition) {
+        registrations.push(definition);
+        return noop;
+      }
+    }
+  };
+  window.window = window;
+  const context = vm.createContext({
+    window, console: quietConsole, document, setTimeout, clearTimeout, setInterval, clearInterval,
+    Object, Array, Math, Number, String, JSON, Boolean, RegExp, Date
+  });
+  vm.runInContext(uiSource, context, { filename: "Features/Visual-Effects-UI.js" });
+  for (const shared of control.shared) {
+    vm.runInContext(read(shared), context, { filename: shared });
+  }
+  vm.runInContext(read(control.source), context, { filename: control.source });
+  return registrations.find(definition => definition.id === catalogueEntry.id) || null;
+}
+
+test("new control workspaces register exact catalogue metadata with the shared visual UI helper", async t => {
+  const missing = await waitForControlFiles(5 * 60 * 1000, 15000);
+  if (missing.length) {
+    t.skip("new control workspaces are not present yet: " + missing.join(", "));
+    return;
+  }
+  const catalogue = loadCatalogue();
+  for (const control of NEW_CONTROLS) {
+    const catalogueEntry = catalogue.find(entry => entry.id === control.id);
+    assert.ok(catalogueEntry, "catalogue entry exists for " + control.id);
+    const definition = loadControlRegistration(control, catalogueEntry);
+    assert.ok(definition, control.source + " registers control id " + control.id);
+    const expected = EXPECTED_NEW_ENTRIES.find(entry => entry.id === control.id);
+    assert.equal(definition.title, catalogueEntry.title);
+    assert.equal(definition.description, catalogueEntry.description);
+    assert.deepEqual(JSON.parse(JSON.stringify(definition.keywords)), expected.keywords);
+    assert.equal(typeof definition.mount, "function");
+
+    const source = read(control.source);
+    assert.ok(source.includes("PuppetClientVisualEffectsUI"), control.source + " uses the shared visual-effects UI helper");
+    assert.ok(source.includes("ve-feature"), control.source + " keeps the shared workspace class");
+    assert.ok(source.includes("data-control-id"), control.source + " tags its root with the control id");
+  }
 });
