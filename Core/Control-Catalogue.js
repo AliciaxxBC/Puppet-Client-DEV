@@ -123,6 +123,12 @@
       title: "Position Controller",
       description: "Set poses or lock the Puppet's position.",
       keywords: ["position", "pose", "stance", "kneel", "stand", "upper body", "lower body", "arms", "legs", "all fours", "lock", "position lock"]
+    },
+    {
+      id: "interface-control",
+      title: "Interface Control",
+      description: "Block the Puppet from leaving, opening the wardrobe or selecting players.",
+      keywords: ["interface", "control", "block", "leaving", "exit", "door", "room", "wardrobe", "clothes", "player", "interaction", "select", "self"]
     }
   ];
 

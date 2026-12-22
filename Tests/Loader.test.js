@@ -33,7 +33,8 @@ const allowedPaths = [
   "dist/Puppet-Client.control-words.js",
   "dist/Puppet-Client.control-text-overlay.js",
   "dist/Puppet-Client.control-orgasm-controller.js",
-  "dist/Puppet-Client.control-position-controller.js"
+  "dist/Puppet-Client.control-position-controller.js",
+  "dist/Puppet-Client.control-interface-control.js"
 ];
 const optionalPaths = allowedPaths.slice(3);
 const requiredPaths = allowedPaths.slice(0, 3);
@@ -778,11 +779,11 @@ test("a newer build with added, renamed and removed control bundles starts and l
 
 test("manifest bundle paths are restricted to the required core bundles and safe optional bundles", async () => {
   const cases = [
-    { name: "unrelated optional file", mutate: value => { value.bundles.push({ order: 19, path: "dist/Puppet-Client.other.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 19/ },
-    { name: "traversal path", mutate: value => { value.bundles.push({ order: 19, path: "dist/Puppet-Client.control-../evil.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 19/ },
-    { name: "absolute URL", mutate: value => { value.bundles.push({ order: 19, path: "https://example.invalid/Puppet-Client.control-evil.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 19/ },
-    { name: "uppercase control id", mutate: value => { value.bundles.push({ order: 19, path: "dist/Puppet-Client.control-Evil.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 19/ },
-    { name: "injected runtime bundle", mutate: value => { value.bundles.push({ order: 19, path: "dist/Puppet-Client.runtime-3.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 19/ },
+    { name: "unrelated optional file", mutate: value => { value.bundles.push({ order: 20, path: "dist/Puppet-Client.other.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 20/ },
+    { name: "traversal path", mutate: value => { value.bundles.push({ order: 20, path: "dist/Puppet-Client.control-../evil.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 20/ },
+    { name: "absolute URL", mutate: value => { value.bundles.push({ order: 20, path: "https://example.invalid/Puppet-Client.control-evil.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 20/ },
+    { name: "uppercase control id", mutate: value => { value.bundles.push({ order: 20, path: "dist/Puppet-Client.control-Evil.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 20/ },
+    { name: "injected runtime bundle", mutate: value => { value.bundles.push({ order: 20, path: "dist/Puppet-Client.runtime-3.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 20/ },
     { name: "swapped required bundles", mutate: value => { const swap = value.bundles[1].path; value.bundles[1].path = value.bundles[2].path; value.bundles[2].path = swap; }, pattern: /not allowed at position 2/ },
     { name: "missing required bundle", mutate: value => { value.bundles.shift(); value.bundles.forEach((entry, index) => { entry.order = index + 1; }); }, pattern: /not allowed at position 1/ },
     { name: "missing branding bundle", mutate: value => { value.bundles.splice(3, 1); value.bundles.forEach((entry, index) => { entry.order = index + 1; }); }, pattern: /required branding bundle/ }
@@ -1336,7 +1337,7 @@ test("legacy loadOptionalBundles loads branding and every control exactly once a
     assert.equal(first.loaded, true);
     assert.equal(second.loaded, true);
     assert.deepEqual([...first.paths].sort(), [...optionalPaths].sort());
-    assert.equal(state.executed, 18);
+    assert.equal(state.executed, 19);
     assert.equal(state.optionalStatus, "loaded");
     for (const optionalPath of optionalPaths) {
       assert.equal(env.requests.filter(url => url === rawBase + "/" + REF + "/" + optionalPath).length, 1, "one request for " + optionalPath);
@@ -1347,7 +1348,7 @@ test("legacy loadOptionalBundles loads branding and every control exactly once a
     const third = await runtime.loadOptionalBundles();
     assert.equal(third.loaded, true);
     assert.equal(env.requests.length, before);
-    assert.equal(state.executed, 18);
+    assert.equal(state.executed, 19);
   } finally {
     stopRuntime(env.sandbox);
   }
@@ -1369,7 +1370,7 @@ test("legacy loadOptionalBundles allows retry after a missing control and report
     env.missingPaths.delete(controlPaths.type);
     const retried = await runtime.loadOptionalBundles();
     assert.equal(retried.loaded, true);
-    assert.equal(state.executed, 18);
+    assert.equal(state.executed, 19);
     assert.equal(env.executionOrder.filter(item => item === controlPaths.type).length, 1);
     assert.equal(env.executionOrder.filter(item => item === controlPaths.luck).length, 1, "previously loaded controls are not executed twice");
   } finally {

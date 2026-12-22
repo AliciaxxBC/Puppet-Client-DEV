@@ -119,7 +119,8 @@ function loadUi() {
 const EXPECTED_IDS = [
   "speech-controls", "luck", "sedate", "blindness", "distortion", "tunnel-vision",
   "input-scrambler", "chat-scrambler", "text-pulses",
-  "type", "words", "text-overlay", "orgasm-controller", "position-controller"
+  "type", "words", "text-overlay", "orgasm-controller", "position-controller",
+  "interface-control"
 ];
 
 const EXPECTED_NEW_ENTRIES = [

@@ -176,6 +176,10 @@
         (typeof data.permissionMode === "string" && data.permissionMode !== "none");
     }
     if (controlId === "position-controller") return data.lockEnabled === true;
+    if (controlId === "interface-control") {
+      return data.blockLeaving === true || data.blockWardrobe === true ||
+        data.blockPlayerInteraction === true;
+    }
     return action === "set";
   }
 

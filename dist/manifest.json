@@ -1,8 +1,8 @@
 {
   "manifestVersion": 2,
   "channel": "main",
-  "version": "0.27.0",
-  "buildId": "6cda7db178c22a3a",
+  "version": "0.28.0",
+  "buildId": "278fc623716592c3",
   "minLoaderVersion": "0.22.0",
   "runtimeContract": 1,
   "protocolVersion": "PUPPET/1",
@@ -16,14 +16,14 @@
     {
       "order": 2,
       "path": "dist/Puppet-Client.runtime-1.js",
-      "bytes": 236296,
-      "sha256": "5243c09e991a4c99ce9b92b0dfe86f6a4a342969617b952fc350f81e3b16fd94"
+      "bytes": 236532,
+      "sha256": "b3db7ea6d5941fc34f6e5f2b1ad8bece8d1f6bfa11c8a4d67b2b6cd4eccc68dd"
     },
     {
       "order": 3,
       "path": "dist/Puppet-Client.runtime-2.js",
-      "bytes": 449559,
-      "sha256": "c7ee010465d9d20f554b568a4386a50ca229b2aad2cef4feac460e353e9d88bd"
+      "bytes": 464779,
+      "sha256": "f9e2643c8e62350a895e23ff856e0f727ec610dd9d57ac6143dd4c6b7ef2a052"
     },
     {
       "order": 4,
@@ -114,6 +114,12 @@
       "path": "dist/Puppet-Client.control-position-controller.js",
       "bytes": 53233,
       "sha256": "9029441497cbb5e825b51bfacee1c23a79fb2c18cf5cedbd15fb0b5170876fa8"
+    },
+    {
+      "order": 19,
+      "path": "dist/Puppet-Client.control-interface-control.js",
+      "bytes": 13748,
+      "sha256": "533ee65beb2ed8739d5c353bcee36cbac38f0a57dcd1e0b14dc9da9355c11407"
     }
   ],
   "assets": [

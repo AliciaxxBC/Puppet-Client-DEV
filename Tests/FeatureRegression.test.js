@@ -23,7 +23,8 @@ const EXECUTORS = [
   ["Features/Executors/Words.js", "words"],
   ["Features/Executors/Speech-Controls.js", "speech-controls"],
   ["Features/Executors/Text-Overlay.js", "text-overlay"],
-  ["Features/Executors/Position-Controller.js", "position-controller"]
+  ["Features/Executors/Position-Controller.js", "position-controller"],
+  ["Features/Executors/Interface-Control.js", "interface-control"]
 ];
 
 const CONTROLS = [
@@ -39,7 +40,8 @@ const CONTROLS = [
   ["Features/Controls/Words.js", "words", "Words"],
   ["Features/Controls/Speech-Controls.js", "speech-controls", "Speech Controls"],
   ["Features/Controls/Text-Overlay.js", "text-overlay", "Text Overlay"],
-  ["Features/Controls/Position-Controller.js", "position-controller", "Position Controller"]
+  ["Features/Controls/Position-Controller.js", "position-controller", "Position Controller"],
+  ["Features/Controls/Interface-Control.js", "interface-control", "Interface Control"]
 ];
 
 test("every built feature module exists and is covered by a regression test file", () => {
@@ -80,7 +82,7 @@ test("a missing SDK dependency fails only the affected executor inside the compo
     const puppet = { registerCommand: () => () => {} };
     let results = [];
     assert.doesNotThrow(() => { results = window.PuppetClientPuppetFeatures.compose(puppet); }, file);
-    const needsMissingDependency = ["luck", "sedate", "words", "speech-controls", "text-overlay", "distortion", "tunnel-vision"].includes(id);
+    const needsMissingDependency = ["luck", "sedate", "words", "speech-controls", "text-overlay", "distortion", "tunnel-vision", "interface-control"].includes(id);
     if (needsMissingDependency) {
       if (results.length) {
         assert.equal(results[0].id, id);
@@ -120,7 +122,8 @@ test("all registered feature controls preserve their catalogue ids and registrat
     }
     if (file.endsWith("Controls/Distortion.js") || file.endsWith("Controls/Tunnel-Vision.js") ||
         file.endsWith("Controls/Input-Scrambler.js") || file.endsWith("Controls/Chat-Scrambler.js") ||
-        file.endsWith("Controls/Text-Pulses.js")) {
+        file.endsWith("Controls/Text-Pulses.js") ||
+        file.endsWith("Controls/Interface-Control.js")) {
       window.document = window.document || {
         createElement() {
           return { style: {}, className: "", id: "", textContent: "", children: [], setAttribute() {}, append() {}, appendChild() {}, remove() {}, addEventListener() {}, removeEventListener() {} };
@@ -134,6 +137,7 @@ test("all registered feature controls preserve their catalogue ids and registrat
       vm.runInContext(fs.readFileSync(path.join(root, "Features/Input-Scrambler-Shared.js"), "utf8"), context, { filename: "Features/Input-Scrambler-Shared.js" });
       vm.runInContext(fs.readFileSync(path.join(root, "Features/Chat-Scrambler-Shared.js"), "utf8"), context, { filename: "Features/Chat-Scrambler-Shared.js" });
       vm.runInContext(fs.readFileSync(path.join(root, "Features/Text-Pulses-Shared.js"), "utf8"), context, { filename: "Features/Text-Pulses-Shared.js" });
+      vm.runInContext(fs.readFileSync(path.join(root, "Features/Interface-Control-Shared.js"), "utf8"), context, { filename: "Features/Interface-Control-Shared.js" });
     }
     vm.runInContext(fs.readFileSync(path.join(root, file), "utf8"), context, { filename: file });
     assert.equal(registrations.length > 0, true, file + " did not register a control");

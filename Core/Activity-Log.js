@@ -288,7 +288,8 @@
       ["chat-scrambler", "Chat Scrambler"],
       ["text-pulses", "Text Pulses"],
       ["type", "Type"],
-      ["words", "Words"]
+      ["words", "Words"],
+      ["interface-control", "Interface Control"]
     ]) {
       if (key === prefix || key.startsWith(prefix + ".") || key.startsWith(prefix + "-")) return label;
     }

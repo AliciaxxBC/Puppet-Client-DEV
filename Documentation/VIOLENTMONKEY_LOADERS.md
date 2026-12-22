@@ -26,12 +26,12 @@ Install the separate Development userscript from the Development repository:
 ## Loader versions and compatibility
 
 - Stable file: `Puppet-Client.user.js` (loader 0.18.0, untouched by DEV work).
-- Development file: `Puppet-Client-DEV.user.js` (loader 0.23.0, userscript `@version` 0.27.0 follows the application version).
+- Development file: `Puppet-Client-DEV.user.js` (loader 0.23.0, userscript `@version` 0.28.0 follows the application version).
 - DEV manifest: format version 2, minimum loader version 0.22.0, runtime contract 1, protocol `PUPPET/1`.
 - Loader 0.23.0 derives the optional bundle list and the `loadControl(id)` map from the validated manifest. Only the three required startup bundle paths and the safe optional-bundle path pattern are fixed in the loader. Adding, removing or renaming a control bundle therefore changes `scripts/build-config.js` and the generated manifest only; it does not change `LOADER_VERSION`, `minLoaderVersion` or the userscript.
-- The minimum loader version stays `0.22.0` for release 0.27.0 because installed loader 0.22.0 can still consume the unchanged 18-bundle manifest. Do not raise it on ordinary application releases; raise it only when an older loader genuinely cannot consume the new manifest.
+- The minimum loader version stays `0.22.0` for release 0.28.0 because installed loader 0.22.0 derives optional bundles from the validated manifest and can consume the current 19-bundle manifest. Do not raise it on ordinary application releases; raise it only when an older loader genuinely cannot consume the new manifest.
 - `@grant none`, `@run-at document-end`, `@inject-into page`, `@noframes`.
-- `@downloadURL` and `@updateURL` both target the main-branch installer. Userscript-manager auto-updates replace the installed DEV userscript in place; users do not uninstall or reinstall it. An older DEV loader (for example 0.21.0, which expects the previous 18-bundle list with the removed controls) that reaches the current manifest fails closed with a minimum-loader incompatibility error (category `incompatible-loader`) and executes nothing until Violentmonkey updates the userscript. Loader 0.22.0 already accepts the current manifest and needs no compatibility update for release 0.27.0.
+- `@downloadURL` and `@updateURL` both target the main-branch installer. Userscript-manager auto-updates replace the installed DEV userscript in place; users do not uninstall or reinstall it. An older DEV loader (for example 0.21.0, which expects the previous 18-bundle list with the removed controls) that reaches the current manifest fails closed with a minimum-loader incompatibility error (category `incompatible-loader`) and executes nothing until Violentmonkey updates the userscript. Loader 0.22.0 already accepts the current manifest and needs no compatibility update for release 0.28.0.
 - No third-party `@require`; Mod SDK 1.2.0 is bundled and loaded first.
 - Exactly one branch selector: `CHANNEL = "main"`.
 - A page-session guard stops a duplicate loader or application from starting twice.
@@ -89,7 +89,7 @@ Execution uses nonce-authorised inline script when a page CSP nonce exists, then
 
 ## Publishing and deployment
 
-- `npm run build:bundles` validates `scripts/build-config.js`, refuses stale files in `dist/`, minifies all 18 bundles with esbuild (`scripts/optimise.js`), copies the exact `puppetlogo.png` asset, writes files atomically and emits deterministic manifest v2 (version, build ID, minimum loader, runtime contract, protocol, per-bundle and per-asset size/SHA-256).
+- `npm run build:bundles` validates `scripts/build-config.js`, refuses stale files in `dist/`, minifies all 19 bundles with esbuild (`scripts/optimise.js`), copies the exact `puppetlogo.png` asset, writes files atomically and emits deterministic manifest v2 (version, build ID, minimum loader, runtime contract, protocol, per-bundle and per-asset size/SHA-256).
 - GitHub Actions runs `npm ci`, rebuilds `dist/` and runs `git diff --exit-code -- dist`, then the full test suite.
 - GitHub raw content for the pinned commit is the single hosting mechanism. To publish: change source, run `npm run build:bundles`, commit source and regenerated `dist/` including the asset, and push to `main`. Existing installations pick up the manifest/bundles on the next page load; ordinary application releases and control-bundle changes do not change `LOADER_VERSION` or `minLoaderVersion`. Only a genuine loader capability or security change bumps `LOADER_VERSION`, the userscript `@version` with `package.json`, and (when older loaders cannot consume the new manifest) `minLoaderVersion`; Violentmonkey then delivers the repaired loader through `@updateURL`.
 - Roll back with a revert or corrective release on `main`; account data is never erased by a rollback.
