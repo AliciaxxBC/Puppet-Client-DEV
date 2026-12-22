@@ -1,15 +1,15 @@
 # Release and rollback procedure
 
-The release model is one permanent userscript on `main` plus four verified bundles and a manifest served from the same pinned commit.
+The release model is one permanent DEV userscript on `main` plus verified bundles and a manifest served from the same pinned commit.
 
 ## Before merging
 
 1. Start from the latest `main` and work on a feature branch (for example `update-resilience`).
 2. For every stage: edit sources, update tests, run `npm run build:bundles`, run `npm test`, inspect the full diff, update `PROGRESS.md`/`AI_STATE.txt` when architecture or state changes, commit and push the branch.
 3. Confirm the working tree is clean except intended changes.
-4. Confirm the single userscript location: only `Puppet-Client.user.js` at the repository root.
-5. Confirm `Puppet-Client.user.js` `@version` matches `package.json`; `LOADER_VERSION` is independent and only changes when the bootstrap changes.
-6. Confirm `minLoaderVersion` in `scripts/build-config.js` is still compatible with existing installations unless a loader update is genuinely required.
+4. Confirm the DEV userscript location: `Puppet-Client-DEV.user.js` at the repository root; the Stable `Puppet-Client.user.js` stays untouched in this repository.
+5. Confirm `Puppet-Client-DEV.user.js` `@version` matches `package.json`; `LOADER_VERSION` is independent and only changes when the loader bootstrap changes.
+6. Confirm `MIN_LOADER_VERSION` in `scripts/build-config.js` is still compatible with existing installations. Do not raise it for ordinary application releases or control-bundle changes; raise it only when an older loader genuinely cannot consume the new manifest.
 
 ## Verification commands
 
@@ -17,7 +17,7 @@ The release model is one permanent userscript on `main` plus four verified bundl
 npm run build:bundles
 git diff --exit-code -- dist
 npm test
-node --check Puppet-Client.user.js
+node --check Puppet-Client-DEV.user.js
 git diff --stat main...HEAD
 git log --oneline main..HEAD
 ```
@@ -27,7 +27,7 @@ The CI workflow `.github/workflows/bond-engine.yml` performs the same build, `gi
 ## Release checklist
 
 - [ ] All stage commits pushed to the working branch.
-- [ ] Full test suite passes (current expectation: 209 tests).
+- [ ] Full test suite passes (current expectation: 566 tests across 54 test files).
 - [ ] Build succeeds and `dist/` matches source exactly.
 - [ ] `dist/manifest.json` has the intended version, build ID, `minLoaderVersion`, `runtimeContract`, `protocolVersion`, 18 ordered bundles, byte sizes and SHA-256 hashes.
 - [ ] No stale extra file exists in `dist/` (the build refuses to run if one is present).
@@ -45,8 +45,8 @@ The CI workflow `.github/workflows/bond-engine.yml` performs the same build, `gi
 3. Merge into `main` and push.
 4. Record the final `main` commit SHA.
 5. Verify published files from that exact commit, not from a branch or older cache:
-   - `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client/main/Puppet-Client.user.js`
-   - `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client/main/dist/manifest.json`
+   - `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/Puppet-Client-DEV.user.js`
+   - `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/dist/manifest.json`
    - all 18 `dist/Puppet-Client.*.js` bundles.
 6. Download each published file and compare SHA-256/bytes with the committed files and with the manifest.
 7. Confirm the manifest build ID equals the SHA-256 of the `path:sha256` lines, truncated to 16 hex characters.

@@ -4,6 +4,11 @@ const path = require("node:path");
 
 const MANIFEST_VERSION = 2;
 const CHANNEL = "main";
+// Minimum loader that can consume this manifest shape. Keep 0.22.0 while the
+// current 18-bundle manifest stays consumable by loader 0.22.0; raise it only
+// when an older loader genuinely cannot validate a changed manifest, never for
+// ordinary application releases. Loader 0.23.0+ derives optional bundle paths
+// and control ids from the validated manifest.
 const MIN_LOADER_VERSION = "0.22.0";
 const RUNTIME_CONTRACT_VERSION = 1;
 const PROTOCOL_VERSION = "PUPPET/1";

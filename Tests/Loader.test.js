@@ -63,27 +63,11 @@ function sha256(buffer) {
   return crypto.createHash("sha256").update(buffer).digest("hex");
 }
 
-function readConstantArray(source, name) {
-  const start = source.indexOf("const " + name + "=");
-  assert.notEqual(start, -1, "loader constant must exist: " + name);
-  const arrayStart = source.indexOf("[", start);
-  const arrayEnd = source.indexOf("];", arrayStart);
-  return JSON.parse(source.slice(arrayStart, arrayEnd + 1));
-}
-
-function readControlMap(source) {
-  const start = source.indexOf("const CONTROL_BUNDLES=");
-  assert.notEqual(start, -1, "loader control map must exist");
-  const objectStart = source.indexOf("{", start);
-  const objectEnd = source.indexOf("};", objectStart);
-  return JSON.parse(source.slice(objectStart, objectEnd + 1));
-}
-
 function makeAssetBytes(label = "asset") {
   return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...Buffer.from("puppetlogo-" + label, "utf8")]);
 }
 
-test("the DEV permanent loader advertises the expected metadata and manifest v2 allow-lists", () => {
+test("the DEV permanent loader advertises the expected metadata and manifest v2 bundle rules", () => {
   assert.doesNotThrow(() => new vm.Script(devSource, { filename: "Puppet-Client-DEV.user.js" }));
   assert.match(devSource, /^\/\/ ==UserScript==/);
   assert.equal(devSource.includes("// @name         Puppet Client DEV"), true);
@@ -95,18 +79,28 @@ test("the DEV permanent loader advertises the expected metadata and manifest v2 
   assert.equal(devSource.includes('const REPOSITORY="AliciaxxBC/Puppet-Client-DEV";'), true);
   assert.equal(devSource.includes('const CHANNEL="main";'), true);
   assert.equal(devSource.includes('const PREFIX="[Puppet Client DEV]";'), true);
-  assert.equal(devSource.includes('const LOADER_VERSION="0.22.0";'), true);
+  assert.equal(devSource.includes('const LOADER_VERSION="0.23.0";'), true);
   assert.equal(devSource.includes('const MANIFEST_VERSION=2;'), true);
   assert.equal(devSource.includes('const MANIFEST_PATH="dist/manifest.json"'), true);
   assert.equal(devSource.includes('const CACHE_NAME="puppet-client-v2"'), true);
   assert.equal(/AliciaxxBC\/Puppet-Client(?!-DEV)/.test(devSource), false, "DEV loader must not reference the Stable repository");
-  assert.deepEqual(readConstantArray(devSource, "ALLOWED_BUNDLES"), allowedPaths);
-  assert.deepEqual(readConstantArray(devSource, "OPTIONAL_BUNDLES"), optionalPaths);
-  assert.deepEqual(readConstantArray(devSource, "ALLOWED_ASSETS"), [assetPath]);
-  assert.deepEqual(readControlMap(devSource), controlPaths);
+  assert.equal(devSource.includes('const REQUIRED_BUNDLES=["dist/Puppet-Client.bootstrap.js","dist/Puppet-Client.runtime-1.js","dist/Puppet-Client.runtime-2.js"];'), true);
+  assert.equal(devSource.includes("const OPTIONAL_BUNDLE_PATTERN="), true);
+  assert.equal(devSource.includes("const CONTROL_BUNDLE_PATTERN="), true);
+  assert.equal(devSource.includes("let ALLOWED_BUNDLES=[];"), true);
+  assert.equal(devSource.includes("let OPTIONAL_BUNDLES=[];"), true);
+  assert.equal(devSource.includes("let CONTROL_BUNDLES={};"), true);
+  assert.equal(devSource.includes('const ALLOWED_ASSETS=["dist/puppetlogo.png"];'), true);
+  for (const controlId of Object.keys(controlPaths)) {
+    assert.equal(devSource.includes("control-" + controlId), false, "loader must not hardcode control bundle " + controlId);
+  }
   assert.equal(devSource.includes("LOADER_VERSION"), true);
   assert.equal(devSource.includes("validateManifest"), true);
-  assert.equal(devSource.includes("entry.path!==ALLOWED_BUNDLES[index]"), true, "manifest cannot redirect to arbitrary URLs");
+  assert.equal(devSource.includes("entry.path!==REQUIRED_BUNDLES[index]"), true, "required core bundles stay in fixed order");
+  assert.equal(devSource.includes("OPTIONAL_BUNDLE_PATTERN.test(entry.path)"), true, "optional bundles must match the safe path pattern");
+  assert.equal(devSource.includes('API_URL+"?puppetFresh="+Date.now()'), true, "ref lookup must bypass shared-cache delay");
+  const versionParts = packageJson.version.split(".").map(Number);
+  assert.ok(versionParts[0] > 0 || versionParts[1] > 26 || (versionParts[1] === 26 && versionParts[2] > 0), "userscript version must be newer than 0.26.0 so userscript managers offer the repaired loader");
   assert.equal(devSource.includes("SHA-256 integrity verification"), true);
   assert.equal(devSource.includes("verifyBundleSource"), true);
   assert.equal(devSource.includes("verifyAssetBytes"), true);
@@ -230,8 +224,8 @@ function makeBundles(label, overrides = {}) {
   return bundles;
 }
 
-function makeManifest(version, bundles, assetBytes, mutate) {
-  const entries = allowedPaths.map((bundlePath, index) => {
+function makeManifest(version, bundles, assetBytes, mutate, paths = allowedPaths) {
+  const entries = paths.map((bundlePath, index) => {
     const bytes = Buffer.from(bundles[bundlePath], "utf8");
     return { order: index + 1, path: bundlePath, bytes: bytes.length, sha256: sha256(bytes) };
   });
@@ -318,6 +312,7 @@ function createLoaderEnvironment(options = {}) {
   const {
     manifestValue,
     bundles,
+    bundlePaths = Object.keys(bundles),
     assetBytes = makeAssetBytes("default"),
     rawFailures = 0,
     apiFailure = false,
@@ -349,7 +344,7 @@ function createLoaderEnvironment(options = {}) {
     const cleanUrl = String(url).split("?")[0];
     if (cleanUrl.endsWith("/dist/manifest.json")) return "dist/manifest.json";
     if (cleanUrl.endsWith("/" + assetPath)) return assetPath;
-    for (const bundlePath of allowedPaths) {
+    for (const bundlePath of bundlePaths) {
       if (cleanUrl.endsWith("/" + bundlePath)) return bundlePath;
     }
     return null;
@@ -423,7 +418,7 @@ function createLoaderEnvironment(options = {}) {
           return;
         }
         if (script.textContent) {
-          for (const bundlePath of allowedPaths) {
+          for (const bundlePath of bundlePaths) {
             if (typeof fixtureBundles[bundlePath] === "string" && script.textContent.startsWith(fixtureBundles[bundlePath])) {
               recordExecution(bundlePath);
               return;
@@ -485,7 +480,7 @@ function createLoaderEnvironment(options = {}) {
       createObjectURL(blob) {
         const content = blob && blob.parts && blob.parts[0];
         if (typeof content === "string") {
-          for (const bundlePath of allowedPaths) {
+          for (const bundlePath of bundlePaths) {
             const source = fixtureBundles[bundlePath];
             if (typeof source === "string" && content.startsWith(source)) {
               return rawBase + "/" + ref + "/" + bundlePath;
@@ -553,12 +548,13 @@ test("loader downloads only required bundles with pinned immutable URLs, verifie
     assert.equal(state.error, undefined);
     assert.equal(state.executed, 3);
     assert.equal(state.commit, REF);
-    assert.equal(state.loaderVersion, "0.22.0");
+    assert.equal(state.loaderVersion, "0.23.0");
     assert.equal(state.cacheAvailable, true);
     assert.equal(state.optionalStatus, "idle");
     assert.deepEqual(env.executionOrder, requiredPaths);
     assert.equal(env.requests.some(url => url.includes("branding") || url.includes("control-")), false, "optional bundles must not download during startup");
-    assert.equal(env.requests.some(url => url.includes("puppetFresh=")), false, "pinned immutable URLs must not use cache-busting queries");
+    assert.equal(env.requests.some(url => url.startsWith(rawBase) && url.includes("puppetFresh=")), false, "pinned immutable URLs must not use cache-busting queries");
+    assert.equal(env.requests.some(url => url.startsWith("https://api.github.com/") && url.includes("puppetFresh=")), true, "GitHub ref lookup must be cache-busted");
     assert.equal(env.requests.some(url => url.includes(assetPath)), false, "branding asset must not download during startup");
     assert.equal(env.calls.at(-1).cache, "default");
     const bundleCalls = env.calls.filter(call => optionalPaths.concat(requiredPaths).concat(["dist/manifest.json"]).some(item => call.url.startsWith(rawBase + "/" + REF + "/" + item)));
@@ -742,9 +738,69 @@ test("an unchanged installed loader starts a newer published build without reins
     assert.equal(secondState.executed, 3);
     assert.equal(secondState.manifestCacheHit, false);
     assert.equal(secondEnv.requests.some(url => url.includes("/" + REF2 + "/dist/manifest.json")), true);
-    assert.equal(secondEnv.requests.some(url => url.includes("puppetFresh=")), false);
+    assert.equal(secondEnv.requests.some(url => url.startsWith(rawBase) && url.includes("puppetFresh=")), false, "pinned immutable raw URLs must not use cache-busting queries");
   } finally {
     stopRuntime(secondEnv.sandbox);
+  }
+});
+
+test("a newer build with added, renamed and removed control bundles starts and loads them without a loader change", async () => {
+  const removedPath = controlPaths.type;
+  const futurePath = "dist/Puppet-Client.control-future-feature.js";
+  const futurePaths = allowedPaths.filter(item => item !== removedPath).concat([futurePath]);
+  const bundles = makeBundles("future-controls");
+  delete bundles[removedPath];
+  bundles[futurePath] = `(() => {\n"use strict";\n${UNICODE_COMMENT}// build future control\n${PAD}})();\n`;
+  const assetBytes = makeAssetBytes("future-controls");
+  const manifestValue = makeManifest("0.0.0", bundles, assetBytes, null, futurePaths);
+  const env = createLoaderEnvironment({ manifestValue, bundles, assetBytes });
+  try {
+    const state = await waitForLoader(env.sandbox);
+    assert.equal(state.status, "ready", "manifest-driven bundle list must start without loader edits: " + state.error);
+    assert.equal(state.executed, 3);
+    assert.equal(env.requests.some(url => url.includes("future-feature")), false, "new optional bundle stays lazy during startup");
+    assert.equal(env.requests.some(url => url.includes(removedPath)), false, "removed control bundle is never requested");
+    const runtime = env.sandbox.PuppetClientRuntime;
+    const loaded = await runtime.loadControl("future-feature");
+    assert.equal(loaded.loaded, true);
+    assert.equal(loaded.path, futurePath);
+    assert.equal(env.executionOrder.filter(item => item === futurePath).length, 1);
+    assert.equal(env.requests.filter(url => url.includes(futurePath)).length, 1);
+    await assert.rejects(runtime.loadControl("type"), /Unknown control module/);
+    const allOptional = await runtime.loadOptionalBundles();
+    assert.equal(allOptional.loaded, true);
+    assert.deepEqual([...allOptional.paths].sort(), [...futurePaths.slice(3)].sort());
+    assert.equal(state.executed, futurePaths.length);
+  } finally {
+    stopRuntime(env.sandbox);
+  }
+});
+
+test("manifest bundle paths are restricted to the required core bundles and safe optional bundles", async () => {
+  const cases = [
+    { name: "unrelated optional file", mutate: value => { value.bundles.push({ order: 19, path: "dist/Puppet-Client.other.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 19/ },
+    { name: "traversal path", mutate: value => { value.bundles.push({ order: 19, path: "dist/Puppet-Client.control-../evil.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 19/ },
+    { name: "absolute URL", mutate: value => { value.bundles.push({ order: 19, path: "https://example.invalid/Puppet-Client.control-evil.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 19/ },
+    { name: "uppercase control id", mutate: value => { value.bundles.push({ order: 19, path: "dist/Puppet-Client.control-Evil.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 19/ },
+    { name: "injected runtime bundle", mutate: value => { value.bundles.push({ order: 19, path: "dist/Puppet-Client.runtime-3.js", bytes: 1000, sha256: "0".repeat(64) }); }, pattern: /not allowed at position 19/ },
+    { name: "swapped required bundles", mutate: value => { const swap = value.bundles[1].path; value.bundles[1].path = value.bundles[2].path; value.bundles[2].path = swap; }, pattern: /not allowed at position 2/ },
+    { name: "missing required bundle", mutate: value => { value.bundles.shift(); value.bundles.forEach((entry, index) => { entry.order = index + 1; }); }, pattern: /not allowed at position 1/ },
+    { name: "missing branding bundle", mutate: value => { value.bundles.splice(3, 1); value.bundles.forEach((entry, index) => { entry.order = index + 1; }); }, pattern: /required branding bundle/ }
+  ];
+  for (const item of cases) {
+    const bundles = makeBundles("restricted-paths");
+    const manifestValue = makeManifest("0.0.0", bundles, makeAssetBytes("restricted-paths"), item.mutate);
+    const env = createLoaderEnvironment({ manifestValue, bundles });
+    try {
+      const state = await waitForLoader(env.sandbox);
+      assert.equal(state.status, "failed", item.name + ": " + JSON.stringify(state));
+      assert.equal(state.failureCategory, "manifest", item.name);
+      assert.match(state.error, item.pattern, item.name);
+      assert.equal(state.executed, 0, item.name);
+      assert.deepEqual(env.executionOrder, [], item.name);
+    } finally {
+      stopRuntime(env.sandbox);
+    }
   }
 });
 
@@ -772,7 +828,7 @@ test("unchanged commit and build reuse the validated manifest and verified cache
     assert.equal(secondState.executed, 3);
     assert.deepEqual(secondEnv.executionOrder, requiredPaths);
     assert.equal(secondEnv.requests.length, 1, "only the version-check API call hits the network");
-    assert.match(secondEnv.requests[0], /^https:\/\/api\.github\.com\/repos\/AliciaxxBC\/Puppet-Client-DEV\/git\/ref\/heads\/main$/);
+    assert.match(secondEnv.requests[0], /^https:\/\/api\.github\.com\/repos\/AliciaxxBC\/Puppet-Client-DEV\/git\/ref\/heads\/main\?puppetFresh=\d+$/);
   } finally {
     stopRuntime(secondEnv.sandbox);
   }

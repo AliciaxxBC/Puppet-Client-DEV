@@ -2,7 +2,7 @@
 // @name         Puppet Client DEV
 // @namespace    https://github.com/AliciaxxBC/Puppet-Client-DEV
 // @description  One shared Bondage Club client for Puppeteer/Puppet features. Development build.
-// @version      0.26.0
+// @version      0.27.0
 // @include      /^https:\/\/(?:[a-z0-9-]+\.)*(?:bondageprojects\.elementfx\.com|bondage-europe\.com|bondageeurope\.com|bondageprojects\.com|bondage-asia\.com)(?:\/.*)?$/
 // @exclude      *://*/changelog.html*
 // @run-at       document-end
@@ -25,15 +25,21 @@
   const API_URL="https://api.github.com/repos/"+REPOSITORY+"/git/ref/heads/"+CHANNEL;
   const RAW_BASE="https://raw.githubusercontent.com/"+REPOSITORY;
   const BOOTSTRAP_KEY="__PUPPET_CLIENT_REMOTE_LOADER__";
-  const LOADER_VERSION="0.22.0";
+  const LOADER_VERSION="0.23.0";
   const MANIFEST_PATH="dist/manifest.json";
   const MANIFEST_VERSION=2;
   const RUNTIME_CONTRACT_VERSION=1;
   const PROTOCOL_VERSION="PUPPET/1";
-  const ALLOWED_BUNDLES=["dist/Puppet-Client.bootstrap.js","dist/Puppet-Client.runtime-1.js","dist/Puppet-Client.runtime-2.js","dist/Puppet-Client.branding.js","dist/Puppet-Client.control-speech-controls.js","dist/Puppet-Client.control-luck.js","dist/Puppet-Client.control-sedate.js","dist/Puppet-Client.control-blindness.js","dist/Puppet-Client.control-distortion.js","dist/Puppet-Client.control-tunnel-vision.js","dist/Puppet-Client.control-input-scrambler.js","dist/Puppet-Client.control-chat-scrambler.js","dist/Puppet-Client.control-text-pulses.js","dist/Puppet-Client.control-type.js","dist/Puppet-Client.control-words.js","dist/Puppet-Client.control-text-overlay.js","dist/Puppet-Client.control-orgasm-controller.js","dist/Puppet-Client.control-position-controller.js"];
-  const OPTIONAL_BUNDLES=["dist/Puppet-Client.branding.js","dist/Puppet-Client.control-speech-controls.js","dist/Puppet-Client.control-luck.js","dist/Puppet-Client.control-sedate.js","dist/Puppet-Client.control-blindness.js","dist/Puppet-Client.control-distortion.js","dist/Puppet-Client.control-tunnel-vision.js","dist/Puppet-Client.control-input-scrambler.js","dist/Puppet-Client.control-chat-scrambler.js","dist/Puppet-Client.control-text-pulses.js","dist/Puppet-Client.control-type.js","dist/Puppet-Client.control-words.js","dist/Puppet-Client.control-text-overlay.js","dist/Puppet-Client.control-orgasm-controller.js","dist/Puppet-Client.control-position-controller.js"];
+  // Bundle paths come from the validated manifest so new builds can add, remove
+  // or rename optional control bundles without a loader update. Only the core
+  // startup bundles are fixed here.
+  const REQUIRED_BUNDLES=["dist/Puppet-Client.bootstrap.js","dist/Puppet-Client.runtime-1.js","dist/Puppet-Client.runtime-2.js"];
+  const OPTIONAL_BUNDLE_PATTERN=/^dist\/Puppet-Client\.(?:branding|control-[a-z0-9][a-z0-9-]*)\.js$/;
+  const CONTROL_BUNDLE_PATTERN=/^dist\/Puppet-Client\.control-([a-z0-9][a-z0-9-]*)\.js$/;
+  let ALLOWED_BUNDLES=[];
+  let OPTIONAL_BUNDLES=[];
   const BRANDING_BUNDLE="dist/Puppet-Client.branding.js";
-  const CONTROL_BUNDLES={"speech-controls":"dist/Puppet-Client.control-speech-controls.js","luck":"dist/Puppet-Client.control-luck.js","sedate":"dist/Puppet-Client.control-sedate.js","blindness":"dist/Puppet-Client.control-blindness.js","distortion":"dist/Puppet-Client.control-distortion.js","tunnel-vision":"dist/Puppet-Client.control-tunnel-vision.js","input-scrambler":"dist/Puppet-Client.control-input-scrambler.js","chat-scrambler":"dist/Puppet-Client.control-chat-scrambler.js","text-pulses":"dist/Puppet-Client.control-text-pulses.js","type":"dist/Puppet-Client.control-type.js","words":"dist/Puppet-Client.control-words.js","text-overlay":"dist/Puppet-Client.control-text-overlay.js","orgasm-controller":"dist/Puppet-Client.control-orgasm-controller.js","position-controller":"dist/Puppet-Client.control-position-controller.js"};
+  let CONTROL_BUNDLES={};
   const ALLOWED_ASSETS=["dist/puppetlogo.png"];
   const ASSET_MIME={"dist/puppetlogo.png":"image/png"};
   const CACHE_NAME="puppet-client-v2";
@@ -138,7 +144,7 @@
 
   async function resolveChannelCommit(){
     try{
-      return await fetchWithRetry(API_URL,async response=>{
+      return await fetchWithRetry(API_URL+"?puppetFresh="+Date.now(),async response=>{
         const data=await response.json();
         const sha=data&&data.object&&data.object.sha;
         if(typeof sha!=="string"||!/^[0-9a-f]{40}$/i.test(sha))throw loaderError("network","GitHub main ref response did not contain a commit SHA.");
@@ -181,21 +187,32 @@
     if(compareVersions(current,minimum)<0)throw loaderError("incompatible-loader","This installed Puppet Client loader v"+LOADER_VERSION+" is older than the minimum compatible loader v"+value.minLoaderVersion+". Update the one-time userscript.");
     if(value.runtimeContract!==undefined&&value.runtimeContract!==RUNTIME_CONTRACT_VERSION)throw loaderError("incompatible-runtime","Build manifest requires runtime contract "+String(value.runtimeContract)+", but loader v"+LOADER_VERSION+" supports contract "+RUNTIME_CONTRACT_VERSION+".");
     if(value.protocolVersion!==undefined&&value.protocolVersion!==PROTOCOL_VERSION)throw loaderError("protocol","Build manifest requires protocol "+String(value.protocolVersion)+", but loader v"+LOADER_VERSION+" supports "+PROTOCOL_VERSION+".");
-    if(!Array.isArray(value.bundles)||value.bundles.length!==ALLOWED_BUNDLES.length)throw loaderError("manifest","Build manifest does not list the required Puppet Client bundles.");
+    if(!Array.isArray(value.bundles)||value.bundles.length<REQUIRED_BUNDLES.length)throw loaderError("manifest","Build manifest does not list the required Puppet Client bundles.");
     const seen=new Set();
+    const optionalBundles=[];
+    const controlBundles=Object.create(null);
     value.bundles.forEach((entry,index)=>{
       if(!entry||typeof entry!=="object"||Array.isArray(entry))throw loaderError("manifest","Build manifest contains an invalid bundle entry.");
       const allowedBundleKeys=["order","path","bytes","sha256"];
       for(const key of Object.keys(entry)){
         if(!allowedBundleKeys.includes(key))throw loaderError("manifest","Build manifest bundle "+String(entry.path)+" contains an unexpected field: "+key+".");
       }
-      if(entry.path!==ALLOWED_BUNDLES[index])throw loaderError("manifest","Build manifest bundle "+String(entry.path)+" is not allowed at position "+(index+1)+".");
+      if(typeof entry.path!=="string")throw loaderError("manifest","Build manifest contains an invalid bundle path.");
       if(seen.has(entry.path))throw loaderError("manifest","Build manifest lists bundle "+entry.path+" more than once.");
       seen.add(entry.path);
+      if(index<REQUIRED_BUNDLES.length){
+        if(entry.path!==REQUIRED_BUNDLES[index])throw loaderError("manifest","Build manifest bundle "+entry.path+" is not allowed at position "+(index+1)+".");
+      }else{
+        if(!OPTIONAL_BUNDLE_PATTERN.test(entry.path))throw loaderError("manifest","Build manifest bundle "+entry.path+" is not allowed at position "+(index+1)+".");
+        optionalBundles.push(entry.path);
+        const control=CONTROL_BUNDLE_PATTERN.exec(entry.path);
+        if(control)controlBundles[control[1]]=entry.path;
+      }
       if(entry.order!==index+1)throw loaderError("manifest","Build manifest bundle order is invalid for "+entry.path+".");
       if(!Number.isInteger(entry.bytes)||entry.bytes<=0)throw loaderError("manifest","Build manifest has an invalid size for "+entry.path+".");
       if(typeof entry.sha256!=="string"||!/^[0-9a-f]{64}$/i.test(entry.sha256))throw loaderError("manifest","Build manifest has no valid SHA-256 for "+entry.path+".");
     });
+    if(!seen.has(BRANDING_BUNDLE))throw loaderError("manifest","Build manifest does not list the required branding bundle.");
     if(!Array.isArray(value.assets)||value.assets.length!==ALLOWED_ASSETS.length)throw loaderError("manifest","Build manifest does not list the required Puppet Client assets.");
     const seenAssets=new Set();
     value.assets.forEach((entry,index)=>{
@@ -210,6 +227,9 @@
       if(!Number.isInteger(entry.bytes)||entry.bytes<=0)throw loaderError("manifest","Build manifest has an invalid size for "+entry.path+".");
       if(typeof entry.sha256!=="string"||!/^[0-9a-f]{64}$/i.test(entry.sha256))throw loaderError("manifest","Build manifest has no valid SHA-256 for "+entry.path+".");
     });
+    ALLOWED_BUNDLES=value.bundles.map(entry=>entry.path);
+    OPTIONAL_BUNDLES=optionalBundles;
+    CONTROL_BUNDLES=controlBundles;
     return value;
   }
 

@@ -6,7 +6,7 @@ Puppet Client is designed to detect, contain and diagnose compatibility failures
 
 | Version | Where it lives | When to change it |
 |---|---|---|
-| Loader version | DEV `0.22.0` — `LOADER_VERSION` in `Puppet-Client-DEV.user.js` (Stable `Puppet-Client.user.js` is untouched at loader `0.18.0`) | Only when the installed userscript needs new loader functionality or a security fix. |
+| Loader version | DEV `0.23.0` — `LOADER_VERSION` in `Puppet-Client-DEV.user.js` (Stable `Puppet-Client.user.js` is untouched at loader `0.18.0`) | Only when the installed userscript needs new loader functionality or a security fix. Never for ordinary application releases or control-bundle changes. |
 | Userscript `@version` | Header of `Puppet-Client-DEV.user.js` (DEV; Stable `Puppet-Client.user.js` untouched) | Together with `package.json` version so userscript managers offer an update. |
 | Application version | `package.json` version → manifest `version` | Every published application release. Does not require a loader reinstall. |
 | Manifest format | `MANIFEST_VERSION` in loader and `scripts/build-config.js` | Only when manifest fields change incompatibly; loader and builder must agree. |
@@ -14,12 +14,12 @@ Puppet Client is designed to detect, contain and diagnose compatibility failures
 | Protocol | `PUPPET/1`, message version `1` in `Transport`, `Puppet-Core`, `Puppeteer-Core`, `Session` | Only for an intentional wire change with a compatibility policy. Do not bump for an app release. |
 | Storage schema | `VERSION` in `Core/Storage.js` | Only for an additive, tested account-data migration. |
 
-The manifest's `minLoaderVersion` is the minimum loader that can consume the new manifest. Existing installations at or above it update automatically. An older loader shows a clear minimum-loader error; it never executes an incompatible release.
+The manifest's `minLoaderVersion` is the minimum loader that can consume the manifest. Existing installations at or above it load new builds automatically. An older loader shows a clear minimum-loader error; it never executes an incompatible release. For release 0.27.0 the minimum stays at `0.22.0`, because installed loader 0.22.0 can still consume the unchanged 18-bundle manifest. Do not raise it on ordinary application releases; raise it only when an older loader genuinely cannot consume the new manifest.
 
 ## Adding or changing a source module
 
 1. Add/edit the file under `Core/`, `UI/` or `Features/`.
-2. Add it to the correct bundle and position in `scripts/build-config.js` (`BUNDLES`). `ALLOWED_BUNDLES` and the loader's hardcoded allow-list stay the exact 18-bundle allow-list; control workspaces go in their own `CONTROL_BUNDLES` entry. Shared visual-effects/input modules (`Features/Visual-Effects-Shared.js`, `Features/Visual-Effects-UI.js`, `Features/Input-Scrambler-Shared.js`, `Features/Chat-Scrambler-Shared.js`, `Features/Text-Pulses-Shared.js`) live in `runtime-2`; each visual/interaction control bundle contains only its workspace.
+2. Add it to the correct bundle and position in `scripts/build-config.js` (`BUNDLES`). `ALLOWED_BUNDLES` and `OPTIONAL_BUNDLES` in the build definition list the bundle paths; control workspaces go in their own `CONTROL_BUNDLES` entry. The loader derives optional bundles and control ids from the validated manifest, so these lists are not hardcoded in the loader. Shared visual-effects/input modules (`Features/Visual-Effects-Shared.js`, `Features/Visual-Effects-UI.js`, `Features/Input-Scrambler-Shared.js`, `Features/Chat-Scrambler-Shared.js`, `Features/Text-Pulses-Shared.js`) live in `runtime-2`; each visual/interaction control bundle contains only its workspace.
 3. Respect load order: `Layers`, `Compatibility`, `Contracts`, `Health`, `Activity-Log`, `Control-State`, `Storage`, `Logo`, `Puppeteer-Core`, `Puppet-Core`, `Transport`, `Bond-Engine`; runtime-2 adds Session, Tethering UI, Puppeteer features, `Control-Catalogue` (before Control-Panel), Control/Logs UI, Puppet features, Speech Rules, shared helpers and executors; `branding.js` holds only `Core/Branding.js`; each `control-*.js` holds one `Features/Controls/*.js` module.
 4. If the module exposes a shared global API, add or update its contract in `Core/Contracts.js`.
 5. Run `npm run build:bundles`, `npm test`, and check `git diff --exit-code -- dist`.
@@ -27,13 +27,16 @@ The manifest's `minLoaderVersion` is the minimum loader that can consume the new
 
 ## Adding a bundle
 
-The loader deliberately uses a hardcoded allow-list so a compromised manifest cannot redirect execution to an arbitrary URL. A new bundle requires changes in both places in the same release:
+The loader hardcodes only the three required startup bundle paths and anchored safe patterns for optional bundles, so a compromised manifest cannot redirect execution to an arbitrary URL. Optional bundles must be `dist/Puppet-Client.branding.js` or `dist/Puppet-Client.control-<id>.js` where `<id>` matches `[a-z0-9][a-z0-9-]*`; the manifest must list the three required startup bundles first and in order and must include the branding bundle.
 
-1. `ALLOWED_BUNDLES` and `BUNDLES` in `scripts/build-config.js`.
-2. `ALLOWED_BUNDLES` in `Puppet-Client.user.js`.
-3. Loader/version logic if new execution ordering is required.
-4. `Tests/Build.test.js` and `Tests/Loader.test.js` expectations.
-5. Build, test and verify hashes. `npm test` fails if the two allow-lists drift.
+Adding or removing a control bundle is a build-definition change, not a loader change:
+
+1. Add or edit the bundle and modules in `scripts/build-config.js` (`BUNDLES`, `ALLOWED_BUNDLES`, `OPTIONAL_BUNDLES`, `CONTROL_BUNDLES`).
+2. Run `npm run build:bundles` to regenerate `dist/` and the manifest, then `npm test`.
+3. Do not change `LOADER_VERSION` or `Puppet-Client-DEV.user.js` for an ordinary control-bundle addition. Loader 0.23.0 and later derives optional bundles and control ids from the validated manifest, so installed copies load the new control on demand without a userscript update.
+4. `minLoaderVersion` stays `0.22.0` while the manifest bundle list is unchanged, because installed loader 0.22.0 can consume it. Loader 0.22.0 hardcodes the current 18 paths, so a later release that changes the bundle set may set `minLoaderVersion` to `0.23.0` so any not-yet-updated 0.22.0 installation gets a clear compatibility message; loader 0.23.0 and later still need no loader change.
+
+A new required startup bundle, asset type or optional path pattern is a genuine loader capability change. Update the loader, `Tests/Build.test.js` and `Tests/Loader.test.js`, bump `LOADER_VERSION`, and raise `minLoaderVersion` in `scripts/build-config.js` only if older loaders genuinely cannot consume the new manifest. `npm test` fails if the build configuration, committed manifest and loader rules drift.
 
 Prefer adding modules to an existing bundle unless a separate load boundary is truly required.
 

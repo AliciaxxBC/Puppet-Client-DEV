@@ -2,7 +2,7 @@
 
 ## Installer and generated delivery
 
-- `Puppet-Client-DEV.user.js` — Development userscript loader v0.22.0 (`Puppet Client DEV`, `@version` 0.26.0), loads only from `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/`. Resolves the `main` commit, reuses cached validated manifests for unchanged commits, validates manifest v2 (18-bundle allow-list/order, one PNG asset, sizes, SHA-256), caches verified bundles/assets by content hash, verifies cached content again before use, provides `PuppetClientRuntime` on-demand branding/control loading, retries bounded network failures and embeds the shared account runtime.
+- `Puppet-Client-DEV.user.js` — Development userscript loader v0.23.0 (`Puppet Client DEV`, `@version` 0.27.0), loads only from `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/`. Resolves the `main` commit with a cache-busted ref lookup, reuses cached validated manifests for unchanged commits, validates manifest v2 (three fixed required startup bundles first, safe optional branding/control paths, required branding bundle, one PNG asset, sizes, SHA-256) and derives the optional bundle list and control-id map from the validated manifest, caches verified bundles/assets by content hash, verifies cached content again before use, provides `PuppetClientRuntime` on-demand branding/control loading, retries bounded network failures and embeds the shared account runtime.
 - `Puppet-Client.user.js` — Stable loader mirror kept untouched by DEV work (loader 0.18.0, Stable repository target).
 - `dist/manifest.json` — generated manifest v2: manifest version, channel, application version, build ID, minimum loader version (0.22.0), runtime contract, protocol version, 18 ordered bundle entries and the `dist/puppetlogo.png` asset with bytes and SHA-256.
 - `dist/Puppet-Client.bootstrap.js` — Mod SDK vendor and Puppet Client registration (minified).
@@ -60,7 +60,7 @@
 
 ## Build, tests and documentation
 
-- `package.json` — package metadata (0.26.0), build and test commands (54 test files, 564 tests).
+- `package.json` — package metadata (0.27.0), build and test commands (54 test files, 566 tests).
 - `Tests/Loader.test.js` — loader contract, manifest/bundle integrity, mocked-browser startup, auto-update and adversarial failure tests.
 - `Tests/Build.test.js` — loader/build-config drift, invalid build definitions and manifest validation.
 - `Tests/Compatibility.test.js` — capability probes, safe calls, hook lifecycle/error isolation, feature states, DOM waits and transport integration.

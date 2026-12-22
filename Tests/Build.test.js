@@ -57,6 +57,12 @@ function readLoaderLiteral(name) {
   assert.fail("loader " + name + " literal is not closed");
 }
 
+function readLoaderRegex(name) {
+  const match = new RegExp("const " + name + "\\s*=\\s*(/[^\\n]+/);").exec(loaderSource);
+  assert.ok(match, "loader must declare regex " + name);
+  return vm.runInNewContext(match[1], Object.create(null), { timeout: 1000 });
+}
+
 const EXPECTED_CATALOGUE = [
   {
     id: "speech-controls",
@@ -144,10 +150,34 @@ const EXPECTED_CATALOGUE = [
   }
 ];
 
-test("loader allow-list and build configuration cannot drift", () => {
-  assert.deepEqual(readLoaderLiteral("ALLOWED_BUNDLES"), [...config.ALLOWED_BUNDLES]);
-  assert.deepEqual(readLoaderLiteral("OPTIONAL_BUNDLES"), [...config.OPTIONAL_BUNDLES]);
-  assert.deepEqual(readLoaderLiteral("CONTROL_BUNDLES"), { ...config.CONTROL_BUNDLES });
+test("loader bundle rules and build configuration cannot drift", () => {
+  const loaderRequiredBundles = readLoaderLiteral("REQUIRED_BUNDLES");
+  const optionalBundlePattern = readLoaderRegex("OPTIONAL_BUNDLE_PATTERN");
+  const controlBundlePattern = readLoaderRegex("CONTROL_BUNDLE_PATTERN");
+  assert.deepEqual(loaderRequiredBundles, [...config.REQUIRED_BUNDLES]);
+  assert.deepEqual(loaderRequiredBundles, ["dist/Puppet-Client.bootstrap.js", "dist/Puppet-Client.runtime-1.js", "dist/Puppet-Client.runtime-2.js"]);
+  assert.deepEqual(config.ALLOWED_BUNDLES.slice(0, loaderRequiredBundles.length), loaderRequiredBundles);
+  for (const bundlePath of config.ALLOWED_BUNDLES.slice(loaderRequiredBundles.length)) {
+    assert.equal(optionalBundlePattern.test(bundlePath), true, "loader optional-bundle rule must accept " + bundlePath);
+  }
+  for (const [controlId, bundlePath] of Object.entries(config.CONTROL_BUNDLES)) {
+    const match = controlBundlePattern.exec(bundlePath);
+    assert.ok(match, "loader control-bundle rule must accept " + bundlePath);
+    assert.equal(match[1], controlId);
+  }
+  for (const rejected of [
+    "dist/Puppet-Client.other.js",
+    "dist/Puppet-Client.control-Evil.js",
+    "dist/Puppet-Client.control-../evil.js",
+    "dist/Puppet-Client.runtime-3.js",
+    "https://example.invalid/Puppet-Client.control-evil.js"
+  ]) {
+    assert.equal(optionalBundlePattern.test(rejected), false, "loader optional-bundle rule must reject " + rejected);
+  }
+  assert.equal(/const (?:ALLOWED_BUNDLES|OPTIONAL_BUNDLES|CONTROL_BUNDLES)\s*=\s*[\[{]/.test(loaderSource), false, "loader must derive optional and control bundles from the validated manifest");
+  assert.equal(loaderSource.includes("let ALLOWED_BUNDLES=[];"), true);
+  assert.equal(loaderSource.includes("let OPTIONAL_BUNDLES=[];"), true);
+  assert.equal(loaderSource.includes("let CONTROL_BUNDLES={};"), true);
   assert.deepEqual(readLoaderLiteral("ALLOWED_ASSETS"), [...config.ALLOWED_ASSETS]);
   assert.match(loaderSource, new RegExp("const MANIFEST_VERSION\\s*=\\s*" + config.MANIFEST_VERSION + ";"));
   const loaderVersion = /const LOADER_VERSION="(\d+\.\d+\.\d+)";/.exec(loaderSource);

@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "channel": "main",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "buildId": "6cda7db178c22a3a",
   "minLoaderVersion": "0.22.0",
   "runtimeContract": 1,
