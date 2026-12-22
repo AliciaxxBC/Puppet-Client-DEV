@@ -68,6 +68,33 @@
       ]
     },
     {
+      id: "attention-spotlight",
+      title: "Attention Spotlight",
+      description: "Illuminate a focused region while the surrounding screen darkens.",
+      keywords: [
+        "attention", "spotlight", "light", "illuminate", "focus", "cursor", "follow",
+        "dark", "screen", "visual", "effect"
+      ]
+    },
+    {
+      id: "key-confusion",
+      title: "Key Confusion",
+      description: "Redirect supported movement keys to different actions.",
+      keywords: [
+        "key", "keys", "keyboard", "confusion", "remap", "mapping", "swap",
+        "movement", "arrows", "input", "controls"
+      ]
+    },
+    {
+      id: "input-delay",
+      title: "Input Delay",
+      description: "Delay supported keyboard and mouse input on the Puppet.",
+      keywords: [
+        "input", "delay", "lag", "latency", "keyboard", "mouse", "timing",
+        "response", "slow", "controls"
+      ]
+    },
+    {
       id: "type",
       title: "Type",
       description: "Send a private sentence the Puppet must type on screen.",

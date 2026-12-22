@@ -95,6 +95,24 @@ const EXPECTED_CATALOGUE = [
     keywords: ["tunnel", "vision", "tunnel vision", "mask", "radius", "cursor", "follow", "spotlight", "dark", "vignette", "screen", "view"]
   },
   {
+    id: "attention-spotlight",
+    title: "Attention Spotlight",
+    description: "Illuminate a focused region while the surrounding screen darkens.",
+    keywords: ["attention", "spotlight", "light", "illuminate", "focus", "cursor", "follow", "dark", "screen", "visual", "effect"]
+  },
+  {
+    id: "key-confusion",
+    title: "Key Confusion",
+    description: "Redirect supported movement keys to different actions.",
+    keywords: ["key", "keys", "keyboard", "confusion", "remap", "mapping", "swap", "movement", "arrows", "input", "controls"]
+  },
+  {
+    id: "input-delay",
+    title: "Input Delay",
+    description: "Delay supported keyboard and mouse input on the Puppet.",
+    keywords: ["input", "delay", "lag", "latency", "keyboard", "mouse", "timing", "response", "slow", "controls"]
+  },
+  {
     id: "type",
     title: "Type",
     description: "Send a private sentence the Puppet must type on screen.",
@@ -174,7 +192,18 @@ test("loader allow-list and build configuration cannot drift", () => {
   }
   const visualUiIndex = runtime2.indexOf("Features/Visual-Effects-UI.js");
   assert.ok(visualUiIndex > visualSharedIndex, "the shared visual UI helper loads once after the shared model");
-  for (const controlId of ["distortion", "tunnel-vision"]) {
+  const inputSharedIndex = runtime2.indexOf("Features/Input-Hook-Shared.js");
+  assert.ok(inputSharedIndex > visualUiIndex, "the shared input-hook helpers load with runtime-2");
+  for (const sharedModule of ["Features/Attention-Spotlight-Shared.js", "Features/Key-Confusion-Shared.js", "Features/Input-Delay-Shared.js"]) {
+    const sharedIndex = runtime2.indexOf(sharedModule);
+    assert.ok(sharedIndex > inputSharedIndex || sharedIndex > visualUiIndex, sharedModule + " must load with runtime-2");
+  }
+  assert.ok(runtime2.indexOf("Features/Key-Confusion-Shared.js") > inputSharedIndex, "Key Confusion shared model loads after input helpers");
+  for (const executor of ["Features/Executors/Attention-Spotlight.js", "Features/Executors/Key-Confusion.js", "Features/Executors/Input-Delay.js"]) {
+    const executorIndex = runtime2.indexOf(executor);
+    assert.ok(executorIndex > visualSharedIndex, executor + " must load after shared visual effects");
+  }
+  for (const controlId of ["distortion", "tunnel-vision", "attention-spotlight", "key-confusion", "input-delay"]) {
     const bundlePath = config.CONTROL_BUNDLES[controlId];
     assert.equal(config.OPTIONAL_BUNDLES.includes(bundlePath), true, controlId + " control bundle must stay lazy");
     assert.equal(config.REQUIRED_BUNDLES.includes(bundlePath), false, controlId + " control bundle must not be eager");

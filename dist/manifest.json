@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
   "channel": "main",
-  "version": "0.24.0",
-  "buildId": "2ec07f7f778db96a",
-  "minLoaderVersion": "0.20.0",
+  "version": "0.25.0",
+  "buildId": "a385a9686bab6a85",
+  "minLoaderVersion": "0.21.0",
   "runtimeContract": 1,
   "protocolVersion": "PUPPET/1",
   "bundles": [
@@ -16,14 +16,14 @@
     {
       "order": 2,
       "path": "dist/Puppet-Client.runtime-1.js",
-      "bytes": 236041,
-      "sha256": "92953b59770604f8cb754d0aa7c97f6b1a854165441e0998787507300e4efb7f"
+      "bytes": 236306,
+      "sha256": "00bbbb9c0b8b5d6d06f0aa7416d12e22228ee7f90cdb9dfa87b45c5f905bb769"
     },
     {
       "order": 3,
       "path": "dist/Puppet-Client.runtime-2.js",
-      "bytes": 396010,
-      "sha256": "24b42cc1e13d19ccd98d310d8d41af2288f1eb516aad99976ab4f0c00b9aff86"
+      "bytes": 451921,
+      "sha256": "1aca627bf240e0b05173bc5da7bc3826330de36b5f977b42c5f76723aeaec6d9"
     },
     {
       "order": 4,
@@ -64,35 +64,53 @@
     {
       "order": 10,
       "path": "dist/Puppet-Client.control-tunnel-vision.js",
-      "bytes": 18649,
-      "sha256": "5f01886ccfb6af9803421b71b49e3acb0e697df54b277aa81c4472dac1887d03"
+      "bytes": 22670,
+      "sha256": "cec97ba779c662da73eed2f6aedd0eaa31ada342aa0f1a6f5f017f2ec1ca6be1"
     },
     {
       "order": 11,
+      "path": "dist/Puppet-Client.control-attention-spotlight.js",
+      "bytes": 22687,
+      "sha256": "ca5565d1d92ee344f03932769be4f7c064c16638f41aa1af2e74e6fdceffb517"
+    },
+    {
+      "order": 12,
+      "path": "dist/Puppet-Client.control-key-confusion.js",
+      "bytes": 18912,
+      "sha256": "3e1d33c3113d39b7146ee08c530aefdda80ea42706757bd19c461fc5601ba276"
+    },
+    {
+      "order": 13,
+      "path": "dist/Puppet-Client.control-input-delay.js",
+      "bytes": 20798,
+      "sha256": "994e04e92197c7f787c42ca4be1e9f40ab6071cddafb84e6a2567664d895811f"
+    },
+    {
+      "order": 14,
       "path": "dist/Puppet-Client.control-type.js",
       "bytes": 11979,
       "sha256": "bd038259062d8549bc449b919f8c790f40a7f361a38ed8e8b9c387984a35fcc8"
     },
     {
-      "order": 12,
+      "order": 15,
       "path": "dist/Puppet-Client.control-words.js",
       "bytes": 10619,
       "sha256": "3db4d48e440a0a89af40c09092a1b6590d5d681d2ee611a5447de14536f280c4"
     },
     {
-      "order": 13,
+      "order": 16,
       "path": "dist/Puppet-Client.control-text-overlay.js",
       "bytes": 54092,
       "sha256": "0638b6fcd945788a3e3988bd90a6ea94234e69b7f52bd755e6e701c0efcf3c7d"
     },
     {
-      "order": 14,
+      "order": 17,
       "path": "dist/Puppet-Client.control-orgasm-controller.js",
       "bytes": 44458,
       "sha256": "dc1e601d2b610a67c327cbd4d8734e303449ad04c7b51889293d3f6b0f9f3489"
     },
     {
-      "order": 15,
+      "order": 18,
       "path": "dist/Puppet-Client.control-position-controller.js",
       "bytes": 53233,
       "sha256": "9029441497cbb5e825b51bfacee1c23a79fb2c18cf5cedbd15fb0b5170876fa8"

@@ -1,6 +1,9 @@
-/* Puppet Client Tunnel Vision control: configure a click-through viewport mask
- * with fixed, cursor-following, offset and dynamic vision modes. The preview
- * uses the same shared plan as the Puppet executor so both views match.
+/* Puppet Client Tunnel Vision control: configure a click-through viewport
+ * effect with Tunnel Vision (dark mask) or Focus Blur (clear focus with a
+ * blurred surround), sharing fixed, cursor-following, offset and dynamic focus
+ * modes. The preview uses the same shared plan as the Puppet executor so both
+ * views match. Focus Blur is a view style inside this control, not a separate
+ * feature.
  */
 (() => {
   "use strict";
@@ -26,6 +29,13 @@
   ]);
   const MODE_LABELS = Object.freeze({
     fixed: "Fixed centre", cursor: "Cursor following", offset: "Offset vision", dynamic: "Dynamic vision"
+  });
+  const VIEW_MODE_OPTIONS = Object.freeze([
+    { value: "tunnel", label: "Tunnel Vision", title: "Darken everything outside the focus area." },
+    { value: "focus-blur", label: "Focus Blur", title: "Keep the focus area clear and blur the surrounding screen." }
+  ]);
+  const VIEW_MODE_LABELS = Object.freeze({
+    tunnel: "Tunnel Vision", "focus-blur": "Focus Blur"
   });
 
   const clone = value => value == null ? value : JSON.parse(JSON.stringify(value));
@@ -75,6 +85,7 @@
       let destroyed = false;
 
       let previewMask = null;
+      let previewBlur = null;
       let previewFocusNode = null;
       let previewFocus = null;
       let desiredFocus = null;
@@ -121,7 +132,7 @@
       // ---- Header and activation ------------------------------------------
       const headerCard = UI.card({
         title: "Tunnel Vision",
-        description: "Limit the Puppet's visible screen area with a dark, soft-edged mask. This is independent of Blindness."
+        description: "Shape the Puppet's visible area with a dark mask or a blurred surround. This is independent of Blindness."
       });
       const enableToggle = track(UI.toggle({
         label: "Enable Tunnel Vision",
@@ -141,6 +152,41 @@
       appendTo(headerCard.body, enableToggle.row, targetInfo);
       if (headerCard.section) root.appendChild(headerCard.section);
 
+      // ---- Vision style quick switch --------------------------------------
+      const visionSwitchCard = UI.card({
+        title: "Vision style",
+        description: "Switch between a dark tunnel and a blurred surround. Shared focus settings stay the same."
+      });
+      const visionModeSegmented = track(UI.segmented({
+        label: "Vision style",
+        options: VIEW_MODE_OPTIONS.map(option => ({ value: option.value, label: option.label, title: option.title })),
+        value: state.viewMode,
+        ariaLabel: "Vision style",
+        onChange: value => {
+          if (destroyed) return;
+          const previous = state.viewMode;
+          if (!SHARED.TUNNEL_VISION_VIEW_MODES.includes(value) || previous === value) return;
+          state = SHARED.sanitiseTunnelVision({ ...state, viewMode: value });
+          syncControlsFromState();
+          refreshModeFields();
+          refreshPreview();
+          saveLocal();
+          if (!sendState()) refreshStatusForConnection();
+        }
+      }));
+      if (visionModeSegmented.wrap) {
+        const switchClass = "ve-vision-mode-switch";
+        const currentClass = String(visionModeSegmented.wrap.className || "");
+        if (visionModeSegmented.wrap.classList && typeof visionModeSegmented.wrap.classList.add === "function") {
+          visionModeSegmented.wrap.classList.add(switchClass);
+        } else if (!currentClass.split(/\s+/).includes(switchClass)) {
+          visionModeSegmented.wrap.className = (currentClass ? currentClass + " " : "") + switchClass;
+        }
+      }
+      appendTo(visionSwitchCard.body, visionModeSegmented.wrap,
+        UI.info("Tunnel Vision darkens outside the focus area. Focus Blur keeps the focus area clear and blurs the surroundings. Both share the same focus position, shape and movement."));
+      if (visionSwitchCard.section) root.appendChild(visionSwitchCard.section);
+
       // ---- Live preview ---------------------------------------------------
       const preview = UI.previewStage({
         label: "Live preview",
@@ -157,6 +203,25 @@
           previewMask.style.pointerEvents = "none";
         }
         preview.stage.appendChild(previewMask);
+        previewBlur = UI.make("div", "ve-preview-blur");
+        previewBlur.setAttribute("aria-hidden", "true");
+        if (previewBlur.style) {
+          Object.assign(previewBlur.style, {
+            position: "absolute",
+            inset: "0",
+            width: "100%",
+            height: "100%",
+            zIndex: "2",
+            display: "none",
+            pointerEvents: "none",
+            backgroundColor: "transparent",
+            backdropFilter: "none",
+            "-webkit-backdrop-filter": "none",
+            maskImage: "none",
+            "-webkit-mask-image": "none"
+          });
+        }
+        preview.stage.appendChild(previewBlur);
         previewFocusNode = preview.focus;
         if (!previewFocusNode) {
           previewFocusNode = UI.make("div", "ve-preview-focus");
@@ -205,7 +270,7 @@
       // ---- Vision settings ------------------------------------------------
       const visionCard = UI.card({
         title: "Vision area",
-        description: "Set the visible region and the darkness that surrounds it."
+        description: "Set the visible region and the surrounding style."
       });
       const shapeSegmented = track(UI.segmented({
         label: "Shape",
@@ -228,7 +293,7 @@
       function addSlider(key, options) {
         const slider = track(UI.slider({
           ...options,
-          value: state[key],
+          value: getFieldValue(key),
           onInput: value => onSliderInput(key, value),
           onChange: value => onSliderChange(key, value)
         }));
@@ -251,7 +316,49 @@
       modeFields.radius = UI.make("div", "ve-stack");
       appendTo(modeFields.radius, radiusSlider.wrap, UI.info("Radius is a percent of the shorter screen edge. An ellipse is 1.35 times wider than it is tall."));
 
-      appendTo(visionCard.body, shapeSegmented.wrap, modeFields.radius, darknessSlider.wrap, softnessSlider.wrap);
+      // Tunnel Vision appearance (kept independently when Focus Blur is active).
+      const tunnelAppearanceBox = UI.make("div", "ve-stack");
+      appendTo(tunnelAppearanceBox, darknessSlider.wrap, softnessSlider.wrap,
+        UI.info("Darkens everything outside the focus area. Tunnel Vision and Focus Blur remember these settings independently."));
+      modeFields.tunnelAppearance = tunnelAppearanceBox;
+      appendTo(visionCard.body, shapeSegmented.wrap, modeFields.radius, tunnelAppearanceBox);
+
+      // Focus Blur appearance (contextual controls, same shared focus settings).
+      const focusBlurIntensitySlider = addSlider("focusBlur.intensity", {
+        label: "Blur intensity", min: 0, max: 100, step: 1, unit: "%",
+        ariaLabel: "Focus Blur intensity percent"
+      });
+      const focusBlurMaxSlider = addSlider("focusBlur.maxBlur", {
+        label: "Maximum blur", min: 0, max: 40, step: 1, unit: "px",
+        ariaLabel: "Focus Blur maximum blur in pixels"
+      });
+      const focusBlurSoftnessSlider = addSlider("focusBlur.softness", {
+        label: "Edge softness", min: 0, max: 100, step: 1, unit: "%",
+        ariaLabel: "Focus Blur edge softness percent"
+      });
+      const focusBlurFalloffSlider = addSlider("focusBlur.falloff", {
+        label: "Blur falloff", min: 0, max: 100, step: 1, unit: "%",
+        ariaLabel: "Focus Blur blur falloff percent"
+      });
+      const focusBlurClaritySlider = addSlider("focusBlur.clarity", {
+        label: "Focus clarity", min: 0, max: 100, step: 1, unit: "%",
+        ariaLabel: "Focus Blur focus clarity percent"
+      });
+      const focusBlurVariationSlider = addSlider("focusBlur.variation", {
+        label: "Subtle blur variation", min: 0, max: 100, step: 1, unit: "%",
+        ariaLabel: "Focus Blur subtle blur variation percent"
+      });
+      const focusBlurAppearanceBox = UI.make("div", "ve-stack");
+      appendTo(focusBlurAppearanceBox,
+        focusBlurIntensitySlider.wrap,
+        focusBlurMaxSlider.wrap,
+        focusBlurSoftnessSlider.wrap,
+        focusBlurFalloffSlider.wrap,
+        focusBlurClaritySlider.wrap,
+        focusBlurVariationSlider.wrap,
+        UI.info("Keeps the focus area clear and progressively blurs the surrounding screen. Appearance settings are separate from Tunnel Vision."));
+      modeFields.focusBlurAppearance = focusBlurAppearanceBox;
+      visionCard.body.appendChild(focusBlurAppearanceBox);
 
       // Offset mode fields
       const offsetXSlider = addSlider("offsetX", {
@@ -371,11 +478,25 @@
       root.appendChild(actions);
 
       // ---- Shared state helpers ------------------------------------------
+      function getFieldValue(key) {
+        if (typeof key === "string" && key.startsWith("focusBlur.")) {
+          const field = key.slice("focusBlur.".length);
+          return state.focusBlur ? state.focusBlur[field] : 0;
+        }
+        return state[key];
+      }
+
       function sanitiseField(key, value) {
-        const number = numberOr(value, state[key]);
-        let next = { ...state, [key]: number };
-        if (key === "minRadius" && next.minRadius > next.maxRadius) next.maxRadius = next.minRadius;
-        if (key === "maxRadius" && next.maxRadius < next.minRadius) next.minRadius = next.maxRadius;
+        const number = numberOr(value, getFieldValue(key));
+        let next = { ...state };
+        if (typeof key === "string" && key.startsWith("focusBlur.")) {
+          const field = key.slice("focusBlur.".length);
+          next.focusBlur = { ...state.focusBlur, [field]: number };
+        } else {
+          next[key] = number;
+          if (key === "minRadius" && next.minRadius > next.maxRadius) next.maxRadius = next.minRadius;
+          if (key === "maxRadius" && next.maxRadius < next.minRadius) next.minRadius = next.maxRadius;
+        }
         state = SHARED.sanitiseTunnelVision(next);
         if (key === "minRadius" || key === "maxRadius") {
           if (sliders.minRadius) sliders.minRadius.set(state.minRadius);
@@ -385,16 +506,20 @@
           if (sliders.smoothing) sliders.smoothing.set(state.smoothing);
           if (dynamicSmoothingSlider) dynamicSmoothingSlider.set(state.smoothing);
         }
+        if (sliders[key] && typeof sliders[key].set === "function") {
+          sliders[key].set(getFieldValue(key));
+        }
       }
 
       function syncControlsFromState() {
         enableToggle.input.checked = state.enabled === true;
+        if (visionModeSegmented.set) visionModeSegmented.set(state.viewMode);
         if (modeSegmented.set) modeSegmented.set(state.mode);
         if (shapeSegmented.set) shapeSegmented.set(state.shape);
         if (breathingToggle.input) breathingToggle.input.checked = state.breathing === true;
         for (const key of Object.keys(sliders)) {
           if (sliders[key] && typeof sliders[key].set === "function") {
-            sliders[key].set(state[key]);
+            sliders[key].set(getFieldValue(key));
           }
         }
         if (dynamicSmoothingSlider) dynamicSmoothingSlider.set(state.smoothing);
@@ -402,14 +527,36 @@
 
       function refreshModeFields() {
         const mode = state.mode;
+        const focusBlurMode = state.viewMode === "focus-blur";
         setHidden(modeFields.radius, mode === "dynamic");
         setHidden(modeFields.offset, mode !== "offset");
         setHidden(modeFields.cursor, mode !== "cursor");
         setHidden(modeFields.dynamic, mode !== "dynamic");
         setHidden(modeFields.breathingDepth, state.breathing !== true);
+        setHidden(modeFields.tunnelAppearance, focusBlurMode);
+        setHidden(modeFields.focusBlurAppearance, !focusBlurMode);
+        const enableCopy = enableToggle.row && enableToggle.row.children
+          ? enableToggle.row.children[0] : null;
+        const enableTitleNode = enableCopy && enableCopy.children ? enableCopy.children[0] : null;
+        const enableCaptionNode = enableCopy && enableCopy.children ? enableCopy.children[1] : null;
+        if (enableTitleNode) {
+          enableTitleNode.textContent = focusBlurMode ? "Enable Focus Blur" : "Enable Tunnel Vision";
+        }
+        if (enableCaptionNode) {
+          enableCaptionNode.textContent = focusBlurMode
+            ? "Apply the Focus Blur style to the Puppet's screen."
+            : "Apply the selected vision mask to the Puppet's screen.";
+        }
+        if (enableToggle.input && typeof enableToggle.input.setAttribute === "function") {
+          enableToggle.input.setAttribute("aria-label", focusBlurMode ? "Enable Focus Blur" : "Enable Tunnel Vision");
+        }
         if (preview && preview.stage) {
-          if (preview.stage.dataset) preview.stage.dataset.mode = mode;
+          if (preview.stage.dataset) {
+            preview.stage.dataset.mode = mode;
+            preview.stage.dataset.viewMode = state.viewMode;
+          }
           preview.stage.setAttribute("data-mode", mode);
+          preview.stage.setAttribute("data-view-mode", state.viewMode);
         }
       }
 
@@ -728,7 +875,12 @@
           state.mode === "cursor" ? previewFocus : null,
           { reducedMotion }
         );
-        try { Object.assign(previewMask.style, plan.style); } catch (_) {}
+        try { Object.assign(previewMask.style, plan.style || { display: "none" }); } catch (_) {}
+        if (previewBlur) {
+          try { Object.assign(previewBlur.style, plan.blurStyle || { display: "none" }); } catch (_) {}
+          if (previewBlur.style) previewBlur.style.zIndex = "2";
+          previewBlur.setAttribute("data-active", state.enabled ? "true" : "false");
+        }
         if (previewFocusNode) {
           previewFocusNode.hidden = false;
           if (previewFocusNode.style) {
@@ -740,8 +892,12 @@
         }
         if (preview.captionEl) {
           const modeLabel = MODE_LABELS[state.mode] || state.mode;
+          const viewLabel = VIEW_MODE_LABELS[state.viewMode] || "Tunnel Vision";
+          const detail = state.viewMode === "focus-blur"
+            ? Math.round(plan.blurPx || 0) + "px blur"
+            : Math.round(plan.radiusPx) + "px radius";
           preview.captionEl.textContent = (state.enabled ? "Live preview" : "Preview — not active") +
-            " · " + modeLabel + " · " + Math.round(plan.radiusPx) + "px radius";
+            " · " + viewLabel + " · " + modeLabel + " · " + detail;
         }
       }
 
@@ -949,6 +1105,7 @@
         try { offResponse?.(); } catch (_) {}
         try { root.remove?.(); } catch (_) {}
         previewMask = null;
+        previewBlur = null;
         previewFocusNode = null;
         mediaQuery = null;
       };

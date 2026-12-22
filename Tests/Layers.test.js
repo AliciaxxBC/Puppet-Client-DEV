@@ -20,8 +20,12 @@ test("central layer order keeps the menu above Blindness/Words and below Text Ov
   const layers = loadLayers();
   assert.ok(layers);
   assert.ok(layers.DISTORTION > layers.GAME, "Distortion sits above the game");
+  assert.equal(layers.SPOTLIGHT, 2147482900, "Attention Spotlight uses its fixed layer priority");
+  assert.ok(layers.DISTORTION < layers.SPOTLIGHT, "Attention Spotlight sits above Distortion");
+  assert.ok(layers.SPOTLIGHT < layers.TUNNEL_VISION, "Attention Spotlight sits below Tunnel Vision");
   assert.ok(layers.DISTORTION < layers.TUNNEL_VISION, "Distortion sits below Tunnel Vision");
   assert.ok(layers.TUNNEL_VISION < layers.BLINDNESS, "Tunnel Vision sits below Blindness so Blackout still hides the game");
+  assert.ok(layers.SPOTLIGHT < layers.BLINDNESS, "Attention Spotlight sits below Blindness so Blackout still hides the game");
   assert.ok(layers.BLINDNESS < layers.WORDS, "Blindness sits below Words presentation");
   assert.ok(layers.WORDS < layers.PANEL, "Words presentation sits below the menu");
   assert.ok(layers.BLINDNESS < layers.PANEL, "Blindness never hides the menu");

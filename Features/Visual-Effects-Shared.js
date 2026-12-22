@@ -1,7 +1,15 @@
 /* Puppet Client Visual Effects shared model.
  * Pure schema, validation, presets and rendering plans for Distortion and
- * Tunnel Vision. Loaded before both executors and reused by both lazy control
- * previews so the preview and the Puppet-side renderer share one model.
+ * Tunnel Vision (including the Focus Blur vision style). Loaded before both
+ * executors and reused by both lazy control previews so the preview and the
+ * Puppet-side renderer share one model.
+ * Tunnel Vision keeps its existing fields for dark-mask appearance. Focus Blur
+ * is an additional viewMode inside the same control and schema: shared focus
+ * settings (mode, shape, radius, offsets, cursor smoothing/lag, dynamic radius,
+ * breathing, transition) drive both styles, while focusBlur stores independent
+ * blur appearance (intensity, maxBlur, softness, falloff, clarity, variation).
+ * Legacy payloads/configs without viewMode/focusBlur stay valid and map to
+ * viewMode "tunnel" with default Focus Blur settings.
  * No DOM access and no dependencies.
  */
 (() => {
@@ -20,6 +28,8 @@
   const DISTORTION_VIGNETTE_SHAPES = Object.freeze(["ellipse", "circle"]);
   const TUNNEL_VISION_MODES = Object.freeze(["fixed", "cursor", "offset", "dynamic"]);
   const TUNNEL_VISION_SHAPES = Object.freeze(["circle", "ellipse"]);
+  const TUNNEL_VISION_VIEW_MODES = Object.freeze(["tunnel", "focus-blur"]);
+  const FOCUS_BLUR_KEYS = Object.freeze(["intensity", "maxBlur", "softness", "falloff", "clarity", "variation"]);
 
   const MAX_CONFIG_CHARS = 16000;
   const MAX_NOISE_CACHE = 8;
@@ -357,9 +367,41 @@
 
   // ---- Tunnel Vision schema ----------------------------------------------
 
+  function focusBlurDefaults() {
+    return {
+      intensity: 72,
+      maxBlur: 18,
+      softness: 55,
+      falloff: 50,
+      clarity: 60,
+      variation: 15
+    };
+  }
+
+  const FOCUS_BLUR_RANGES = Object.freeze({
+    intensity: [0, 100],
+    maxBlur: [0, 40],
+    softness: [0, 100],
+    falloff: [0, 100],
+    clarity: [0, 100],
+    variation: [0, 100]
+  });
+
+  function sanitiseFocusBlur(value, base) {
+    const source = isObject(value) ? value : {};
+    const fallback = base || focusBlurDefaults();
+    const result = {};
+    for (const key of FOCUS_BLUR_KEYS) {
+      const range = FOCUS_BLUR_RANGES[key];
+      result[key] = clampNumber(source[key], range[0], range[1], fallback[key]);
+    }
+    return result;
+  }
+
   function tunnelVisionDefaults() {
     return {
       enabled: false,
+      viewMode: "tunnel",
       mode: "fixed",
       shape: "ellipse",
       radius: 34,
@@ -376,7 +418,8 @@
       randomness: 20,
       breathing: false,
       breathingDepth: 12,
-      transitionMs: 220
+      transitionMs: 220,
+      focusBlur: focusBlurDefaults()
     };
   }
 
@@ -408,6 +451,7 @@
     const source = isObject(value) ? value : {};
     const state = {
       enabled: source.enabled === true,
+      viewMode: pickEnum(source.viewMode, TUNNEL_VISION_VIEW_MODES, base.viewMode),
       mode: pickEnum(source.mode, TUNNEL_VISION_MODES, base.mode),
       shape: pickEnum(source.shape, TUNNEL_VISION_SHAPES, base.shape),
       radius: tunnelNumber(source.radius, "radius", base.radius),
@@ -424,7 +468,8 @@
       randomness: tunnelNumber(source.randomness, "randomness", base.randomness),
       breathing: source.breathing === true,
       breathingDepth: tunnelNumber(source.breathingDepth, "breathingDepth", base.breathingDepth),
-      transitionMs: tunnelNumber(source.transitionMs, "transitionMs", base.transitionMs)
+      transitionMs: tunnelNumber(source.transitionMs, "transitionMs", base.transitionMs),
+      focusBlur: sanitiseFocusBlur(source.focusBlur, base.focusBlur)
     };
     if (state.minRadius > state.maxRadius) {
       const low = state.maxRadius;
@@ -434,12 +479,20 @@
     return state;
   }
 
-  // Strict validation for commands.
+  // Strict validation for commands. Legacy payloads with only the original
+  // Tunnel Vision fields remain valid and receive viewMode "tunnel" plus
+  // default Focus Blur appearance settings.
   function normaliseTunnelVision(value) {
-    const tunnelKeys = ["enabled", "mode", "shape", "radius", "darkness", "softness", "offsetX", "offsetY",
+    if (!isObject(value)) return null;
+    const legacyKeys = ["enabled", "mode", "shape", "radius", "darkness", "softness", "offsetX", "offsetY",
       "sensitivity", "smoothing", "lag", "minRadius", "maxRadius", "changeSpeed", "randomness",
       "breathing", "breathingDepth", "transitionMs"];
-    if (!hasOnlyKeys(value, tunnelKeys)) return null;
+    const allowedKeys = legacyKeys.concat(["viewMode", "focusBlur"]);
+    const keys = Object.keys(value);
+    if (keys.some(key => !allowedKeys.includes(key))) return null;
+    for (const key of legacyKeys) {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) return null;
+    }
     if (typeof value.enabled !== "boolean") return null;
     if (typeof value.mode !== "string" || !TUNNEL_VISION_MODES.includes(value.mode)) return null;
     if (typeof value.shape !== "string" || !TUNNEL_VISION_SHAPES.includes(value.shape)) return null;
@@ -448,6 +501,16 @@
     }
     if (value.minRadius > value.maxRadius) return null;
     if (typeof value.breathing !== "boolean") return null;
+    if (Object.prototype.hasOwnProperty.call(value, "viewMode")) {
+      if (typeof value.viewMode !== "string" || !TUNNEL_VISION_VIEW_MODES.includes(value.viewMode)) return null;
+    }
+    if (Object.prototype.hasOwnProperty.call(value, "focusBlur")) {
+      const blur = value.focusBlur;
+      if (!isObject(blur) || !hasOnlyKeys(blur, FOCUS_BLUR_KEYS)) return null;
+      for (const key of FOCUS_BLUR_KEYS) {
+        if (!validNumber(blur[key], FOCUS_BLUR_RANGES[key], false)) return null;
+      }
+    }
     const result = sanitiseTunnelVision(value);
     return JSON.stringify(result).length <= MAX_CONFIG_CHARS ? result : null;
   }
@@ -857,7 +920,23 @@
     };
   }
 
-  // ---- Tunnel Vision rendering plan -------------------------------------
+  // ---- Tunnel Vision / Focus Blur rendering plan -----------------------
+
+  function hiddenBlurStyle() {
+    return {
+      position: "absolute",
+      inset: "0",
+      width: "100%",
+      height: "100%",
+      display: "none",
+      pointerEvents: "none",
+      backgroundColor: "transparent",
+      backdropFilter: "none",
+      "-webkit-backdrop-filter": "none",
+      maskImage: "none",
+      "-webkit-mask-image": "none"
+    };
+  }
 
   function tunnelVisionPlan(config, width, height, timeMs, focus, options) {
     const state = sanitiseTunnelVision(config);
@@ -867,7 +946,10 @@
     const active = state.enabled === true;
     const time = isFiniteNumber(timeMs) && timeMs > 0 ? timeMs / 1000 : 0;
     const minDim = Math.min(size.width, size.height);
-    const animated = active && !reducedMotion && (state.mode === "dynamic" || state.breathing);
+    const viewMode = state.viewMode === "focus-blur" ? "focus-blur" : "tunnel";
+    const blurAnimated = viewMode === "focus-blur" && state.focusBlur.variation > 0;
+    const animated = active && !reducedMotion &&
+      (state.mode === "dynamic" || state.breathing || blurAnimated);
 
     let radiusPercent = state.radius;
     if (state.mode === "dynamic") {
@@ -893,11 +975,6 @@
     }
     radiusPercent = clamp(radiusPercent, 2, 95);
     const baseRadiusPx = minDim * radiusPercent / 100;
-    const softness = state.softness / 100;
-    const innerPx = baseRadiusPx * (1 - 0.55 * softness);
-    const outerPx = baseRadiusPx * (1 + 0.20 * softness);
-    const innerStop = Number((softness <= 0.001 ? 99.5 : clamp(innerPx / outerPx * 100, 0, 99.5)).toFixed(2));
-    const outerStop = 100;
 
     let focusPoint;
     if (state.mode === "cursor") {
@@ -911,6 +988,85 @@
       focusPoint = tunnelVisionFixedFocus(state, size.width, size.height);
     }
 
+    const focusResult = {
+      x: Number(focusPoint.x.toFixed(2)),
+      y: Number(focusPoint.y.toFixed(2))
+    };
+    const radiusResult = Number(baseRadiusPx.toFixed(2));
+
+    if (viewMode === "focus-blur") {
+      const fb = state.focusBlur;
+      const variation = fb.variation / 100;
+      const variationScale = !reducedMotion && variation > 0
+        ? 1 + Math.sin(time * 1.8) * variation * 0.18
+        : 1;
+      const blurPx = clamp(fb.maxBlur * (fb.intensity / 100) * variationScale, 0, 40);
+      const visible = active && blurPx > 0.01;
+      const softness = fb.softness / 100;
+      const clarity = fb.clarity / 100;
+      const falloff = fb.falloff / 100;
+      const clearPx = baseRadiusPx * (0.35 + clarity * 0.55);
+      const outerPx = baseRadiusPx * (1.05 + falloff * 0.35 + softness * 0.45);
+      const clearStop = Number((softness <= 0.001 && falloff <= 0.001
+        ? 99.5
+        : clamp(clearPx / Math.max(outerPx, 0.01) * 100, 0, 99.5)).toFixed(2));
+      const transparent = "rgba(0,0,0,0)";
+      const opaque = "rgba(0,0,0,1)";
+      const maskGradient = state.shape === "circle"
+        ? "radial-gradient(circle " + outerPx.toFixed(2) + "px at " + focusPoint.x.toFixed(2) + "px " +
+          focusPoint.y.toFixed(2) + "px, " + transparent + " " + clearStop.toFixed(2) + "%, " +
+          opaque + " 100%)"
+        : "radial-gradient(ellipse " + (outerPx * 1.35).toFixed(2) + "px " + outerPx.toFixed(2) + "px at " +
+          focusPoint.x.toFixed(2) + "px " + focusPoint.y.toFixed(2) + "px, " + transparent + " " +
+          clearStop.toFixed(2) + "%, " + opaque + " 100%)";
+      const filterValue = visible ? "blur(" + blurPx.toFixed(2) + "px)" : "none";
+      const blurStyle = visible ? {
+        position: "absolute",
+        inset: "0",
+        width: "100%",
+        height: "100%",
+        display: "block",
+        pointerEvents: "none",
+        backgroundColor: "transparent",
+        backdropFilter: filterValue,
+        "-webkit-backdrop-filter": filterValue,
+        maskImage: maskGradient,
+        "-webkit-mask-image": maskGradient
+      } : hiddenBlurStyle();
+      const tunnelStyle = {
+        position: "absolute",
+        inset: "0",
+        width: "100%",
+        height: "100%",
+        display: "none",
+        pointerEvents: "none",
+        backgroundImage: "none",
+        backgroundColor: "transparent"
+      };
+      return {
+        active,
+        animated: active && visible && !reducedMotion &&
+          (state.mode === "dynamic" || state.breathing || blurAnimated),
+        viewMode,
+        style: tunnelStyle,
+        blurStyle,
+        focus: focusResult,
+        radiusPx: radiusResult,
+        innerStop: clearStop,
+        outerStop: 100,
+        clearStop,
+        blurOuterStop: 100,
+        blurPx: visible ? Number(blurPx.toFixed(2)) : 0,
+        blurFalloff: fb.falloff,
+        shape: state.shape
+      };
+    }
+
+    const softness = state.softness / 100;
+    const innerPx = baseRadiusPx * (1 - 0.55 * softness);
+    const outerPx = baseRadiusPx * (1 + 0.20 * softness);
+    const innerStop = Number((softness <= 0.001 ? 99.5 : clamp(innerPx / outerPx * 100, 0, 99.5)).toFixed(2));
+    const outerStop = 100;
     const darkAlpha = clamp(state.darkness / 100, 0, 1);
     const darkColor = "rgba(0,0,0," + darkAlpha.toFixed(3) + ")";
     const clearColor = "rgba(0,0,0,0)";
@@ -944,11 +1100,17 @@
     return {
       active,
       animated,
+      viewMode,
       style,
-      focus: { x: Number(focusPoint.x.toFixed(2)), y: Number(focusPoint.y.toFixed(2)) },
-      radiusPx: Number(baseRadiusPx.toFixed(2)),
+      blurStyle: hiddenBlurStyle(),
+      focus: focusResult,
+      radiusPx: radiusResult,
       innerStop,
       outerStop,
+      clearStop: innerStop,
+      blurOuterStop: 100,
+      blurPx: 0,
+      blurFalloff: state.focusBlur.falloff,
       shape: state.shape
     };
   }
@@ -962,12 +1124,16 @@
     DISTORTION_VIGNETTE_SHAPES,
     TUNNEL_VISION_MODES,
     TUNNEL_VISION_SHAPES,
+    TUNNEL_VISION_VIEW_MODES,
+    FOCUS_BLUR_KEYS,
     MAX_CONFIG_CHARS,
     distortionDefaults,
     sanitiseDistortion,
     normaliseDistortion,
     matchDistortionPreset,
     applyDistortionPreset,
+    focusBlurDefaults,
+    sanitiseFocusBlur,
     tunnelVisionDefaults,
     sanitiseTunnelVision,
     normaliseTunnelVision,

@@ -2,7 +2,7 @@
 // @name         Puppet Client DEV
 // @namespace    https://github.com/AliciaxxBC/Puppet-Client-DEV
 // @description  One shared Bondage Club client for Puppeteer/Puppet features. Development build.
-// @version      0.24.0
+// @version      0.25.0
 // @include      /^https:\/\/(?:[a-z0-9-]+\.)*(?:bondageprojects\.elementfx\.com|bondage-europe\.com|bondageeurope\.com|bondageprojects\.com|bondage-asia\.com)(?:\/.*)?$/
 // @exclude      *://*/changelog.html*
 // @run-at       document-end
@@ -25,15 +25,15 @@
   const API_URL="https://api.github.com/repos/"+REPOSITORY+"/git/ref/heads/"+CHANNEL;
   const RAW_BASE="https://raw.githubusercontent.com/"+REPOSITORY;
   const BOOTSTRAP_KEY="__PUPPET_CLIENT_REMOTE_LOADER__";
-  const LOADER_VERSION="0.20.0";
+  const LOADER_VERSION="0.21.0";
   const MANIFEST_PATH="dist/manifest.json";
   const MANIFEST_VERSION=2;
   const RUNTIME_CONTRACT_VERSION=1;
   const PROTOCOL_VERSION="PUPPET/1";
-  const ALLOWED_BUNDLES=["dist/Puppet-Client.bootstrap.js","dist/Puppet-Client.runtime-1.js","dist/Puppet-Client.runtime-2.js","dist/Puppet-Client.branding.js","dist/Puppet-Client.control-speech-controls.js","dist/Puppet-Client.control-luck.js","dist/Puppet-Client.control-sedate.js","dist/Puppet-Client.control-blindness.js","dist/Puppet-Client.control-distortion.js","dist/Puppet-Client.control-tunnel-vision.js","dist/Puppet-Client.control-type.js","dist/Puppet-Client.control-words.js","dist/Puppet-Client.control-text-overlay.js","dist/Puppet-Client.control-orgasm-controller.js","dist/Puppet-Client.control-position-controller.js"];
-  const OPTIONAL_BUNDLES=["dist/Puppet-Client.branding.js","dist/Puppet-Client.control-speech-controls.js","dist/Puppet-Client.control-luck.js","dist/Puppet-Client.control-sedate.js","dist/Puppet-Client.control-blindness.js","dist/Puppet-Client.control-distortion.js","dist/Puppet-Client.control-tunnel-vision.js","dist/Puppet-Client.control-type.js","dist/Puppet-Client.control-words.js","dist/Puppet-Client.control-text-overlay.js","dist/Puppet-Client.control-orgasm-controller.js","dist/Puppet-Client.control-position-controller.js"];
+  const ALLOWED_BUNDLES=["dist/Puppet-Client.bootstrap.js","dist/Puppet-Client.runtime-1.js","dist/Puppet-Client.runtime-2.js","dist/Puppet-Client.branding.js","dist/Puppet-Client.control-speech-controls.js","dist/Puppet-Client.control-luck.js","dist/Puppet-Client.control-sedate.js","dist/Puppet-Client.control-blindness.js","dist/Puppet-Client.control-distortion.js","dist/Puppet-Client.control-tunnel-vision.js","dist/Puppet-Client.control-attention-spotlight.js","dist/Puppet-Client.control-key-confusion.js","dist/Puppet-Client.control-input-delay.js","dist/Puppet-Client.control-type.js","dist/Puppet-Client.control-words.js","dist/Puppet-Client.control-text-overlay.js","dist/Puppet-Client.control-orgasm-controller.js","dist/Puppet-Client.control-position-controller.js"];
+  const OPTIONAL_BUNDLES=["dist/Puppet-Client.branding.js","dist/Puppet-Client.control-speech-controls.js","dist/Puppet-Client.control-luck.js","dist/Puppet-Client.control-sedate.js","dist/Puppet-Client.control-blindness.js","dist/Puppet-Client.control-distortion.js","dist/Puppet-Client.control-tunnel-vision.js","dist/Puppet-Client.control-attention-spotlight.js","dist/Puppet-Client.control-key-confusion.js","dist/Puppet-Client.control-input-delay.js","dist/Puppet-Client.control-type.js","dist/Puppet-Client.control-words.js","dist/Puppet-Client.control-text-overlay.js","dist/Puppet-Client.control-orgasm-controller.js","dist/Puppet-Client.control-position-controller.js"];
   const BRANDING_BUNDLE="dist/Puppet-Client.branding.js";
-  const CONTROL_BUNDLES={"speech-controls":"dist/Puppet-Client.control-speech-controls.js","luck":"dist/Puppet-Client.control-luck.js","sedate":"dist/Puppet-Client.control-sedate.js","blindness":"dist/Puppet-Client.control-blindness.js","distortion":"dist/Puppet-Client.control-distortion.js","tunnel-vision":"dist/Puppet-Client.control-tunnel-vision.js","type":"dist/Puppet-Client.control-type.js","words":"dist/Puppet-Client.control-words.js","text-overlay":"dist/Puppet-Client.control-text-overlay.js","orgasm-controller":"dist/Puppet-Client.control-orgasm-controller.js","position-controller":"dist/Puppet-Client.control-position-controller.js"};
+  const CONTROL_BUNDLES={"speech-controls":"dist/Puppet-Client.control-speech-controls.js","luck":"dist/Puppet-Client.control-luck.js","sedate":"dist/Puppet-Client.control-sedate.js","blindness":"dist/Puppet-Client.control-blindness.js","distortion":"dist/Puppet-Client.control-distortion.js","tunnel-vision":"dist/Puppet-Client.control-tunnel-vision.js","attention-spotlight":"dist/Puppet-Client.control-attention-spotlight.js","key-confusion":"dist/Puppet-Client.control-key-confusion.js","input-delay":"dist/Puppet-Client.control-input-delay.js","type":"dist/Puppet-Client.control-type.js","words":"dist/Puppet-Client.control-words.js","text-overlay":"dist/Puppet-Client.control-text-overlay.js","orgasm-controller":"dist/Puppet-Client.control-orgasm-controller.js","position-controller":"dist/Puppet-Client.control-position-controller.js"};
   const ALLOWED_ASSETS=["dist/puppetlogo.png"];
   const ASSET_MIME={"dist/puppetlogo.png":"image/png"};
   const CACHE_NAME="puppet-client-v2";

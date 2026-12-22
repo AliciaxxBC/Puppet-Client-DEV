@@ -135,6 +135,85 @@ test("a control is applied, persisted before the ok response, and restored after
   restarted.puppet.stop();
 });
 
+test("Task 33 controls persist, restore after restart and clear with durable tombstones", async () => {
+  const ids = ["attention-spotlight", "key-confusion", "input-delay"];
+  const payloads = {
+    "attention-spotlight": { enabled: true, mode: "center", shape: "circle" },
+    "key-confusion": {
+      enabled: true, preset: "light",
+      mappings: [{ id: "light-1", from: "ArrowLeft", to: "ArrowRight", enabled: true }]
+    },
+    "input-delay": { enabled: true, mode: "fixed", delayMs: 150, categories: { keyboard: true, mouse: false } }
+  };
+  function registerControls(env) {
+    const applied = new Map();
+    for (const id of ids) {
+      env.puppet.registerCommand(id + ".set", payload => {
+        if (!payload || payload.enabled !== true) throw new TypeError("Invalid " + id + " payload.");
+        applied.set(id, plain(payload));
+        return plain(payload);
+      }, { controlId: id, action: "set", defaultPayload: { enabled: false } });
+      env.puppet.registerCommand(id + ".clear", () => {
+        applied.delete(id);
+        return { cleared: true };
+      }, { controlId: id, action: "clear" });
+    }
+    return applied;
+  }
+
+  const env = createEnv();
+  const applied = registerControls(env);
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i];
+    const reply = await env.send({
+      requestId: "req-new-" + i, command: id + ".set", payload: payloads[id],
+      controlRevision: 1, operationId: "op-new-" + i, feature: id
+    });
+    assert.equal(reply.status, "ok", id + " persisted");
+    assert.equal(reply.command, id + ".set");
+    assert.equal(reply.controlId, id);
+    assert.deepEqual(plain(applied.get(id)), payloads[id]);
+    const record = env.store.getImposedControl("2", id);
+    assert.equal(record.status, "active");
+    assert.equal(record.applied, true);
+    assert.equal(record.revision, 1);
+    assert.deepEqual(plain(record.payload), payloads[id]);
+  }
+  env.puppet.stop();
+
+  const restarted = createEnv({ initial: env.snapshot(), skipRelationship: true });
+  const restoredApplied = registerControls(restarted);
+  assert.equal(restoredApplied.size, 0, "nothing enforced before startup restore");
+  const restored = await restarted.puppet.restorePersistedCommands();
+  assert.deepEqual([...plain(restored)].sort(), [...ids].sort());
+  for (const id of ids) {
+    assert.deepEqual(plain(restoredApplied.get(id)), payloads[id], id + " restored with exact payload");
+    assert.equal(restarted.store.getImposedControl("2", id).status, "active");
+  }
+
+  const clear = await restarted.send({
+    requestId: "req-new-clear", command: "input-delay.clear", payload: {},
+    controlRevision: 2, operationId: "op-new-clear", feature: "input-delay"
+  });
+  assert.equal(clear.status, "ok");
+  assert.equal(clear.controlRevision, 2);
+  assert.equal(restoredApplied.has("input-delay"), false);
+  const tombstone = restarted.store.getImposedControl("2", "input-delay");
+  assert.equal(tombstone.enabled, false);
+  assert.equal(tombstone.status, "disabled");
+  restarted.puppet.stop();
+
+  const afterClear = createEnv({ initial: restarted.snapshot(), skipRelationship: true });
+  const afterApplied = registerControls(afterClear);
+  const restoredAfter = await afterClear.puppet.restorePersistedCommands();
+  assert.deepEqual([...plain(restoredAfter)].sort(), ["attention-spotlight", "key-confusion"],
+    "cleared tombstone is not re-applied");
+  assert.equal(afterApplied.has("input-delay"), false);
+  assert.deepEqual(plain(afterApplied.get("attention-spotlight")), payloads["attention-spotlight"]);
+  assert.deepEqual(plain(afterApplied.get("key-confusion")), payloads["key-confusion"]);
+  afterClear.puppet.stop();
+});
+
 test("persistence failure rolls back the runtime change and never reports ok", async () => {
   const env = createEnv();
   env.setFailures(3);

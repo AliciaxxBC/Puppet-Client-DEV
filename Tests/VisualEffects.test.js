@@ -1370,6 +1370,489 @@ test("new controls keep exact catalogue metadata, mount with the shared UI helpe
   }
 });
 
+test("Focus Blur schema preserves legacy configs and validates blur settings", () => {
+  const { shared: S } = createSharedEnv();
+  assert.deepEqual([...S.TUNNEL_VISION_VIEW_MODES], ["tunnel", "focus-blur"]);
+  assert.deepEqual([...S.FOCUS_BLUR_KEYS], ["intensity", "maxBlur", "softness", "falloff", "clarity", "variation"]);
+  const defaults = S.tunnelVisionDefaults();
+  assert.equal(defaults.viewMode, "tunnel");
+  const defaultBlur = plain(S.focusBlurDefaults());
+  assert.deepEqual(plain(defaults.focusBlur), defaultBlur);
+  assert.equal(S.normaliseTunnelVision(defaults).viewMode, "tunnel");
+
+  // Legacy payloads with only the original Tunnel Vision fields remain valid.
+  const legacy = plain(defaults);
+  delete legacy.viewMode;
+  delete legacy.focusBlur;
+  const migrated = S.normaliseTunnelVision(legacy);
+  assert.ok(migrated, "legacy Tunnel Vision payload is accepted");
+  assert.equal(migrated.viewMode, "tunnel");
+  assert.deepEqual(plain(migrated.focusBlur), defaultBlur);
+  const legacySanitised = S.sanitiseTunnelVision(legacy);
+  assert.equal(legacySanitised.viewMode, "tunnel");
+  assert.deepEqual(plain(legacySanitised.focusBlur), defaultBlur);
+
+  // Lenient stored data repairs unknown view modes and clamps blur fields.
+  const repaired = S.sanitiseTunnelVision({
+    ...plain(defaults),
+    viewMode: "nope",
+    focusBlur: { intensity: 999, maxBlur: -4, softness: -9, falloff: 500, clarity: "bad", variation: 1000 }
+  });
+  assert.equal(repaired.viewMode, "tunnel");
+  assert.deepEqual(plain(repaired.focusBlur), {
+    intensity: 100, maxBlur: 0, softness: 0, falloff: 100, clarity: 60, variation: 100
+  });
+
+  // Complete Focus Blur settings validate strictly.
+  const blurPayload = plain({
+    ...defaults,
+    viewMode: "focus-blur",
+    focusBlur: { intensity: 80, maxBlur: 24, softness: 65, falloff: 40, clarity: 70, variation: 20 }
+  });
+  const accepted = S.normaliseTunnelVision(blurPayload);
+  assert.ok(accepted, "valid Focus Blur payload is accepted");
+  assert.equal(accepted.viewMode, "focus-blur");
+  assert.deepEqual(plain(accepted.focusBlur), blurPayload.focusBlur);
+  const modeOnly = S.normaliseTunnelVision({ ...legacy, viewMode: "focus-blur" });
+  assert.ok(modeOnly, "viewMode without focusBlur fills safe defaults");
+  assert.equal(modeOnly.viewMode, "focus-blur");
+  assert.deepEqual(plain(modeOnly.focusBlur), defaultBlur);
+
+  // Invalid new fields are rejected without touching legacy acceptance.
+  assert.equal(S.normaliseTunnelVision({ ...legacy, viewMode: "blur" }), null);
+  assert.equal(S.normaliseTunnelVision({ ...legacy, focusBlur: null }), null);
+  assert.equal(S.normaliseTunnelVision({ ...legacy, focusBlur: [] }), null);
+  const missingBlurKey = { ...blurPayload, focusBlur: { ...blurPayload.focusBlur } };
+  delete missingBlurKey.focusBlur.clarity;
+  assert.equal(S.normaliseTunnelVision(missingBlurKey), null);
+  assert.equal(S.normaliseTunnelVision({ ...blurPayload, focusBlur: { ...blurPayload.focusBlur, extra: 1 } }), null);
+  assert.equal(S.normaliseTunnelVision({ ...blurPayload, focusBlur: { ...blurPayload.focusBlur, maxBlur: 41 } }), null);
+  assert.equal(S.normaliseTunnelVision({ ...blurPayload, focusBlur: { ...blurPayload.focusBlur, intensity: "high" } }), null);
+});
+
+test("Focus Blur plan renders a masked backdrop blur across shared focus modes", () => {
+  const { shared: S } = createSharedEnv();
+  const width = 1280, height = 800;
+  const defaults = S.tunnelVisionDefaults();
+
+  const off = S.tunnelVisionPlan(defaults, width, height, 0, null, {});
+  assert.equal(off.viewMode, "tunnel");
+  assert.equal(off.blurStyle.display, "none");
+  assert.equal(off.blurPx, 0);
+  const tunnelEnabled = { ...defaults, enabled: true };
+  const tunnelPlan = S.tunnelVisionPlan(tunnelEnabled, width, height, 0, null, {});
+  assert.equal(tunnelPlan.viewMode, "tunnel");
+  assert.match(tunnelPlan.style.backgroundImage, /radial-gradient\(/);
+  assert.equal(tunnelPlan.blurStyle.display, "none");
+  assert.equal(tunnelPlan.blurStyle.pointerEvents, "none");
+
+  const blurConfig = plain({ ...defaults, enabled: true, viewMode: "focus-blur" });
+  const blur = S.tunnelVisionPlan(blurConfig, width, height, 0, null, { reducedMotion: false });
+  assert.equal(blur.active, true);
+  assert.equal(blur.viewMode, "focus-blur");
+  assert.equal(blur.style.display, "none");
+  assert.equal(blur.style.backgroundImage, "none");
+  assert.equal(blur.blurStyle.display, "block");
+  assert.equal(blur.blurStyle.position, "absolute");
+  assert.equal(blur.blurStyle.inset, "0");
+  assert.equal(blur.blurStyle.width, "100%");
+  assert.equal(blur.blurStyle.height, "100%");
+  assert.equal(blur.blurStyle.pointerEvents, "none");
+  assert.equal(blur.blurStyle.backgroundColor, "transparent");
+  assert.match(blur.blurStyle.backdropFilter, /^blur\(\d/);
+  assert.equal(blur.blurStyle["-webkit-backdrop-filter"], blur.blurStyle.backdropFilter);
+  assert.match(blur.blurStyle.maskImage, /^radial-gradient\(/);
+  assert.equal(blur.blurStyle["-webkit-mask-image"], blur.blurStyle.maskImage);
+  assert.ok(blur.blurPx > 0 && blur.blurPx <= 40);
+  assert.equal(blur.blurOuterStop, 100);
+
+  // Intensity and maximum blur scale the real backdrop blur.
+  const stronger = S.tunnelVisionPlan({ ...blurConfig, focusBlur: { ...blurConfig.focusBlur, intensity: 100, maxBlur: 32 } }, width, height, 0, null, {});
+  assert.ok(stronger.blurPx > blur.blurPx);
+  const zeroBlur = S.tunnelVisionPlan({ ...blurConfig, focusBlur: { ...blurConfig.focusBlur, maxBlur: 0 } }, width, height, 0, null, {});
+  assert.equal(zeroBlur.blurPx, 0);
+  assert.equal(zeroBlur.blurStyle.display, "none");
+  const zeroIntensity = S.tunnelVisionPlan({ ...blurConfig, focusBlur: { ...blurConfig.focusBlur, intensity: 0 } }, width, height, 0, null, {});
+  assert.equal(zeroIntensity.blurPx, 0);
+  assert.equal(zeroIntensity.blurStyle.display, "none");
+
+  // Focus clarity grows the clear core; softness and falloff widen the blur edge.
+  const clearHigh = S.tunnelVisionPlan({ ...blurConfig, focusBlur: { ...blurConfig.focusBlur, clarity: 100 } }, width, height, 0, null, {});
+  const clearLow = S.tunnelVisionPlan({ ...blurConfig, focusBlur: { ...blurConfig.focusBlur, clarity: 0 } }, width, height, 0, null, {});
+  assert.ok(clearHigh.clearStop > clearLow.clearStop, "focus clarity enlarges the clear area");
+  assert.notEqual(clearHigh.blurStyle.maskImage, clearLow.blurStyle.maskImage);
+  const soft = S.tunnelVisionPlan({ ...blurConfig, focusBlur: { ...blurConfig.focusBlur, softness: 90, falloff: 0 } }, width, height, 0, null, {});
+  const hard = S.tunnelVisionPlan({ ...blurConfig, focusBlur: { ...blurConfig.focusBlur, softness: 0, falloff: 0 } }, width, height, 0, null, {});
+  assert.ok(soft.clearStop < hard.clearStop, "softness widens the transition zone");
+  assert.notEqual(soft.blurStyle.maskImage, hard.blurStyle.maskImage);
+  const falloffHigh = S.tunnelVisionPlan({ ...blurConfig, focusBlur: { ...blurConfig.focusBlur, falloff: 100 } }, width, height, 0, null, {});
+  const falloffLow = S.tunnelVisionPlan({ ...blurConfig, focusBlur: { ...blurConfig.focusBlur, falloff: 0 } }, width, height, 0, null, {});
+  assert.notEqual(falloffHigh.blurStyle.maskImage, falloffLow.blurStyle.maskImage);
+
+  // Shape and shared focus modes drive the blur mask exactly like Tunnel Vision.
+  const circle = S.tunnelVisionPlan({ ...blurConfig, shape: "circle" }, width, height, 0, null, {});
+  assert.match(circle.blurStyle.maskImage, /radial-gradient\(circle /);
+  assert.match(blur.blurStyle.maskImage, /radial-gradient\(ellipse /);
+  assert.notEqual(circle.blurStyle.maskImage, blur.blurStyle.maskImage);
+  const offset = S.tunnelVisionPlan({ ...blurConfig, mode: "offset", offsetX: 25, offsetY: -20 }, width, height, 0, null, {});
+  assert.ok(Math.abs(offset.focus.x - width * 0.75) < 0.5);
+  assert.ok(Math.abs(offset.focus.y - height * 0.3) < 0.5);
+  const cursorPlan = S.tunnelVisionPlan({ ...blurConfig, mode: "cursor" }, width, height, 0, { x: 300, y: 200 }, {});
+  assert.equal(cursorPlan.focus.x, 300);
+  assert.equal(cursorPlan.focus.y, 200);
+  assert.match(cursorPlan.blurStyle.maskImage, /at 300\.00px 200\.00px/);
+
+  // Dynamic radius, breathing and blur variation animate only when allowed.
+  const noVariation = { ...blurConfig.focusBlur, variation: 0 };
+  const dynamic = { ...blurConfig, mode: "dynamic", minRadius: 10, maxRadius: 60, changeSpeed: 80, focusBlur: noVariation };
+  const dynamicA = S.tunnelVisionPlan(dynamic, width, height, 0, null, {});
+  const dynamicB = S.tunnelVisionPlan(dynamic, width, height, 1500, null, {});
+  assert.equal(dynamicA.animated, true);
+  assert.notEqual(dynamicA.radiusPx, dynamicB.radiusPx);
+  assert.notEqual(dynamicA.blurStyle.maskImage, dynamicB.blurStyle.maskImage);
+  const breathing = { ...blurConfig, breathing: true, breathingDepth: 30, focusBlur: noVariation };
+  const breathA = S.tunnelVisionPlan(breathing, width, height, 0, null, {});
+  const breathB = S.tunnelVisionPlan(breathing, width, height, 1100, null, {});
+  assert.equal(breathA.animated, true);
+  assert.notEqual(breathA.radiusPx, breathB.radiusPx);
+  const variation = { ...blurConfig, focusBlur: { ...blurConfig.focusBlur, variation: 60 } };
+  const varA = S.tunnelVisionPlan(variation, width, height, 0, null, { reducedMotion: false });
+  const varB = S.tunnelVisionPlan(variation, width, height, 900, null, { reducedMotion: false });
+  assert.equal(varA.animated, true);
+  assert.notEqual(varA.blurPx, varB.blurPx);
+  const varReducedA = S.tunnelVisionPlan(variation, width, height, 0, null, { reducedMotion: true });
+  const varReducedB = S.tunnelVisionPlan(variation, width, height, 900, null, { reducedMotion: true });
+  assert.equal(varReducedA.animated, false);
+  assert.equal(varReducedA.blurPx, varReducedB.blurPx);
+  assert.equal(varReducedA.blurStyle.maskImage, varReducedB.blurStyle.maskImage);
+  const dynamicReduced = S.tunnelVisionPlan(dynamic, width, height, 0, null, { reducedMotion: true });
+  assert.equal(dynamicReduced.animated, false);
+
+  const disabled = S.tunnelVisionPlan({ ...blurConfig, enabled: false }, width, height, 0, null, {});
+  assert.equal(disabled.active, false);
+  assert.equal(disabled.style.display, "none");
+  assert.equal(disabled.blurStyle.display, "none");
+});
+
+test("Tunnel Vision executor switches between dark mask and Focus Blur layers and accepts legacy payloads", () => {
+  const env = loadExecutorEnv(["tunnel-vision"]);
+  env.install("tunnel-vision");
+  const S = env.shared;
+  const base = S.tunnelVisionDefaults();
+  const legacy = plain(base);
+  delete legacy.viewMode;
+  delete legacy.focusBlur;
+  legacy.enabled = true;
+  legacy.transitionMs = 0;
+  const legacyResult = env.call("tunnel-vision.set", legacy);
+  assert.equal(legacyResult.viewMode, "tunnel");
+  assert.deepEqual(plain(legacyResult.focusBlur), plain(S.focusBlurDefaults()));
+  let root = env.roots("pc-tunnel-vision")[0];
+  let mask = findElements(root, node => node.id === "pc-ve-tunnel-mask")[0];
+  let blur = findElements(root, node => node.id === "pc-ve-focus-blur")[0];
+  assert.ok(mask && blur, "both mask and Focus Blur layers exist in the shared root");
+  assert.equal(mask.style.display, "block");
+  assert.equal(blur.style.display, "none");
+  assert.equal(blur.style.pointerEvents, "none");
+  const blurNode = blur;
+
+  const blurConfig = plain({
+    ...base,
+    enabled: true,
+    viewMode: "focus-blur",
+    transitionMs: 0,
+    mode: "fixed",
+    shape: "circle",
+    radius: 42,
+    darkness: 77,
+    softness: 22
+  });
+  const blurResult = env.call("tunnel-vision.set", blurConfig);
+  assert.equal(blurResult.viewMode, "focus-blur");
+  assert.equal(blurResult.radius, 42);
+  assert.equal(blurResult.darkness, 77);
+  assert.equal(blurResult.softness, 22);
+  assert.equal(env.roots("pc-tunnel-vision").length, 1, "switching view style reuses the root");
+  root = env.roots("pc-tunnel-vision")[0];
+  mask = findElements(root, node => node.id === "pc-ve-tunnel-mask")[0];
+  blur = findElements(root, node => node.id === "pc-ve-focus-blur")[0];
+  assert.equal(blur, blurNode, "the blur layer node is reused");
+  assert.equal(mask.style.display, "none");
+  assert.equal(mask.style.backgroundImage, "none");
+  assert.equal(blur.style.display, "block");
+  assert.match(blur.style.backdropFilter, /^blur\(/);
+  assert.equal(typeof blur.style["-webkit-backdrop-filter"], "string");
+  assert.match(blur.style.maskImage, /radial-gradient\(circle /);
+  assert.equal(typeof blur.style["-webkit-mask-image"], "string");
+  assert.equal(blur.style.pointerEvents, "none");
+  assert.equal(String(root.style.zIndex), String(env.window.PuppetClientLayers.TUNNEL_VISION));
+
+  // Cursor mode drives Focus Blur through the same passive local pointer tracking.
+  env.call("tunnel-vision.set", plain({ ...blurConfig, mode: "cursor", sensitivity: 100, smoothing: 0, lag: 0 }));
+  const beforeMove = blur.style.maskImage;
+  let prevented = false;
+  env.window.dispatch("pointermove", { clientX: 250, clientY: 180, preventDefault() { prevented = true; } });
+  env.clock.runRaf(env.clock.now() + 50);
+  assert.notEqual(blur.style.maskImage, beforeMove, "cursor movement updates the Focus Blur mask");
+  assert.equal(prevented, false, "Focus Blur pointer handling never blocks game input");
+
+  // Dynamic radius and blur variation schedule animation and clean up on clear.
+  env.call("tunnel-vision.set", plain({
+    ...blurConfig,
+    mode: "dynamic",
+    minRadius: 10,
+    maxRadius: 60,
+    changeSpeed: 80,
+    focusBlur: { ...blurConfig.focusBlur, variation: 50 }
+  }));
+  assert.ok(env.clock.rafs.size > 0 || env.clock.pending() > 0, "animated Focus Blur schedules frames");
+  env.clock.runRaf(env.clock.now());
+  env.clock.runRaf(env.clock.now() + 120);
+
+  // Switching back restores the dark mask and keeps independent appearance settings.
+  const back = env.call("tunnel-vision.set", plain({ ...blurConfig, viewMode: "tunnel" }));
+  assert.equal(back.viewMode, "tunnel");
+  assert.equal(back.darkness, 77);
+  assert.equal(back.softness, 22);
+  assert.equal(back.focusBlur.intensity, blurConfig.focusBlur.intensity);
+  mask = findElements(env.roots("pc-tunnel-vision")[0], node => node.id === "pc-ve-tunnel-mask")[0];
+  blur = findElements(env.roots("pc-tunnel-vision")[0], node => node.id === "pc-ve-focus-blur")[0];
+  assert.equal(mask.style.display, "block");
+  assert.equal(blur.style.display, "none");
+
+  // Invalid new fields fail closed and leave the live layer intact.
+  assert.throws(() => env.call("tunnel-vision.set", {
+    ...blurConfig, viewMode: "focus-blur", focusBlur: { ...blurConfig.focusBlur, maxBlur: 99 }
+  }), /Tunnel|invalid|settings/i);
+  assert.equal(env.roots("pc-tunnel-vision").length, 1);
+
+  // Disabling uses the shared exit fade and removes both layers afterwards.
+  env.call("tunnel-vision.set", plain({ ...blurConfig, transitionMs: 250 }));
+  assert.equal(env.roots("pc-tunnel-vision").length, 1);
+  env.call("tunnel-vision.set", plain({ ...blurConfig, enabled: false, transitionMs: 250 }));
+  env.clock.advance(300);
+  assert.equal(env.roots("pc-tunnel-vision").length, 0);
+  assert.equal(env.clock.pending(), 0, "Focus Blur fade leaves no timers");
+
+  // Clear immediately removes animated Focus Blur; reconnect does not duplicate layers.
+  env.call("tunnel-vision.set", plain({ ...blurConfig, enabled: true, transitionMs: 0, focusBlur: { ...blurConfig.focusBlur, variation: 80 } }));
+  assert.ok(env.clock.rafs.size > 0 || env.clock.pending() > 0);
+  env.call("tunnel-vision.clear", {});
+  assert.equal(env.roots("pc-tunnel-vision").length, 0);
+  assert.equal(env.clock.pending(), 0);
+  env.cleanupAll();
+  assert.equal(env.commands.size, 0);
+  assert.equal(env.clock.pending(), 0);
+  env.install("tunnel-vision");
+  env.call("tunnel-vision.set", plain({ ...blurConfig, enabled: true, transitionMs: 0 }));
+  const reinstalled = env.roots("pc-tunnel-vision");
+  assert.equal(reinstalled.length, 1, "reconnect mounts one root");
+  assert.equal(findElements(reinstalled[0], node => node.id === "pc-ve-focus-blur").length, 1);
+  env.cleanupAll();
+  assert.equal(env.roots("pc-tunnel-vision").length, 0);
+  assert.equal(env.clock.pending(), 0);
+});
+
+test("Tunnel Vision control exposes the Focus Blur quick switch, contextual controls and restores legacy saved state", () => {
+  const env = createEnvironment();
+  env.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+  const context = vm.createContext({
+    window: env.window, document: env.document, console: env.logger,
+    setTimeout: env.clock.setTimeout, clearTimeout: env.clock.clearTimeout,
+    requestAnimationFrame: env.clock.requestAnimationFrame, cancelAnimationFrame: env.clock.cancelAnimationFrame,
+    performance: env.window.performance, Date, Math
+  });
+  env.window.PuppetClientVisualEffectsShared = env.window.PuppetClientVisualEffectsShared;
+  loadSharedInBrowserContext(context, env);
+  vm.runInContext(uiSource, context, { filename: "Features/Visual-Effects-UI.js" });
+  let registration = null;
+  env.window.PuppetClientControlPanel = {
+    registerControl(definition) { registration = definition; return () => {}; }
+  };
+  vm.runInContext(tunnelControlSource, context, { filename: "Features/Controls/Tunnel-Vision.js" });
+  assert.ok(registration);
+
+  const S = env.window.PuppetClientVisualEffectsShared;
+  const legacySaved = plain({
+    ...S.tunnelVisionDefaults(),
+    enabled: true,
+    mode: "offset",
+    shape: "circle",
+    radius: 41,
+    darkness: 73,
+    softness: 31,
+    offsetX: 12,
+    offsetY: -18,
+    sensitivity: 120,
+    smoothing: 45,
+    lag: 20
+  });
+  delete legacySaved.viewMode;
+  delete legacySaved.focusBlur;
+  const settings = { "2:state": legacySaved };
+  const sent = [];
+  let responseHandler = null;
+  let selectionHandler = null;
+  let participantHandler = null;
+  const selected = { id: "2", label: "Alice", bonded: true, metadata: {} };
+  const controlContext = {
+    getSelectedParticipant: () => ({ ...selected, metadata: { ...selected.metadata } }),
+    getParticipants: () => [{ ...selected }],
+    sendCommand(command, payload, participantId) {
+      sent.push({ command, payload: plain(payload), participantId });
+      return "req-" + sent.length;
+    },
+    onResponse(handler) { responseHandler = handler; return () => { responseHandler = null; }; },
+    onSelectionChange(handler) { selectionHandler = handler; return () => { selectionHandler = null; }; },
+    onParticipantStatus(handler) { participantHandler = handler; return () => { participantHandler = null; }; },
+    getSetting(key, fallback, participantId) {
+      const value = settings[participantId + ":" + key];
+      return value === undefined ? fallback : plain(value);
+    },
+    setSetting(key, value, participantId) { settings[participantId + ":" + key] = plain(value); return value; },
+    getControlState() { return null; },
+    getControlStatus() { return { status: "none", label: "Not set", enabled: false, revision: 0, applied: false, pending: false, error: null }; },
+    getLibrary() { return null; },
+    setLibrary() { return null; },
+    setStatus() {}
+  };
+  const workspace = env.document.createElement("div");
+  env.document.body.append(workspace);
+  let cleanup;
+  assert.doesNotThrow(() => { cleanup = registration.mount(controlContext, workspace); });
+  assert.equal(typeof cleanup, "function");
+  if (selectionHandler) selectionHandler(selected);
+
+  const hasClass = (node, cls) => String(node && node.className || "").split(/\s+/).includes(cls);
+  const findClass = (rootNode, cls) => findElements(rootNode, node => hasClass(node, cls));
+  const findSlider = labelText => {
+    const wraps = findClass(workspace, "ve-slider");
+    return wraps.filter(wrap => findElements(wrap, node =>
+      hasClass(node, "ve-field-label") && node.textContent === labelText).length > 0);
+  };
+  const isHiddenInTree = node => {
+    let current = node;
+    while (current && current !== workspace) {
+      if (current.hidden === true) return true;
+      if (current.style && current.style.display === "none") return true;
+      current = current.parentNode;
+    }
+    return false;
+  };
+
+  const enableToggle = findElements(workspace, node => node.type === "checkbox" && hasClass(node, "ve-toggle"))[0];
+  assert.ok(enableToggle && enableToggle.checked === true, "legacy saved enabled state is restored");
+  const switchWrap = findClass(workspace, "ve-vision-mode-switch")[0];
+  assert.ok(switchWrap, "the quick mode switch uses the shared ve-vision-mode-switch class");
+  const order = findElements(workspace, node => node === switchWrap || hasClass(node, "ve-preview-stage"));
+  assert.equal(order.indexOf(switchWrap) < order.indexOf(findClass(workspace, "ve-preview-stage")[0]), true, "mode switch sits above the preview and settings");
+  const switchButtons = findElements(switchWrap, node => node.tagName === "BUTTON" && hasClass(node, "ve-segment"));
+  const tunnelButton = switchButtons.find(node => node.textContent === "Tunnel Vision");
+  const blurButton = switchButtons.find(node => node.textContent === "Focus Blur");
+  assert.ok(tunnelButton && blurButton, "both vision modes are selectable");
+  assert.equal(tunnelButton.getAttribute("aria-pressed"), "true", "legacy state opens in Tunnel Vision mode");
+  assert.equal(blurButton.getAttribute("aria-pressed"), "false");
+
+  for (const label of ["Blur intensity", "Maximum blur", "Blur falloff", "Focus clarity", "Subtle blur variation"]) {
+    assert.equal(findSlider(label).length >= 1, true, "Focus Blur control is present: " + label);
+  }
+  assert.equal(findSlider("Edge softness").length >= 2, true, "tunnel and Focus Blur keep separate edge softness controls");
+  const darknessSlider = findSlider("Outer darkness")[0];
+  const blurIntensitySlider = findSlider("Blur intensity")[0];
+  assert.ok(darknessSlider && blurIntensitySlider);
+  assert.equal(isHiddenInTree(darknessSlider), false, "tunnel darkness is visible in Tunnel Vision mode");
+  assert.equal(isHiddenInTree(blurIntensitySlider), true, "Focus Blur controls are contextual and hidden in Tunnel Vision mode");
+
+  const caption = findClass(workspace, "ve-preview-caption")[0];
+  const focusMarker = findClass(workspace, "ve-preview-focus")[0];
+  const previewBlur = findClass(workspace, "ve-preview-blur")[0];
+  const previewMask = findElements(workspace, node => node.id === "pc-tunnel-vision-preview-mask")[0];
+  assert.ok(caption && focusMarker && previewBlur && previewMask);
+  assert.match(caption.textContent, /Tunnel Vision/);
+  assert.equal(previewBlur.style.display, "none");
+  assert.equal(previewMask.style.display, "block");
+  const focusLeft = focusMarker.style.left;
+  const focusTop = focusMarker.style.top;
+  assert.ok(focusLeft && focusTop, "fixed focus marker is positioned");
+
+  // Switch to Focus Blur: same shared focus settings and position, defaults for blur.
+  blurButton.click();
+  const toBlur = sent[sent.length - 1];
+  assert.equal(toBlur.command, "tunnel-vision.set");
+  assert.equal(toBlur.payload.viewMode, "focus-blur");
+  assert.equal(toBlur.payload.enabled, true);
+  assert.equal(toBlur.payload.mode, "offset");
+  assert.equal(toBlur.payload.shape, "circle");
+  assert.equal(toBlur.payload.radius, 41);
+  assert.equal(toBlur.payload.offsetX, 12);
+  assert.equal(toBlur.payload.offsetY, -18);
+  assert.equal(toBlur.payload.sensitivity, 120);
+  assert.equal(toBlur.payload.smoothing, 45);
+  assert.equal(toBlur.payload.lag, 20);
+  assert.equal(toBlur.payload.darkness, 73);
+  assert.equal(toBlur.payload.softness, 31);
+  assert.deepEqual(plain(toBlur.payload.focusBlur), plain(S.focusBlurDefaults()));
+  assert.equal(blurButton.getAttribute("aria-pressed"), "true");
+  assert.equal(tunnelButton.getAttribute("aria-pressed"), "false");
+  assert.equal(isHiddenInTree(darknessSlider), true, "tunnel darkness is hidden in Focus Blur mode");
+  assert.equal(isHiddenInTree(blurIntensitySlider), false, "blur controls are visible in Focus Blur mode");
+  assert.equal(previewMask.style.display, "none");
+  assert.equal(previewBlur.style.display, "block");
+  assert.match(previewBlur.style.backdropFilter, /^blur\(/);
+  assert.match(previewBlur.style.maskImage, /radial-gradient\(circle /);
+  assert.match(caption.textContent, /Focus Blur/);
+  assert.equal(focusMarker.style.left, focusLeft, "shared focus position is preserved on switch");
+  assert.equal(focusMarker.style.top, focusTop);
+  assert.equal(settings["2:state"].viewMode, "focus-blur", "mode switch saves locally");
+
+  // Blur appearance edits update preview, save and send; switching back keeps both sets.
+  const range = findElements(blurIntensitySlider, node => node.type === "range")[0];
+  range.value = "85";
+  range.dispatch("input");
+  range.dispatch("change");
+  const intensitySent = sent[sent.length - 1];
+  assert.equal(intensitySent.payload.viewMode, "focus-blur");
+  assert.equal(intensitySent.payload.focusBlur.intensity, 85);
+  assert.equal(settings["2:state"].focusBlur.intensity, 85);
+  assert.match(previewBlur.style.backdropFilter, /^blur\(/);
+
+  tunnelButton.click();
+  const backToTunnel = sent[sent.length - 1];
+  assert.equal(backToTunnel.payload.viewMode, "tunnel");
+  assert.equal(backToTunnel.payload.darkness, 73, "tunnel darkness is remembered");
+  assert.equal(backToTunnel.payload.softness, 31, "tunnel softness is remembered");
+  assert.equal(backToTunnel.payload.focusBlur.intensity, 85, "Focus Blur appearance is remembered");
+  assert.equal(previewBlur.style.display, "none");
+  assert.equal(previewMask.style.display, "block");
+  assert.equal(focusMarker.style.left, focusLeft);
+
+  blurButton.click();
+  const backToBlur = sent[sent.length - 1];
+  assert.equal(backToBlur.payload.viewMode, "focus-blur");
+  assert.equal(backToBlur.payload.focusBlur.intensity, 85);
+  assert.equal(previewBlur.style.display, "block");
+  assert.equal(focusMarker.style.left, focusLeft);
+
+  // Reset defaults returns to Tunnel Vision style and default blur values.
+  const resetButton = findElements(workspace, node => node.tagName === "BUTTON" && node.textContent === "Reset to defaults")[0];
+  assert.ok(resetButton);
+  resetButton.click();
+  const resetSent = sent[sent.length - 1];
+  assert.equal(resetSent.payload.viewMode, "tunnel");
+  assert.deepEqual(plain(resetSent.payload.focusBlur), plain(S.focusBlurDefaults()));
+  assert.equal(isHiddenInTree(blurIntensitySlider), true);
+
+  // A previous response for the superseded request is ignored while a new one is pending.
+  assert.ok(responseHandler);
+  const statusNode = findClass(workspace, "ve-status")[0];
+  assert.ok(statusNode);
+  responseHandler({ from: "2", command: "tunnel-vision.set", requestId: "req-stale", status: "ok", result: plain(resetSent.payload) });
+  assert.match(statusNode.textContent, /off|Preview ready/i);
+
+  cleanup();
+  assert.equal(env.clock.pending(), 0, "control cleanup removes preview frames and timers");
+});
+
 function loadSharedInBrowserContext(context, env) {
   vm.runInContext(sharedSource, context, { filename: "Features/Visual-Effects-Shared.js" });
   assert.ok(context.window.PuppetClientVisualEffectsShared || env.window.PuppetClientVisualEffectsShared);

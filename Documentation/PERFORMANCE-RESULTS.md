@@ -127,3 +127,7 @@ Timed Blindness reliability implementation is documented in `Documentation/TIMED
 ## Note (Task 32, version 0.24.0)
 
 The Stage 1–4 measurements above are historical baselines. Current bundle sizing, lazy-loading and rendering notes for Task 32 (Distortion + Tunnel Vision) are in `Documentation/PERFORMANCE-OPTIMISATION.md` under "Task 32 — Distortion and Tunnel Vision additions (0.24.0)" and in `Documentation/VISUAL-EFFECTS.md`.
+
+## Note (Task 33, version 0.25.0)
+
+Task 33 adds Attention Spotlight, Key Confusion, Input Delay and Focus Blur inside Tunnel Vision. Current sizing is in `Documentation/PERFORMANCE-OPTIMISATION.md` under "Task 33 — Attention Spotlight, Key Confusion, Input Delay and Focus Blur (0.25.0)": 0.25.0 build `a385a9686bab6a85` has 696,720 bytes required startup JS (+62,176 / +9.7% vs 0.24.0), 381,009 bytes optional JS (+66,418 / +21.1%) and 1,077,729 bytes total JS (+122,594 / +12.8%) across 18 bundles. The three new control workspaces are lazy bundles (22,687 / 18,912 / 20,798 bytes); `control-tunnel-vision` is 22,670 bytes. Interaction schemas, input safety and verification limits are in `Documentation/INTERACTION-CONTROLS.md` and `Documentation/VISUAL-EFFECTS.md`.

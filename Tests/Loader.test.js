@@ -26,6 +26,9 @@ const allowedPaths = [
   "dist/Puppet-Client.control-blindness.js",
   "dist/Puppet-Client.control-distortion.js",
   "dist/Puppet-Client.control-tunnel-vision.js",
+  "dist/Puppet-Client.control-attention-spotlight.js",
+  "dist/Puppet-Client.control-key-confusion.js",
+  "dist/Puppet-Client.control-input-delay.js",
   "dist/Puppet-Client.control-type.js",
   "dist/Puppet-Client.control-words.js",
   "dist/Puppet-Client.control-text-overlay.js",
@@ -41,6 +44,9 @@ const controlPaths = Object.freeze({
   "blindness": "dist/Puppet-Client.control-blindness.js",
   "distortion": "dist/Puppet-Client.control-distortion.js",
   "tunnel-vision": "dist/Puppet-Client.control-tunnel-vision.js",
+  "attention-spotlight": "dist/Puppet-Client.control-attention-spotlight.js",
+  "key-confusion": "dist/Puppet-Client.control-key-confusion.js",
+  "input-delay": "dist/Puppet-Client.control-input-delay.js",
   "type": "dist/Puppet-Client.control-type.js",
   "words": "dist/Puppet-Client.control-words.js",
   "text-overlay": "dist/Puppet-Client.control-text-overlay.js",
@@ -89,7 +95,7 @@ test("the DEV permanent loader advertises the expected metadata and manifest v2 
   assert.equal(devSource.includes('const REPOSITORY="AliciaxxBC/Puppet-Client-DEV";'), true);
   assert.equal(devSource.includes('const CHANNEL="main";'), true);
   assert.equal(devSource.includes('const PREFIX="[Puppet Client DEV]";'), true);
-  assert.equal(devSource.includes('const LOADER_VERSION="0.20.0";'), true);
+  assert.equal(devSource.includes('const LOADER_VERSION="0.21.0";'), true);
   assert.equal(devSource.includes('const MANIFEST_VERSION=2;'), true);
   assert.equal(devSource.includes('const MANIFEST_PATH="dist/manifest.json"'), true);
   assert.equal(devSource.includes('const CACHE_NAME="puppet-client-v2"'), true);
@@ -136,7 +142,7 @@ test("the committed manifest v2 matches the committed bundles, asset and package
   assert.equal(manifest.manifestVersion, 2);
   assert.equal(manifest.channel, "main");
   assert.equal(manifest.version, packageJson.version);
-  assert.equal(manifest.minLoaderVersion, "0.20.0");
+  assert.equal(manifest.minLoaderVersion, "0.21.0");
   assert.equal(manifest.runtimeContract, 1);
   assert.equal(manifest.protocolVersion, "PUPPET/1");
   assert.match(manifest.buildId, /^[0-9a-f]{16}$/);
@@ -235,7 +241,7 @@ function makeManifest(version, bundles, assetBytes, mutate) {
     channel: "main",
     version,
     buildId: sha256(Buffer.from(entries.map(item => `${item.path}:${item.sha256}`).concat(assets.map(item => `asset:${item.path}:${item.sha256}`)).join("\n"), "utf8")).slice(0, 16),
-    minLoaderVersion: "0.20.0",
+    minLoaderVersion: "0.21.0",
     runtimeContract: 1,
     protocolVersion: "PUPPET/1",
     bundles: entries,
@@ -547,7 +553,7 @@ test("loader downloads only required bundles with pinned immutable URLs, verifie
     assert.equal(state.error, undefined);
     assert.equal(state.executed, 3);
     assert.equal(state.commit, REF);
-    assert.equal(state.loaderVersion, "0.20.0");
+    assert.equal(state.loaderVersion, "0.21.0");
     assert.equal(state.cacheAvailable, true);
     assert.equal(state.optionalStatus, "idle");
     assert.deepEqual(env.executionOrder, requiredPaths);
@@ -1274,7 +1280,7 @@ test("legacy loadOptionalBundles loads branding and every control exactly once a
     assert.equal(first.loaded, true);
     assert.equal(second.loaded, true);
     assert.deepEqual([...first.paths].sort(), [...optionalPaths].sort());
-    assert.equal(state.executed, 15);
+    assert.equal(state.executed, 18);
     assert.equal(state.optionalStatus, "loaded");
     for (const optionalPath of optionalPaths) {
       assert.equal(env.requests.filter(url => url === rawBase + "/" + REF + "/" + optionalPath).length, 1, "one request for " + optionalPath);
@@ -1285,7 +1291,7 @@ test("legacy loadOptionalBundles loads branding and every control exactly once a
     const third = await runtime.loadOptionalBundles();
     assert.equal(third.loaded, true);
     assert.equal(env.requests.length, before);
-    assert.equal(state.executed, 15);
+    assert.equal(state.executed, 18);
   } finally {
     stopRuntime(env.sandbox);
   }
@@ -1307,7 +1313,7 @@ test("legacy loadOptionalBundles allows retry after a missing control and report
     env.missingPaths.delete(controlPaths.type);
     const retried = await runtime.loadOptionalBundles();
     assert.equal(retried.loaded, true);
-    assert.equal(state.executed, 15);
+    assert.equal(state.executed, 18);
     assert.equal(env.executionOrder.filter(item => item === controlPaths.type).length, 1);
     assert.equal(env.executionOrder.filter(item => item === controlPaths.luck).length, 1, "previously loaded controls are not executed twice");
   } finally {

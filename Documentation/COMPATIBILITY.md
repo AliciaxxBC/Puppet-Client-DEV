@@ -6,8 +6,8 @@ Puppet Client is designed to detect, contain and diagnose compatibility failures
 
 | Version | Where it lives | When to change it |
 |---|---|---|
-| Loader version | `0.16.0` — `LOADER_VERSION` in `Puppet-Client.user.js` | Only when the installed userscript needs new loader functionality or a security fix. |
-| Userscript `@version` | Header of `Puppet-Client.user.js` | Together with `package.json` version so userscript managers offer an update. |
+| Loader version | DEV `0.21.0` — `LOADER_VERSION` in `Puppet-Client-DEV.user.js` (Stable `Puppet-Client.user.js` is untouched at loader `0.18.0`) | Only when the installed userscript needs new loader functionality or a security fix. |
+| Userscript `@version` | Header of `Puppet-Client-DEV.user.js` (DEV; Stable `Puppet-Client.user.js` untouched) | Together with `package.json` version so userscript managers offer an update. |
 | Application version | `package.json` version → manifest `version` | Every published application release. Does not require a loader reinstall. |
 | Manifest format | `MANIFEST_VERSION` in loader and `scripts/build-config.js` | Only when manifest fields change incompatibly; loader and builder must agree. |
 | Runtime contract | `RUNTIME_CONTRACT_VERSION` in loader and build config | Only when module globals/contracts change incompatibly. |
@@ -19,7 +19,7 @@ The manifest's `minLoaderVersion` is the minimum loader that can consume the new
 ## Adding or changing a source module
 
 1. Add/edit the file under `Core/`, `UI/` or `Features/`.
-2. Add it to the correct bundle and position in `scripts/build-config.js` (`BUNDLES`). `ALLOWED_BUNDLES` and the loader's hardcoded allow-list stay the exact 15-bundle allow-list; control workspaces go in their own `CONTROL_BUNDLES` entry. Shared visual-effects modules (`Features/Visual-Effects-Shared.js`, `Features/Visual-Effects-UI.js`) live in `runtime-2`; each visual control bundle contains only its workspace.
+2. Add it to the correct bundle and position in `scripts/build-config.js` (`BUNDLES`). `ALLOWED_BUNDLES` and the loader's hardcoded allow-list stay the exact 18-bundle allow-list; control workspaces go in their own `CONTROL_BUNDLES` entry. Shared visual-effects/input modules (`Features/Visual-Effects-Shared.js`, `Features/Visual-Effects-UI.js`, `Features/Input-Hook-Shared.js`, `Features/Attention-Spotlight-Shared.js`, `Features/Key-Confusion-Shared.js`, `Features/Input-Delay-Shared.js`) live in `runtime-2`; each visual/interaction control bundle contains only its workspace.
 3. Respect load order: `Layers`, `Compatibility`, `Contracts`, `Health`, `Activity-Log`, `Control-State`, `Storage`, `Logo`, `Puppeteer-Core`, `Puppet-Core`, `Transport`, `Bond-Engine`; runtime-2 adds Session, Tethering UI, Puppeteer features, `Control-Catalogue` (before Control-Panel), Control/Logs UI, Puppet features, Speech Rules, shared helpers and executors; `branding.js` holds only `Core/Branding.js`; each `control-*.js` holds one `Features/Controls/*.js` module.
 4. If the module exposes a shared global API, add or update its contract in `Core/Contracts.js`.
 5. Run `npm run build:bundles`, `npm test`, and check `git diff --exit-code -- dist`.

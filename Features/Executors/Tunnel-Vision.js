@@ -1,7 +1,8 @@
-/* Puppet Client Tunnel Vision executor: one click-through full-viewport mask.
- * Fixed, cursor-following, offset and dynamic modes share the exact gradient
- * model used by the Puppeteer preview. Pointer events are passive and only
- * observed in cursor mode; the layer never receives clicks.
+/* Puppet Client Tunnel Vision executor: one click-through full-viewport layer
+ * with a dark mask and a reusable Focus Blur backdrop layer. Fixed,
+ * cursor-following, offset and dynamic modes share the exact plan used by the
+ * Puppeteer preview. Pointer events are passive and only observed in cursor
+ * mode; the layers never receive clicks.
  */
 (() => {
   "use strict";
@@ -136,6 +137,7 @@
       let closed = false;
       let root = null;
       let mask = null;
+      let blurLayer = null;
       let currentFocus = { x: 0, y: 0 };
       let targetFocus = { x: 0, y: 0 };
       let focusReady = false;
@@ -238,8 +240,8 @@
           overflow: "hidden"
         });
         if (!root) return;
-        // The root alone carries the pc-tunnel-vision prefix; the mask is
-        // found through its owned root layer.
+        // The root alone carries the pc-tunnel-vision prefix; the mask and
+        // Focus Blur layer are found through their owned root layer.
         mask = makeNode("div", "pc-ve-tunnel-mask", {
           position: "absolute",
           inset: "0",
@@ -249,10 +251,27 @@
           pointerEvents: "none",
           backgroundColor: "transparent"
         });
+        blurLayer = makeNode("div", "pc-ve-focus-blur", {
+          position: "absolute",
+          inset: "0",
+          width: "100%",
+          height: "100%",
+          display: "none",
+          pointerEvents: "none",
+          backgroundColor: "transparent",
+          backdropFilter: "none",
+          "-webkit-backdrop-filter": "none",
+          maskImage: "none",
+          "-webkit-mask-image": "none"
+        });
         lockPointerEvents(root);
         if (mask) {
           lockPointerEvents(mask);
           appendNode(root, mask);
+        }
+        if (blurLayer) {
+          lockPointerEvents(blurLayer);
+          appendNode(root, blurLayer);
         }
         root.style.opacity = "0";
         applyRootTransition();
@@ -278,9 +297,11 @@
         if (resizeTimer !== null && clearTimer) clearTimer(resizeTimer);
         resizeTimer = null;
         removeNode(mask);
+        removeNode(blurLayer);
         removeNode(root);
         root = null;
         mask = null;
+        blurLayer = null;
         focusReady = false;
         cursorMoving = false;
         pointerClient = null;
@@ -425,10 +446,15 @@
         );
         if (!plan || !plan.active) {
           if (mask) mask.style.display = "none";
+          if (blurLayer) blurLayer.style.display = "none";
           return plan || null;
         }
         Object.assign(mask.style, plan.style);
         lockPointerEvents(mask);
+        if (blurLayer) {
+          Object.assign(blurLayer.style, plan.blurStyle);
+          lockPointerEvents(blurLayer);
+        }
         lockPointerEvents(root);
         return plan;
       }
