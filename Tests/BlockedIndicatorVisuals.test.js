@@ -1,8 +1,8 @@
 "use strict";
 
 // Focused coverage for the shared Puppet Client blocked-button visual identity:
-// a scoped, static, translucent pink/raspberry + purple inset treatment that
-// preserves the original game button, truthful style/tag lifecycle, legacy
+// a scoped, static, opaque exact #FF83E6 inset fill with the existing
+// same-pink glow and shadow structure, truthful style/tag lifecycle, legacy
 // styleText fallback and accurate Interface Control workspace wording.
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -135,39 +135,7 @@ function parseColors(css) {
   return result;
 }
 
-function hue(color) {
-  const r = color.r / 255;
-  const g = color.g / 255;
-  const b = color.b / 255;
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const delta = max - min;
-  if (delta === 0) return 0;
-  let value;
-  if (max === r) value = ((g - b) / delta) % 6;
-  else if (max === g) value = (b - r) / delta + 2;
-  else value = (r - g) / delta + 4;
-  value *= 60;
-  if (value < 0) value += 360;
-  return value;
-}
-
-function hsvSaturation(color) {
-  const r = color.r / 255;
-  const g = color.g / 255;
-  const b = color.b / 255;
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  return max === 0 ? 0 : (max - min) / max;
-}
-
-function lightness(color) {
-  const max = Math.max(color.r, color.g, color.b) / 255;
-  const min = Math.min(color.r, color.g, color.b) / 255;
-  return (max + min) / 2;
-}
-
-test("blocked marker builds a scoped, lightweight pink/raspberry and purple treatment for Leaving and Wardrobe", () => {
+test("blocked marker builds a scoped, lightweight exact #FF83E6 treatment for Leaving and Wardrobe", () => {
   for (const spec of VARIANTS) {
     const doc = new FakeDocument();
     const button = doc.addButton(spec.buttonId);
@@ -199,20 +167,27 @@ test("blocked marker builds a scoped, lightweight pink/raspberry and purple trea
 
     const css = style.textContent;
     assert.equal(css.includes(".legacy-rule"), false, "variant CSS replaces legacy styleText");
-    assert.equal(/background\s*:/i.test(css), false, "original button background is not replaced");
-    assert.equal(/background-image/i.test(css), false, "original button background image is not replaced");
+    assert.equal(/background\s*:/i.test(css), false, "the background property is not overridden");
+    assert.equal(/background-image/i.test(css), false, "the background-image property is not overridden");
     assert.equal(/\bfilter\s*:/i.test(css), false, "no filter effect is used");
     assert.equal(/animation|transition|@keyframes|backdrop-filter/i.test(css), false, "treatment is static CSS only");
-    assert.equal(/#[0-9a-f]{3,8}\b/i.test(css), false, "treatment uses translucent rgba values, not solid hex fills");
     assert.equal(/\b(red|crimson|firebrick|orange|green)\b/i.test(css), false, "no semantic red/green/orange colours");
     assert.equal(/(?:^|[;{])\s*(?:display|position|width|height|opacity|color|border)\s*:/i.test(css), false,
       "button layout, text colour and border are not changed");
-    assert.match(css, /box-shadow:inset 0 0 0 999px /, "translucent inset tint layers are present");
-    assert.match(css, /inset 0 0 0 1px rgba\(/, "thin pink edge accent is present");
-    assert.match(css, /,0 0 10px rgba\(/, "restrained soft glow is present");
+    assert.equal(/linear-gradient|radial-gradient/i.test(css), false, "no gradient is introduced");
+    assert.equal(css.includes("inset 0 0 0 999px #FF83E6"), true,
+      "opaque exact #FF83E6 inset fill is present: " + spec.variant);
+    assert.equal(css.includes("inset 0 0 0 1px #FF83E6"), true,
+      "the existing 1px inset ring uses the exact pink");
+    assert.match(css, /,0 0 10px rgba\(255, 131, 230, 0\.37\)!important/,
+      "the existing soft glow uses the exact #FF83E6 RGB at its existing opacity");
     assert.equal((css.match(/!important/g) || []).length, 2, "only the base and hover box-shadow need !important");
 
     const base = "#" + spec.buttonId + '[data-pc-interface-blocked="true"]';
+    const expected = base + "{box-shadow:inset 0 0 0 999px #FF83E6,inset 0 0 0 999px #FF83E6,inset 0 0 0 1px #FF83E6,0 0 10px rgba(255, 131, 230, 0.37)!important}" +
+      base + ":hover{box-shadow:inset 0 0 0 999px #FF83E6,inset 0 0 0 999px #FF83E6,inset 0 0 0 1px #FF83E6,0 0 14px rgba(255, 131, 230, 0.44)!important}";
+    assert.equal(css, expected, "marker emits the exact opaque #FF83E6 CSS and existing shadow structure");
+    assert.equal((css.match(/#FF83E6/g) || []).length, 6, "fill and ring use only exact #FF83E6 hex");
     const rules = ruleSelectors(css);
     assert.equal(rules.length, 2, "base and hover rules only");
     for (const selector of rules) {
@@ -221,54 +196,15 @@ test("blocked marker builds a scoped, lightweight pink/raspberry and purple trea
     }
 
     const colors = parseColors(css);
-    assert.ok(colors.length >= 8, "palette uses translucent rgba colours");
-    const pinks = colors.filter(color =>
-      color.r >= 190 && color.b >= 100 && color.g < 110 &&
-      hue(color) >= 305 && hue(color) <= 345);
-    const purples = colors.filter(color =>
-      color.b > color.r && color.r > color.g && color.b >= 180 &&
-      hue(color) >= 250 && hue(color) <= 300);
-    assert.ok(pinks.length >= 4, "pink/raspberry tints are present: " + spec.variant);
-    assert.ok(purples.length >= 2, "subtle purple overlay tints are present: " + spec.variant);
-    for (const color of colors) {
-      assert.ok(color.a > 0 && color.a < 1, "every tint is translucent");
-      const value = hue(color);
-      assert.ok(value >= 250 && value <= 345,
-        "colour stays in the pink/purple range (hue " + value.toFixed(1) + ")");
-    }
-
-    // Lock the deeper, richer raspberry-magenta direction (Task 39): pale or
-    // washed-out tints and edges must not satisfy the blocked-button palette.
-    const roles = {
-      glass: colors[0], shade: colors[1], edge: colors[2], glow: colors[3],
-      hoverGlass: colors[4], hoverShade: colors[5], hoverEdge: colors[6], hoverGlow: colors[7]
-    };
-    for (const role of ["glass", "glow", "hoverGlass", "hoverGlow"]) {
-      const color = roles[role];
-      assert.ok(lightness(color) <= 0.50,
-        spec.variant + " " + role + " is deep (lightness " + lightness(color).toFixed(2) + ")");
-      assert.ok(hsvSaturation(color) >= 0.85,
-        spec.variant + " " + role + " is richly saturated (HSV S " + hsvSaturation(color).toFixed(2) + ")");
-    }
-    for (const role of ["edge", "hoverEdge"]) {
-      const color = roles[role];
-      assert.ok(lightness(color) <= 0.68,
-        spec.variant + " " + role + " is a rich ring, not pale (lightness " + lightness(color).toFixed(2) + ")");
-      assert.ok(hsvSaturation(color) >= 0.65,
-        spec.variant + " " + role + " keeps saturated raspberry-pink colour (HSV S " + hsvSaturation(color).toFixed(2) + ")");
-    }
-    for (const role of ["shade", "hoverShade"]) {
-      const color = roles[role];
-      assert.ok(color.b > color.r && color.r > color.g, spec.variant + " " + role + " is aubergine-purple");
-      assert.ok(lightness(color) <= 0.46,
-        spec.variant + " " + role + " is deep aubergine (lightness " + lightness(color).toFixed(2) + ")");
-      assert.ok(hsvSaturation(color) >= 0.70,
-        spec.variant + " " + role + " is saturated purple (HSV S " + hsvSaturation(color).toFixed(2) + ")");
-    }
+    assert.equal(colors.length, 2, "only the base and hover glow colours use alpha");
+    assert.deepEqual(colors.map(color => [color.r, color.g, color.b]), [[255, 131, 230], [255, 131, 230]],
+      "glow colour is the exact #FF83E6 RGB");
+    assert.deepEqual(colors.map(color => color.a), [0.37, 0.44],
+      "existing glow alpha values are preserved");
   }
 });
 
-test("Leaving and Wardrobe share one visual language with a restrained variant accent", () => {
+test("Leaving and Wardrobe use the exact same #FF83E6 blocked pink and rule structure", () => {
   const css = {};
   for (const spec of VARIANTS) {
     const doc = new FakeDocument();
@@ -284,14 +220,16 @@ test("Leaving and Wardrobe share one visual language with a restrained variant a
     handle.release();
     assert.equal(doc.styles().length, 0, "release removes the style after the variant check");
   }
-  const normalise = text => text
-    .replace(/#chat-room-menu-(?:Exit|Dress)/g, "#button")
-    .replace(/rgba\([^)]*\)/g, "rgba()");
+  const normalise = text => text.replace(/#chat-room-menu-(?:Exit|Dress)/g, "#button");
   assert.equal(normalise(css.leaving), normalise(css.wardrobe),
-    "both variants use identical scoped rule structure");
-  assert.notEqual(css.leaving, css.wardrobe, "each variant has a restrained accent");
-  assert.match(css.leaving, /:hover\{box-shadow:inset 0 0 0 999px /);
-  assert.match(css.wardrobe, /:hover\{box-shadow:inset 0 0 0 999px /);
+    "both variants use identical blocked pink rule structure and colours");
+  assert.notEqual(css.leaving, css.wardrobe, "each variant remains scoped to its own button");
+  for (const variant of ["leaving", "wardrobe"]) {
+    assert.ok(css[variant].includes("#FF83E6"), variant + " uses the exact blocked pink");
+    assert.match(css[variant], /:hover\{box-shadow:inset 0 0 0 999px #FF83E6,/);
+  }
+  assert.match(css.leaving, /#chat-room-menu-Exit\[data-pc-interface-blocked="true"\]/);
+  assert.match(css.wardrobe, /#chat-room-menu-Dress\[data-pc-interface-blocked="true"\]/);
 });
 
 test("blocked marker stays truthful: lazy style, fast cached sync, retagging and complete release", () => {

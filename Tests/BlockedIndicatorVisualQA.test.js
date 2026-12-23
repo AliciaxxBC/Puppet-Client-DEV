@@ -1,10 +1,10 @@
 "use strict";
 
 // Independent QA coverage for the shared Puppet Client blocked-button visual
-// identity. Verifies that the shared marker builds scoped, static, translucent
-// pink/raspberry + purple inset styles without replacing the original game
-// button background, keeps the style/tag lifecycle truthful, and that the
-// Leaving/Wardrobe controllers delegate their visuals to the shared marker.
+// identity. Verifies that the shared marker builds scoped, static CSS with an
+// opaque exact #FF83E6 inset fill and the existing same-pink glow, does not
+// override the button background or layout, keeps the style/tag lifecycle
+// truthful, and that the Leaving/Wardrobe controllers delegate to the marker.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -143,31 +143,12 @@ function parseRgba(css) {
   return colors;
 }
 
-function rgbToHsl({ r, g, b }) {
-  const red = r / 255;
-  const green = g / 255;
-  const blue = b / 255;
-  const max = Math.max(red, green, blue);
-  const min = Math.min(red, green, blue);
-  const delta = max - min;
-  const lightness = (max + min) / 2;
-  if (delta === 0) return { h: 0, s: 0, l: lightness };
-  const saturation = delta / (1 - Math.abs(2 * lightness - 1));
-  let hue;
-  if (max === red) hue = ((green - blue) / delta) % 6;
-  else if (max === green) hue = (blue - red) / delta + 2;
-  else hue = (red - green) / delta + 4;
-  hue *= 60;
-  if (hue < 0) hue += 360;
-  return { h: hue, s: saturation, l: lightness };
-}
-
 const VARIANTS = [
   { variant: "leaving", buttonId: "chat-room-menu-Exit", styleId: "pc-interface-leaving-style", flag: "data-pc-interface-leaving" },
   { variant: "wardrobe", buttonId: "chat-room-menu-Dress", styleId: "pc-interface-wardrobe-style", flag: "data-pc-interface-wardrobe" }
 ];
 
-test("blocked-button CSS is scoped, translucent pink/raspberry + purple and never replaces the original background", () => {
+test("blocked-button CSS is scoped, uses exact opaque #FF83E6 pink and never changes backgrounds or layout", () => {
   for (const spec of VARIANTS) {
     const doc = new FakeDocument();
     const button = doc.addButton(spec.buttonId);
@@ -213,24 +194,25 @@ test("blocked-button CSS is scoped, translucent pink/raspberry + purple and neve
       assert.ok(properties.includes("box-shadow"), "the tint is a box-shadow layer");
     }
 
-    // The original background/gradients remain untouched: stacked inset
-    // shadows provide the translucent glass tint.
-    assert.ok(css.includes("inset 0 0 0 999px"), "translucent inset tint layers are used");
-    assert.ok(/\binset 0 0 0 1px\b/.test(css), "a thin edge accent is included");
+    const expected = target + "{box-shadow:inset 0 0 0 999px #FF83E6,inset 0 0 0 999px #FF83E6,inset 0 0 0 1px #FF83E6,0 0 10px rgba(255, 131, 230, 0.37)!important}" +
+      target + ":hover{box-shadow:inset 0 0 0 999px #FF83E6,inset 0 0 0 999px #FF83E6,inset 0 0 0 1px #FF83E6,0 0 14px rgba(255, 131, 230, 0.44)!important}";
+    assert.equal(css, expected, "exact opaque #FF83E6 base and hover CSS with the existing shadow structure");
+    assert.ok(css.includes("inset 0 0 0 999px #FF83E6"), "opaque exact #FF83E6 inset fill is used");
+    assert.ok(/\binset 0 0 0 1px #FF83E6\b/.test(css), "the existing thin inset edge uses exact #FF83E6");
     assert.equal(/linear-gradient|radial-gradient/.test(css), false, "no gradient replaces the button");
+    assert.equal(/(?:^|[;{])box-shadow:[^;}]*999px\s+rgba\(/i.test(css), false,
+      "the visible fill is not translucent");
+    assert.equal((css.match(/#FF83E6/g) || []).length, 6, "fill and ring use only exact #FF83E6 hex");
 
     const colors = parseRgba(css);
-    assert.ok(colors.length >= 8, "tint, edge and glow colours are rgba");
-    let translucentTints = 0;
+    assert.equal(colors.length, 2, "only the base and hover glow colours use rgba");
     for (const color of colors) {
-      const hsl = rgbToHsl(color);
-      assert.ok(hsl.h >= 260 && hsl.h <= 345,
-        spec.variant + " colour hue must be pink/raspberry/purple, got " + hsl.h.toFixed(1));
-      assert.ok(hsl.s >= 0.25, spec.variant + " colour must be saturated, got " + hsl.s.toFixed(2));
-      if (color.a > 0 && color.a < 0.35) translucentTints += 1;
-      assert.ok(color.a <= 0.95, "no fully opaque paint colour");
+      assert.deepEqual([color.r, color.g, color.b], [255, 131, 230],
+        spec.variant + " glow uses the exact #FF83E6 RGB");
+      assert.ok(color.a > 0 && color.a < 1, "the existing glow keeps translucent alpha");
     }
-    assert.ok(translucentTints >= 4, "at least the glass and purple shade layers are translucent");
+    assert.deepEqual(colors.map(color => color.a), [0.37, 0.44],
+      "the existing glow alpha values are preserved");
     assert.equal(/rgba\(\s*255\s*,\s*0\s*,\s*0/.test(css), false, "no pure red");
     assert.equal(/\b(?:red|green|orange)\b/i.test(stripComments(css)), false, "no semantic status colour names");
   }

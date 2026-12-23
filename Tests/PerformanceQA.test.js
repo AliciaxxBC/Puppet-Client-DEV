@@ -670,29 +670,13 @@ function parseRgba(css) {
   return colors;
 }
 
-function rgbToHsl({ r, g, b }) {
-  const red = r / 255, green = g / 255, blue = b / 255;
-  const max = Math.max(red, green, blue), min = Math.min(red, green, blue);
-  const delta = max - min;
-  const lightness = (max + min) / 2;
-  if (delta === 0) return { h: 0, s: 0, l: lightness };
-  const saturation = delta / (1 - Math.abs(2 * lightness - 1));
-  let hue;
-  if (max === red) hue = ((green - blue) / delta) % 6;
-  else if (max === green) hue = (blue - red) / delta + 2;
-  else hue = (red - green) / delta + 4;
-  hue *= 60;
-  if (hue < 0) hue += 360;
-  return { h: hue, s: saturation, l: lightness };
-}
-
 const markerSource = read("Features/Interface-Control-Marker.js");
 const leavingSource = read("Features/Executors/Interface-Control-Leaving.js");
 const wardrobeSource = read("Features/Executors/Interface-Control-Wardrobe.js");
 const positionSource = read("Features/Executors/Position-Controller.js");
 const interfaceSharedSource = read("Features/Interface-Control-Shared.js");
 
-test("blocked-button marker CSS is scoped, static and translucent pink/purple without replacing backgrounds", () => {
+test("blocked-button marker CSS is scoped, static and uses exact opaque #FF83E6 pink without overriding backgrounds", () => {
   const variants = [
     { variant: "leaving", buttonId: "chat-room-menu-Exit", styleId: "pc-interface-leaving-style", flag: "data-pc-interface-leaving" },
     { variant: "wardrobe", buttonId: "chat-room-menu-Dress", styleId: "pc-interface-wardrobe-style", flag: "data-pc-interface-wardrobe" }
@@ -738,20 +722,20 @@ test("blocked-button marker CSS is scoped, static and translucent pink/purple wi
       }
       assert.ok(properties.includes("box-shadow"), "only box-shadow layers paint the tint");
     }
-    assert.ok(css.includes("inset 0 0 0 999px"), "translucent full-fill inset shadows are used");
-    assert.ok(/\binset 0 0 0 1px\b/.test(css), "a thin inset edge is present");
+    const expected = target + "{box-shadow:inset 0 0 0 999px #FF83E6,inset 0 0 0 999px #FF83E6,inset 0 0 0 1px #FF83E6,0 0 10px rgba(255, 131, 230, 0.37)!important}" +
+      target + ":hover{box-shadow:inset 0 0 0 999px #FF83E6,inset 0 0 0 999px #FF83E6,inset 0 0 0 1px #FF83E6,0 0 14px rgba(255, 131, 230, 0.44)!important}";
+    assert.equal(css, expected, "exact opaque #FF83E6 base and hover CSS with existing shadow structure");
+    assert.ok(css.includes("inset 0 0 0 999px #FF83E6"), "opaque full-fill inset shadows use exact #FF83E6");
+    assert.ok(/\binset 0 0 0 1px #FF83E6\b/.test(css), "the existing thin inset edge uses exact #FF83E6");
     assert.equal(/linear-gradient|radial-gradient/.test(css), false, "no gradient paints the button");
     const colors = parseRgba(css);
-    assert.ok(colors.length >= 8, "all tint/edge/glow colours are rgba");
-    let translucent = 0;
+    assert.equal(colors.length, 2, "only the base and hover glow layers use rgba");
     for (const color of colors) {
-      const hsl = rgbToHsl(color);
-      assert.ok(hsl.h >= 260 && hsl.h <= 345, "colour hue is pink/raspberry/purple, got " + hsl.h.toFixed(1));
-      assert.ok(hsl.s >= 0.25, "colour is saturated");
-      assert.ok(color.a > 0 && color.a < 1, "no fully opaque paint");
-      if (color.a < 0.35) translucent += 1;
+      assert.deepEqual([color.r, color.g, color.b], [255, 131, 230], "glow uses exact #FF83E6 RGB");
+      assert.ok(color.a > 0 && color.a < 1, "existing glow alpha is preserved");
     }
-    assert.ok(translucent >= 4, "glass and purple shade layers are translucent");
+    assert.deepEqual(colors.map(color => color.a), [0.37, 0.44], "existing glow opacity values are preserved");
+    assert.equal((css.match(/#FF83E6/g) || []).length, 6, "fill and ring use only exact #FF83E6 hex");
     assert.equal(/rgba\(\s*255\s*,\s*0\s*,\s*0/.test(css), false, "no pure red");
     assert.equal(/\b(?:red|green|orange)\b/i.test(stripComments(css)), false, "no status colour names");
     handle.release();

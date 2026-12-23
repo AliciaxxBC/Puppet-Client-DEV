@@ -478,9 +478,9 @@ test("room-menu wardrobe button uses the shared blocked style and is re-tagged a
   assert.equal(styleNodes.length, 1, "one scoped style node is injected");
   const css = styleNodes[0].textContent;
   assert.match(css, /#chat-room-menu-Dress\[data-pc-interface-blocked="true"\]/);
-  assert.match(css, /box-shadow:/, "the shared translucent tint is applied through box-shadow");
-  assert.equal(/background\s*:/.test(css), false, "the original button background is preserved");
-  assert.equal(/linear-gradient/.test(css), false, "the shared style does not replace BC gradients");
+  assert.match(css, /box-shadow:/, "the shared blocked pink is applied through box-shadow");
+  assert.equal(/background\s*:/.test(css), false, "the background property is not overridden");
+  assert.equal(/linear-gradient/.test(css), false, "the shared style adds no gradient");
   assert.equal(env.totalHooks(), EXPECTED_HOOKS);
 
   // The game rebuilds the top menu (old button removed, new button created).

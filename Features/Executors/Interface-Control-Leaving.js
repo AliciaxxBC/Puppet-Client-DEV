@@ -14,7 +14,7 @@
  *   relocation, BCX forced room changes, leash-beep relocation and other
  *   game-driven exits call it directly and must still work.
  * - The in-game Exit door button is marked with the shared Puppet Client
- *   pink/raspberry blocked indicator through a data attribute and style node.
+ *   exact #FF83E6 blocked pink through a data attribute and style node.
  *   Recreated buttons are re-tagged by ChatRoomTopMenuSync. Original BC
  *   classes, inline styles, icons and text are never changed.
  *

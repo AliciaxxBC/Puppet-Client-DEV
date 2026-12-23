@@ -5,12 +5,12 @@
  * until ensureStyle(), sync() or release() is called. Original Bondage Club
  * classes, inline styles and attributes on the button are never changed.
  *
- * Visual language: deep, rich translucent raspberry-magenta glass with deeper
- * aubergine-purple undertones over the button's original background. Stacked
- * inset box-shadows tint the original background and keep its gradients,
- * textures, icons, text, shape and dimensions intact. Static CSS only: no
- * animations, transitions, filters, timers, observers, listeners, polling or
- * network calls.
+ * Visual language: the exact Puppet Client blocked pink #FF83E6. The primary
+ * 999px inset fill is opaque so the blocked surface displays #FF83E6 itself
+ * rather than a washed-out composite. The existing four-layer shadow stack,
+ * hover rule, selectors, button shape, icons and text stay intact. Static CSS
+ * only: no animations, transitions, filters, timers, observers, listeners,
+ * polling or network calls.
  *
  * create(options):
  * - variant: "leaving" | "wardrobe" selects the shared Puppet Client blocked
@@ -22,31 +22,24 @@
 
   const ROOT = typeof window !== "undefined" ? window : globalThis;
 
-  // All colours are deep translucent raspberry, magenta or aubergine-purple
-  // (never red, green or orange). Stacked 999px inset shadows tint the original
-  // background; the 1px rich raspberry-pink inset ring and soft glow give the
-  // blocked edge without changing size.
+  // Exact blocked pink: #FF83E6. The 999px inset fill layers are opaque so the
+  // blocked surface shows #FF83E6 instead of a faded blend. The outer glow
+  // keeps the existing alpha/blur with the same pink RGB; no other hue is used.
+  const BLOCKED_PINK = "#FF83E6";
+  const BLOCKED_PINK_RGB = "255, 131, 230";
+  const BLOCKED_PALETTE = Object.freeze({
+    glass: BLOCKED_PINK,
+    shade: BLOCKED_PINK,
+    edge: BLOCKED_PINK,
+    glow: "rgba(" + BLOCKED_PINK_RGB + ", 0.37)",
+    hoverGlass: BLOCKED_PINK,
+    hoverShade: BLOCKED_PINK,
+    hoverEdge: BLOCKED_PINK,
+    hoverGlow: "rgba(" + BLOCKED_PINK_RGB + ", 0.44)"
+  });
   const VARIANTS = Object.freeze({
-    leaving: Object.freeze({
-      glass: "rgba(212, 10, 104, 0.21)",
-      shade: "rgba(112, 26, 184, 0.13)",
-      edge: "rgba(238, 56, 152, 0.86)",
-      glow: "rgba(196, 10, 112, 0.37)",
-      hoverGlass: "rgba(224, 14, 120, 0.27)",
-      hoverShade: "rgba(118, 30, 192, 0.18)",
-      hoverEdge: "rgba(248, 78, 166, 0.92)",
-      hoverGlow: "rgba(212, 14, 124, 0.44)"
-    }),
-    wardrobe: Object.freeze({
-      glass: "rgba(204, 10, 122, 0.20)",
-      shade: "rgba(132, 20, 184, 0.17)",
-      edge: "rgba(236, 50, 164, 0.85)",
-      glow: "rgba(188, 12, 128, 0.37)",
-      hoverGlass: "rgba(218, 14, 132, 0.26)",
-      hoverShade: "rgba(138, 24, 192, 0.22)",
-      hoverEdge: "rgba(246, 68, 176, 0.92)",
-      hoverGlow: "rgba(206, 18, 144, 0.44)"
-    })
+    leaving: BLOCKED_PALETTE,
+    wardrobe: BLOCKED_PALETTE
   });
 
   const SAFE_TOKEN = /^[A-Za-z0-9_-]+$/;
