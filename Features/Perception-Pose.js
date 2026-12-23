@@ -27,6 +27,24 @@
     return isObject(snapshot) && Array.isArray(snapshot.activePose);
   }
 
+  // Pose-dependent vertical presentation fields computed by BC's
+  // CharacterAppearanceSetHeightModifiers. They must come from the frozen
+  // pose, never from the real Player after a forced-pose change.
+  function readVertical(character) {
+    const out = {};
+    if (!character || typeof character !== "object") return out;
+    if (typeof character.HeightModifier === "number" && Number.isFinite(character.HeightModifier)) {
+      out.heightModifier = character.HeightModifier;
+    }
+    if (typeof character.HeightRatio === "number" && Number.isFinite(character.HeightRatio)) {
+      out.heightRatio = character.HeightRatio;
+    }
+    if (typeof character.HeightRatioProportion === "number" && Number.isFinite(character.HeightRatioProportion)) {
+      out.heightRatioProportion = character.HeightRatioProportion;
+    }
+    return out;
+  }
+
   function isFrozen(snapshots, state) {
     const snap = isObject(snapshots) ? snapshots : {};
     return SHARED.isRestraintActive(state) && hasSnapshot(snap.pose);
@@ -47,7 +65,8 @@
     }
     return Object.freeze({
       activePose: Object.freeze(snapshot.activePose.slice()),
-      poseMapping: Object.freeze(mapping)
+      poseMapping: Object.freeze(mapping),
+      ...readVertical(character)
     });
   }
 
@@ -66,10 +85,12 @@
           }
         }
       }
+      const vertical = readVertical(snap.pose);
       return {
         activePose: Array.isArray(frozen.activePose) ? frozen.activePose.slice() : [],
         poseMapping: mapping,
-        frozen: true
+        frozen: true,
+        ...vertical
       };
     }
     return {
@@ -93,13 +114,20 @@
       for (const key of Object.keys(resolved.poseMapping)) {
         mapping[key] = resolved.poseMapping[key];
       }
+      // Seed the frozen vertical presentation values on the shadow. Real BC
+      // CharacterRefresh recomputes them from the frozen pose; the seeded
+      // values also keep the previous apparent position if a test or future
+      // game path does not recompute. Never seed from the live Player here:
+      // after a forced pose it already carries the forced height modifier.
+      if (typeof resolved.heightModifier === "number") shadow.HeightModifier = resolved.heightModifier;
+      if (typeof resolved.heightRatio === "number") shadow.HeightRatio = resolved.heightRatio;
+      if (typeof resolved.heightRatioProportion === "number") shadow.HeightRatioProportion = resolved.heightRatioProportion;
     }
     shadow.PoseMapping = mapping;
     // Real BC exposes ActivePose as a getter/setter over ActivePoseMapping.
     // Clear the backing map first, then assign ActivePose last so the setter
     // rebuilds ActivePoseMapping from the resolved poses (plain objects just
     // store the array). Presentation repeats the assignment defensively.
-    shadow.ActivePoseMapping = {};
     shadow.ActivePose = resolved.activePose.slice();
     return resolved;
   }

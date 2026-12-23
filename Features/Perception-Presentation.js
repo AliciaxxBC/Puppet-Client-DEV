@@ -28,6 +28,13 @@
  *   shadow.ActivePose again afterwards keeps the resolved pose under that
  *   accessor before PoseRefresh recomputes the shadow mapping from the frozen
  *   Appearance and ActivePose.
+ * - Vertical position is also preserved locally. BC's DrawCharacter computes
+ *   YOffset from C.HeightModifier, C.HeightRatio and C.HeightRatioProportion,
+ *   and CharacterRefresh(shadow) recomputes them from the shadow's frozen pose
+ *   mapping. HeightModifier/HeightRatio are intentionally NOT lent from the
+ *   live Player: doing so overwrote the standing shadow height with the real
+ *   forced kneeling/all-fours/hogtie height during the draw and moved the
+ *   rendered character downwards.
  * - Shadow cleanup uses an exact-identity splice of our own Character entry
  *   (with AnimationPurge when available). CharacterDelete is deliberately not
  *   used: upstream matches characters by C.ID and clears a CSV cache derived
@@ -54,12 +61,15 @@
   const SHADOW_ID = "PuppetClientPerceptionShadow";
   const DRAW_PRIORITY = 10;
   const REFRESH_PRIORITY = 0;
+  // Never lend HeightRatio or HeightModifier/RatioProportion from the live
+  // Player: DrawCharacter uses them for vertical positioning, so lending the
+  // real forced-pose values would move the frozen-pose shadow down. The
+  // shadow keeps its own values computed from its frozen pose and visible
+  // appearance snapshot.
   const LENT_FIELDS = Object.freeze([
     "Name",
     "Nickname",
     "LabelColor",
-    "HeightRatio",
-    "HeightModifier",
     "BlinkFactor",
     "FixedImage",
     "AssetFamily"
@@ -242,8 +252,6 @@
         rebuilding = true;
         try {
           shadow.AssetFamily = player.AssetFamily || shadow.AssetFamily || "Female3DCG";
-          if (typeof player.HeightRatio === "number") shadow.HeightRatio = player.HeightRatio;
-          if (typeof player.HeightModifier === "number") shadow.HeightModifier = player.HeightModifier;
           shadow.Appearance = SHARED.composeAppearance(player.Appearance, snapshots, state);
           const resolved = POSE.shadowPose(shadow, player, snapshots, state);
           if (resolved && Array.isArray(resolved.activePose)) {

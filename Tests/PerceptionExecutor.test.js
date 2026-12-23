@@ -25,6 +25,7 @@ const RUNTIME_FILES = [
   "Features/Perception-Restraint.js",
   "Features/Perception-Pose.js",
   "Features/Perception-Presentation.js",
+  "Features/Perception-Buttons.js",
   "Features/Perception-Chat.js",
   "Features/Executors/Perception.js"
 ];
@@ -67,16 +68,121 @@ function makeHookHarness() {
   return { hookFunction, dispatch, count, map };
 }
 
-function poseMappingFor(activePose) {
-  const mapping = { BodyUpper: "BaseUpper", BodyLower: "BaseLower" };
-  for (const pose of Array.isArray(activePose) ? activePose : []) {
-    if (["Kneel", "KneelingSpread", "AllFours", "LegsClosed", "Spread", "BaseLower"].includes(pose)) {
-      mapping.BodyLower = pose;
-    } else if (["BackArms", "BaseUpper"].includes(pose)) {
-      mapping.BodyUpper = pose;
-    }
+// Real BC PoseFemale3DCG categories and OverrideHeight entries used by this
+// harness. AllFours and Hogtied are BodyFull poses; depending on PoseMapping
+// they replace BodyUpper/BodyLower entirely (Pose.js PoseRefresh).
+const POSE_CATEGORIES = Object.freeze({
+  BaseUpper: "BodyUpper",
+  BaseLower: "BodyLower",
+  Kneel: "BodyLower",
+  KneelingSpread: "BodyLower",
+  LegsClosed: "BodyLower",
+  Spread: "BodyLower",
+  BackArms: "BodyUpper",
+  AllFours: "BodyFull",
+  Hogtied: "BodyFull",
+  Suspension: "BodyAddon"
+});
+const POSE_HEIGHT_OVERRIDES = Object.freeze({
+  Kneel: Object.freeze({ Height: -250, Priority: 20 }),
+  KneelingSpread: Object.freeze({ Height: -250, Priority: 20 }),
+  AllFours: Object.freeze({ Height: -560, Priority: 50 }),
+  Hogtied: Object.freeze({ Height: -575, Priority: 50 }),
+  Suspension: Object.freeze({ Height: -150, Priority: 40 })
+});
+
+function scalarPoseMapping(poses) {
+  const mapping = {};
+  for (const pose of Array.isArray(poses) ? poses : [poses]) {
+    const category = POSE_CATEGORIES[pose];
+    if (category) mapping[category] = pose;
   }
   return mapping;
+}
+
+// Model PoseRefresh(C) from BC Scripts/Pose.js: active pose categories plus
+// item SetPose union, BodyFull overrides BodyUpper/BodyLower, and missing
+// categories keep the previous mapping defaults. Frozen shadow Appearance is
+// used here too, so newly added restraint SetPose data cannot leak to it.
+function buildPoseMapping(character) {
+  const active = {};
+  const add = poseName => {
+    const category = POSE_CATEGORIES[poseName];
+    if (!category) return;
+    if (!active[category]) active[category] = [];
+    active[category].push(poseName);
+  };
+  for (const poseName of Array.isArray(character && character.ActivePose) ? character.ActivePose : []) {
+    add(poseName);
+  }
+  const appearance = Array.isArray(character && character.Appearance) ? character.Appearance : [];
+  for (const item of appearance) {
+    const setPose = item && item.Property && Array.isArray(item.Property.SetPose)
+      ? item.Property.SetPose : [];
+    for (const poseName of setPose) add(poseName);
+  }
+  const mapping = {};
+  for (const category of ["BodyUpper", "BodyLower", "BodyFull", "BodyAddon"]) {
+    if (active[category] && active[category].length > 0) mapping[category] = active[category][0];
+  }
+  if (mapping.BodyFull) {
+    delete mapping.BodyUpper;
+    delete mapping.BodyLower;
+  } else {
+    const previous = character && character.PoseMapping && typeof character.PoseMapping === "object"
+      ? character.PoseMapping : {};
+    if (!mapping.BodyUpper) mapping.BodyUpper = previous.BodyUpper || "BaseUpper";
+    if (!mapping.BodyLower) mapping.BodyLower = previous.BodyLower || "BaseLower";
+  }
+  return mapping;
+}
+
+// Model CharacterAppearanceSetHeightModifiers(C): highest-priority override from
+// pose mapping, asset OverrideHeight and Property OverrideHeight; otherwise sum
+// asset/property HeightModifier values. HeightRatio comes from the visible
+// Height item ZoomModifier unless ForceFullHeight is set.
+function applyHeightModifiers(character, gameWindow) {
+  if (!character) return;
+  const overrides = [];
+  const mapped = Object.values(character.PoseMapping || {});
+  for (const name of Object.keys(POSE_HEIGHT_OVERRIDES)) {
+    if (mapped.includes(name)) overrides.push(POSE_HEIGHT_OVERRIDES[name]);
+  }
+  const appearance = Array.isArray(character.Appearance) ? character.Appearance : [];
+  for (const item of appearance) {
+    if (item && item.Asset && item.Asset.OverrideHeight) overrides.push(item.Asset.OverrideHeight);
+    if (item && item.Property && item.Property.OverrideHeight) overrides.push(item.Property.OverrideHeight);
+  }
+  let height = 0;
+  let proportion = 1;
+  if (overrides.length > 0) {
+    let top = overrides[0];
+    for (const candidate of overrides.slice(1)) {
+      if (top.Priority >= candidate.Priority) continue;
+      top = candidate;
+    }
+    height = top.Height || 0;
+    if (top.HeightRatioProportion != null) proportion = top.HeightRatioProportion;
+  } else {
+    for (const item of appearance) {
+      height += (item && item.Property && item.Property.HeightModifier != null)
+        ? item.Property.HeightModifier
+        : ((item && item.Asset && item.Asset.HeightModifier) || 0);
+    }
+  }
+  height = Math.max(-800, Math.min(0, height));
+  proportion = Math.max(0, Math.min(1, proportion));
+  character.HeightModifier = height;
+  character.HeightRatioProportion = proportion;
+  const heightItem = appearance.find(item => item && item.Asset && item.Asset.Group
+    && item.Asset.Group.Name === "Height");
+  const forceFullHeight = gameWindow && gameWindow.Player && gameWindow.Player.VisualSettings
+    && gameWindow.Player.VisualSettings.ForceFullHeight;
+  const ratio = forceFullHeight
+    ? 1
+    : ((heightItem && heightItem.Asset && heightItem.Asset.ZoomModifier != null)
+      ? heightItem.Asset.ZoomModifier : 1);
+  character.HeightRatio = Math.max(0, Math.min(1, ratio));
 }
 
 function createEnv(options = {}) {
@@ -102,7 +208,8 @@ function createEnv(options = {}) {
       arms: group("ItemArms", { Category: "Item", Clothing: false, IsRestraint: true }),
       feet: group("ItemFeet", { Category: "Item", Clothing: false, IsRestraint: true }),
       mouth: group("ItemMouth", { Category: "Item", Clothing: false }),
-      neck: group("ItemNeck", { Category: "Item", Clothing: false })
+      neck: group("ItemNeck", { Category: "Item", Clothing: false }),
+      height: group("Height", { Category: "Appearance", Clothing: false })
     };
     let seq = 0;
     function makeItem(group, extra) {
@@ -115,20 +222,37 @@ function createEnv(options = {}) {
         Craft: null
       }, extra || {});
     }
+    const poseCategory = {
+      BaseUpper: "BodyUpper", BaseLower: "BodyLower", Kneel: "BodyLower",
+      KneelingSpread: "BodyLower", LegsClosed: "BodyLower", Spread: "BodyLower",
+      BackArms: "BodyUpper", AllFours: "BodyFull", Hogtied: "BodyFull",
+      Suspension: "BodyAddon"
+    };
+    function activePoseMapping(poses) {
+      const mapping = {};
+      for (const pose of Array.isArray(poses) ? poses : [poses]) {
+        if (poseCategory[pose]) mapping[poseCategory[pose]] = pose;
+      }
+      return mapping;
+    }
     function makeCharacter(props) {
-      return Object.assign({
+      const character = {
         CharacterID: "Character" + (++seq),
         ID: seq,
         MemberNumber: 3000 + seq,
         Appearance: [],
-        ActivePose: ["BaseUpper", "BaseLower"],
         PoseMapping: { BodyUpper: "BaseUpper", BodyLower: "BaseLower" },
+        ActivePoseMapping: { BodyUpper: "BaseUpper", BodyLower: "BaseLower" },
+        get ActivePose() { return Object.values(this.ActivePoseMapping); },
+        set ActivePose(poses) { this.ActivePoseMapping = activePoseMapping(poses); },
         HeightRatio: 1,
         HeightModifier: 0,
+        HeightRatioProportion: 1,
         BlinkFactor: 0,
         AssetFamily: "Female3DCG",
         IsPlayer() { return this === window.Player; }
-      }, props || {});
+      };
+      return Object.assign(character, props || {});
     }
     return { groups, makeItem, makeCharacter };
   })()`, context);
@@ -143,7 +267,11 @@ function createEnv(options = {}) {
 
   function originalRefresh(character, push, refreshDialog) {
     if (!character) return;
-    character.PoseMapping = poseMappingFor(character.ActivePose);
+    // Model BC CharacterRefresh -> PoseRefresh -> CharacterLoadCanvas ->
+    // CharacterAppearanceSetHeightModifiers so tests cover the real pose and
+    // vertical positioning pathway (not only a displayed pose identifier).
+    character.PoseMapping = buildPoseMapping(character);
+    applyHeightModifiers(character, window);
     character.MustDraw = true;
     refreshCalls.push({ character, push: push === true, refreshDialog: refreshDialog !== false });
     if (character.CharacterID === SHADOW_ID) shadowRefreshes.push({ character });
@@ -156,6 +284,11 @@ function createEnv(options = {}) {
       poseMapping: { ...(character.PoseMapping || {}) },
       isPlayer: typeof character.IsPlayer === "function" ? character.IsPlayer() === true : false,
       realPlayer: character === window.Player,
+      heightModifier: character.HeightModifier,
+      heightRatio: character.HeightRatio,
+      heightRatioProportion: character.HeightRatioProportion,
+      yOffset: 1000 * (1 - character.HeightRatio) * (character.HeightRatioProportion ?? 1)
+        - character.HeightModifier * character.HeightRatio,
       rest: rest.slice()
     };
     drawCalls.push(record);
@@ -170,11 +303,13 @@ function createEnv(options = {}) {
       ID: 9000,
       MemberNumber: null,
       Appearance: [],
-      ActivePose: [],
       PoseMapping: {},
-      ActivePoseMapping: {},
+      ActivePoseMapping: { BodyUpper: "BaseUpper", BodyLower: "BaseLower" },
+      get ActivePose() { return Object.values(this.ActivePoseMapping); },
+      set ActivePose(poses) { this.ActivePoseMapping = scalarPoseMapping(poses); },
       HeightRatio: 1,
       HeightModifier: 0,
+      HeightRatioProportion: 1,
       BlinkFactor: 0,
       AssetFamily: "Female3DCG",
       MustDraw: true,
@@ -190,6 +325,13 @@ function createEnv(options = {}) {
   window.ChatRoomLeave = (...args) => hooks.dispatch("ChatRoomLeave", args, () => "left");
   let chatRoomSyncDefault = () => "synced";
   window.ChatRoomSync = (...args) => hooks.dispatch("ChatRoomSync", args, () => chatRoomSyncDefault());
+  let menuVisualState = "Default";
+  window.ChatRoomMenuButtonVisualState = (...args) => hooks.dispatch("ChatRoomMenuButtonVisualState", args, menuId => ({
+    image: "Icons/Rectangle/" + String(menuId) + ".png",
+    state: menuVisualState,
+    hoverText: menuVisualState === "Blocked" && menuId === "Dress" ? "You are restrained" : "Menu" + String(menuId)
+  }));
+  window.ChatRoomTopMenuSync = (...args) => hooks.dispatch("ChatRoomTopMenuSync", args, () => "menu-synced");
 
   let player = null;
   if (options.noPlayer !== true) {
@@ -314,6 +456,7 @@ function createEnv(options = {}) {
     get hooksCounters() { return { otherModCalls, afterModCalls, afterModSawShadow }; },
     setWindowPlayer(next) { window.Player = next; player = next; },
     setChatRoomSync(fn) { chatRoomSyncDefault = typeof fn === "function" ? fn : () => "synced"; },
+    setMenuVisualState(value) { menuVisualState = String(value || "Default"); },
     appearanceNames, findShadow, draw, refresh, lastDraw, lastShadowDraw,
     set, clear, get, chatAction, registerOtherModHooks,
     reloadExecutor() {
@@ -448,8 +591,14 @@ test("Restraint Perception hides restraints and forced pose locally while the re
   assert.deepEqual(plain(env.lastDraw().activePose), ["BaseUpper", "BaseLower"]);
 
   // Another player applies an armbinder that forces a kneeling pose.
-  const armbinder = env.makeItem(env.groups.arms, { Asset: { Name: "Armbinder", Group: env.groups.arms } });
-  const cuffs = env.makeItem(env.groups.arms, { Asset: { Name: "Cuffs", Group: env.groups.arms } });
+  const armbinder = env.makeItem(env.groups.arms, {
+    Asset: { Name: "Armbinder", Group: env.groups.arms },
+    Property: { SetPose: ["Kneel"] }
+  });
+  const cuffs = env.makeItem(env.groups.arms, {
+    Asset: { Name: "Cuffs", Group: env.groups.arms },
+    Property: { SetPose: ["AllFours"] }
+  });
   const gag = env.makeItem(env.groups.mouth, { Asset: { Name: "Gag", Group: env.groups.mouth } });
   env.player.Appearance = [body, dress, makeup, armbinder];
   env.player.ActivePose = ["Kneel", "BaseUpper"];
@@ -470,16 +619,18 @@ test("Restraint Perception hides restraints and forced pose locally while the re
 
   // More restraints and a different forced pose stay hidden; frozen pose is stable.
   env.player.Appearance = [body, dress, makeup, armbinder, cuffs, gag];
-  env.player.ActivePose = ["AllFours", "BackArms"];
+  env.player.ActivePose = ["AllFours"];
   env.refresh(env.player);
   env.draw(env.player);
   drawn = env.lastDraw();
   assert.equal(drawn.character, shadow);
   assert.deepEqual(plain(env.appearanceNames(drawn)), ["BodyBase", "Dress", "Makeup"]);
   assert.deepEqual(plain(drawn.activePose), ["BaseUpper", "BaseLower"]);
-  assert.deepEqual(plain(env.player.ActivePose), ["AllFours", "BackArms"],
+  assert.deepEqual(plain(env.player.ActivePose), ["AllFours"],
     "real pose remains what other players see");
-  assert.equal(env.player.PoseMapping.BodyLower, "AllFours");
+  assert.deepEqual(plain(env.player.PoseMapping), { BodyFull: "AllFours" },
+    "real BodyFull pose replaces upper/lower categories as in BC PoseRefresh");
+  assert.equal(env.player.HeightModifier, -560);
 
   // Chat: restraint notifications hidden, clothing and unrelated messages preserved.
   env.window.TypedItemDataLookup = {
@@ -508,18 +659,19 @@ test("Restraint Perception hides restraints and forced pose locally while the re
   assert.equal(drawn.realPlayer, true);
   assert.deepEqual(plain(env.appearanceNames(drawn)),
     ["BodyBase", "Dress", "Makeup", "Armbinder", "Cuffs", "Gag"]);
-  assert.deepEqual(plain(drawn.activePose), ["AllFours", "BackArms"]);
+  assert.deepEqual(plain(drawn.activePose), ["AllFours"]);
+  assert.deepEqual(plain(drawn.poseMapping), { BodyFull: "AllFours" });
   assert.equal(env.chatAction("ItemChange", restraintMeta), false);
 });
 
-test("Both combines both illusions independently without corrupting snapshots", () => {
+test("enabling both independent options combines illusions without corrupting snapshots", () => {
   const env = createEnv();
   const { body, makeup, dress, shoes } = outfit(env);
   env.player.Appearance = [body, dress, makeup, shoes];
   env.refresh(env.player);
 
   env.set({ clothing: true, restraints: true });
-  assert.equal(env.hooks.count("DrawCharacter"), 1, "Both uses a single shared presentation pipeline");
+  assert.equal(env.hooks.count("DrawCharacter"), 1, "both options use a single shared presentation pipeline");
   assert.equal(env.window.ChatRoomMessageHandlers.length, 1);
   env.draw(env.player);
   let shadow = env.findShadow();
@@ -580,7 +732,7 @@ test("Both combines both illusions independently without corrupting snapshots", 
   const rope = env.makeItem(env.groups.arms, { Asset: { Name: "Rope", Group: env.groups.arms } });
   const jacket = env.makeItem(env.groups.hands, { Asset: { Name: "Jacket", Group: env.groups.hands } });
   env.player.Appearance = [body, makeup, latex, armbinder, rope, jacket];
-  env.player.ActivePose = ["AllFours", "BackArms"];
+  env.player.ActivePose = ["AllFours"];
   env.refresh(env.player);
   env.draw(env.player);
   drawn = env.lastDraw();
@@ -598,7 +750,34 @@ test("Both combines both illusions independently without corrupting snapshots", 
   assert.equal(drawn.character, env.player);
   assert.deepEqual(plain(env.appearanceNames(drawn)),
     ["BodyBase", "Makeup", "LatexDress", "Armbinder", "Rope", "Jacket"]);
-  assert.deepEqual(plain(drawn.activePose), ["AllFours", "BackArms"]);
+  assert.deepEqual(plain(drawn.activePose), ["AllFours"]);
+  assert.deepEqual(plain(drawn.poseMapping), { BodyFull: "AllFours" });
+});
+
+test("executor ignores legacy Both alongside individual preferences and rejects Both-only commands", () => {
+  const env = createEnv();
+  const { body, dress } = outfit(env);
+  env.player.Appearance = [body, dress];
+  env.refresh(env.player);
+
+  const legacy = env.set({ clothing: false, restraints: true, both: true });
+  assert.deepEqual(plain(legacy), { clothing: false, restraints: true },
+    "obsolete Both never overrides individual preferences");
+  assert.equal(Object.prototype.hasOwnProperty.call(legacy, "both"), false);
+  assert.deepEqual(plain(env.get()), { clothing: false, restraints: true });
+  assert.throws(() => env.set({ both: true }), /invalid/i,
+    "Both-only payload is not a valid Perception command");
+  assert.throws(() => env.set({ both: false }), /invalid/i);
+  assert.deepEqual(plain(env.get()), { clothing: false, restraints: true },
+    "invalid legacy payload leaves the individual state intact");
+
+  const bothOn = env.set({ clothing: true, restraints: true, both: false });
+  assert.deepEqual(plain(bothOn), { clothing: true, restraints: true },
+    "simultaneous individual options stay enabled; obsolete Both is ignored");
+  assert.equal(env.hooks.count("DrawCharacter"), 1);
+  assert.equal(env.hooks.count("ChatRoomMenuButtonVisualState"), 1);
+  env.cleanup();
+  assert.equal(env.hooks.count(), 0);
 });
 
 test("lifecycle handles room transitions, missing Player, reconnect cleanup and hook chaining", () => {
@@ -1107,4 +1286,311 @@ test("real Puppet-Core persists, restores and rejects invalid perception command
   assert.deepEqual(plain(restarted.shadowDraw().names), ["BodyBase", "Coat"], "restored snapshot stays frozen");
   restarted.cleanup();
   restarted.puppet.stop();
+});
+
+const FORCED_POSE_CASES = Object.freeze([
+  {
+    pose: "Kneel",
+    activePose: ["Kneel", "BaseUpper"],
+    mapping: { BodyUpper: "BaseUpper", BodyLower: "Kneel" },
+    height: -250,
+    yOffset: 250
+  },
+  {
+    pose: "AllFours",
+    activePose: ["AllFours"],
+    mapping: { BodyFull: "AllFours" },
+    height: -560,
+    yOffset: 560
+  },
+  {
+    pose: "Hogtied",
+    activePose: ["Hogtied"],
+    mapping: { BodyFull: "Hogtied" },
+    height: -575,
+    yOffset: 575
+  }
+]);
+
+function forcedRestraint(env, pose) {
+  return env.makeItem(env.groups.arms, {
+    Asset: { Name: "Restraint" + pose, Group: env.groups.arms },
+    Property: { SetPose: [pose] }
+  });
+}
+
+test("forced kneeling, all fours and hogtie preserve the previous standing pose and vertical position locally", () => {
+  for (const scenario of FORCED_POSE_CASES) {
+    const { pose, activePose, mapping, height: forcedHeight, yOffset: forcedYOffset } = scenario;
+    const env = createEnv();
+    const { body, dress } = outfit(env);
+    env.player.Appearance = [body, dress];
+    env.player.ActivePose = ["BaseUpper", "BaseLower"];
+    env.refresh(env.player);
+    env.draw(env.player);
+    assert.equal(env.lastDraw().realPlayer, true);
+    assert.equal(env.player.HeightModifier, 0);
+
+    env.set({ clothing: false, restraints: true });
+    env.draw(env.player);
+    let drawn = env.lastDraw();
+    assert.equal(drawn.character, env.findShadow());
+    assert.equal(drawn.heightModifier, 0);
+    assert.equal(drawn.yOffset, 0);
+
+    const before = env.drawCalls.length;
+    const restraint = forcedRestraint(env, pose);
+    env.player.Appearance = [body, dress, restraint];
+    env.player.ActivePose = activePose.slice();
+    env.refresh(env.player);
+    assert.deepEqual(plain(env.player.PoseMapping), plain(mapping),
+      pose + " maps to the real BC pose category (BodyFull for all fours/hogtie)");
+    assert.equal(env.player.HeightModifier, forcedHeight, pose + " updates the real forced height");
+
+    env.draw(env.player);
+    assert.equal(env.drawCalls.length, before + 1, "no temporary real forced-pose frame is drawn");
+    drawn = env.lastDraw();
+    assert.equal(drawn.character, env.findShadow());
+    assert.deepEqual(plain(drawn.poseMapping), { BodyUpper: "BaseUpper", BodyLower: "BaseLower" },
+      pose + " keeps the previous standing pose mapping");
+    assert.deepEqual(plain(drawn.activePose), ["BaseUpper", "BaseLower"]);
+    assert.equal(drawn.heightModifier, 0, pose + " keeps the previous standing height modifier");
+    assert.equal(drawn.heightRatio, 1);
+    assert.equal(drawn.heightRatioProportion, 1);
+    assert.equal(drawn.yOffset, 0, pose + " does not sink or move the local character down");
+    assert.deepEqual(plain(env.player.ActivePose), activePose, "real pose stays forced");
+    assert.equal(env.player.HeightModifier, forcedHeight, "real height stays forced");
+
+    env.otherPlayer.Appearance = [body, dress, restraint];
+    env.otherPlayer.ActivePose = activePose.slice();
+    env.refresh(env.otherPlayer);
+    env.draw(env.otherPlayer);
+    const observed = env.lastDraw();
+    assert.equal(observed.character, env.otherPlayer, "another character is never substituted");
+    assert.notEqual(observed.character, env.findShadow());
+    assert.deepEqual(plain(observed.poseMapping), plain(mapping),
+      "another player sees the real forced pose");
+    assert.equal(observed.heightModifier, forcedHeight);
+    assert.equal(observed.yOffset, forcedYOffset);
+    env.cleanup();
+  }
+});
+
+test("non-standing baseline, pose switching, disable/re-enable and room changes preserve vertical position", () => {
+  const env = createEnv();
+  const { body, dress } = outfit(env);
+  env.player.Appearance = [body, dress];
+  env.player.ActivePose = ["Kneel", "BaseUpper"];
+  env.refresh(env.player);
+  assert.deepEqual(plain(env.player.PoseMapping), { BodyUpper: "BaseUpper", BodyLower: "Kneel" });
+  assert.equal(env.player.HeightModifier, -250);
+  env.set({ clothing: false, restraints: true });
+  env.draw(env.player);
+  let drawn = env.lastDraw();
+  assert.equal(drawn.character, env.findShadow());
+  assert.deepEqual(plain(drawn.activePose), ["Kneel", "BaseUpper"], "frozen baseline is the real kneeling pose, not hardcoded standing");
+  assert.deepEqual(plain(drawn.poseMapping), { BodyUpper: "BaseUpper", BodyLower: "Kneel" });
+  assert.equal(drawn.heightModifier, -250);
+  assert.equal(drawn.yOffset, 250);
+
+  for (const scenario of FORCED_POSE_CASES.slice(1)) {
+    const { pose, activePose, mapping, height: forcedHeight } = scenario;
+    const restraint = forcedRestraint(env, pose);
+    env.player.Appearance = [body, dress, restraint];
+    env.player.ActivePose = activePose.slice();
+    env.refresh(env.player);
+    assert.deepEqual(plain(env.player.PoseMapping), plain(mapping));
+    env.draw(env.player);
+    drawn = env.lastDraw();
+    assert.equal(drawn.character, env.findShadow(), pose + " keeps the frozen kneeling shadow");
+    assert.deepEqual(plain(drawn.activePose), ["Kneel", "BaseUpper"]);
+    assert.deepEqual(plain(drawn.poseMapping), { BodyUpper: "BaseUpper", BodyLower: "Kneel" });
+    assert.equal(drawn.heightModifier, -250, pose + " keeps the previous kneeling height");
+    assert.equal(drawn.yOffset, 250, pose + " keeps the previous kneeling position");
+    assert.equal(env.player.HeightModifier, forcedHeight);
+  }
+
+  env.set({ clothing: false, restraints: false });
+  env.draw(env.player);
+  drawn = env.lastDraw();
+  assert.equal(drawn.character, env.player, "disabling Restraint Perception shows the real character immediately");
+  assert.deepEqual(plain(drawn.activePose), ["Hogtied"]);
+  assert.deepEqual(plain(drawn.poseMapping), { BodyFull: "Hogtied" });
+  assert.equal(drawn.heightModifier, -575);
+  assert.equal(drawn.yOffset, 575);
+
+  env.set({ clothing: false, restraints: true });
+  env.draw(env.player);
+  drawn = env.lastDraw();
+  assert.equal(drawn.character, env.findShadow());
+  assert.deepEqual(plain(drawn.activePose), ["Hogtied"], "re-enabling captures the current visible pose");
+  assert.deepEqual(plain(drawn.poseMapping), { BodyFull: "Hogtied" });
+  assert.equal(drawn.heightModifier, -575);
+  const allFoursRestraint = forcedRestraint(env, "AllFours");
+  env.player.Appearance = [body, dress, allFoursRestraint];
+  env.player.ActivePose = ["AllFours"];
+  env.refresh(env.player);
+  env.draw(env.player);
+  drawn = env.lastDraw();
+  assert.equal(drawn.character, env.findShadow());
+  assert.equal(drawn.heightModifier, -575, "new forced pose keeps the re-enabled baseline height");
+  assert.equal(drawn.yOffset, 575);
+  assert.equal(env.player.HeightModifier, -560);
+
+  env.window.ChatRoomData = { Name: "Next" };
+  env.window.ChatRoomSync();
+  env.draw(env.player);
+  drawn = env.lastDraw();
+  assert.equal(drawn.character, env.findShadow(), "sync recaptures the new room baseline");
+  assert.deepEqual(plain(drawn.activePose), ["AllFours"]);
+  assert.deepEqual(plain(drawn.poseMapping), { BodyFull: "AllFours" });
+  assert.equal(drawn.heightModifier, -560);
+  assert.equal(drawn.yOffset, 560);
+  const hogtieRestraint = forcedRestraint(env, "Hogtied");
+  env.player.Appearance = [body, dress, hogtieRestraint];
+  env.player.ActivePose = ["Hogtied"];
+  env.refresh(env.player);
+  env.draw(env.player);
+  drawn = env.lastDraw();
+  assert.equal(drawn.character, env.findShadow());
+  assert.deepEqual(plain(drawn.activePose), ["AllFours"], "room-change baseline hides the later forced hogtie");
+  assert.deepEqual(plain(drawn.poseMapping), { BodyFull: "AllFours" });
+  assert.equal(drawn.heightModifier, -560);
+  assert.equal(drawn.yOffset, 560);
+  assert.equal(env.player.HeightModifier, -575, "real room/hogtie state remains authoritative");
+  env.cleanup();
+
+  env.reloadExecutor();
+  env.set({ clothing: false, restraints: true });
+  env.draw(env.player);
+  drawn = env.lastDraw();
+  assert.equal(drawn.character, env.findShadow(), "reconnect captures current visible pose instead of an outdated one");
+  assert.deepEqual(plain(drawn.activePose), ["Hogtied"]);
+  assert.deepEqual(plain(drawn.poseMapping), { BodyFull: "Hogtied" });
+  assert.equal(drawn.heightModifier, -575);
+  assert.equal(drawn.yOffset, 575);
+  env.cleanup();
+});
+
+test("frozen PoseRefresh and non-default height settings preserve position when a restraint item forces a pose", () => {
+  const env = createEnv();
+  const { body, dress } = outfit(env);
+  const heightItem = env.makeItem(env.groups.height, {
+    Asset: { Name: "Short", Group: env.groups.height, ZoomModifier: 0.8 }
+  });
+  dress.Asset.OverrideHeight = { Height: 0, Priority: 10, HeightRatioProportion: 0.5 };
+  env.player.Appearance = [body, heightItem, dress];
+  env.player.ActivePose = ["BaseUpper", "BaseLower"];
+  env.refresh(env.player);
+  env.draw(env.player);
+  let drawn = env.lastDraw();
+  assert.equal(drawn.character, env.player);
+  assert.equal(drawn.heightModifier, 0);
+  assert.equal(drawn.heightRatio, 0.8, "Height item drives BC HeightRatio");
+  assert.equal(drawn.heightRatioProportion, 0.5, "asset OverrideHeight proportion is applied");
+  assert.equal(Math.round(drawn.yOffset), 100,
+    "standing baseline uses the non-default height and proportion");
+
+  env.set({ clothing: false, restraints: true });
+  env.draw(env.player);
+  drawn = env.lastDraw();
+  assert.equal(drawn.character, env.findShadow());
+  assert.deepEqual(plain(drawn.poseMapping), { BodyUpper: "BaseUpper", BodyLower: "BaseLower" });
+  assert.equal(drawn.heightModifier, 0);
+  assert.equal(drawn.heightRatio, 0.8);
+  assert.equal(drawn.heightRatioProportion, 0.5);
+  assert.equal(Math.round(drawn.yOffset), 100);
+
+  // The new restraint forces AllFours through its SetPose property alone; the
+  // real character updates its pose mapping in PoseRefresh, while the frozen
+  // shadow keeps its old Appearance/pose and previous vertical position.
+  const forcing = env.makeItem(env.groups.arms, {
+    Asset: { Name: "ForcedFours", Group: env.groups.arms },
+    Property: { SetPose: ["AllFours"] }
+  });
+  env.player.Appearance = [body, heightItem, dress, forcing];
+  env.refresh(env.player);
+  assert.deepEqual(plain(env.player.ActivePose), ["BaseUpper", "BaseLower"],
+    "active pose input is unchanged; item SetPose drives the real pose in PoseRefresh");
+  assert.deepEqual(plain(env.player.PoseMapping), { BodyFull: "AllFours" });
+  assert.equal(env.player.HeightModifier, -560);
+  assert.equal(env.player.HeightRatio, 0.8);
+  assert.equal(env.player.HeightRatioProportion, 1, "higher-priority pose override replaces asset proportion");
+
+  env.draw(env.player);
+  drawn = env.lastDraw();
+  assert.equal(drawn.character, env.findShadow());
+  assert.deepEqual(plain(drawn.poseMapping), { BodyUpper: "BaseUpper", BodyLower: "BaseLower" },
+    "frozen shadow PoseRefresh sees only frozen Appearance and old pose");
+  assert.equal(drawn.heightModifier, 0);
+  assert.equal(drawn.heightRatio, 0.8);
+  assert.equal(drawn.heightRatioProportion, 0.5);
+  assert.equal(Math.round(drawn.yOffset), 100,
+    "puppet retains the previous apparent position exactly");
+
+  env.otherPlayer.Appearance = [body, heightItem, dress, forcing];
+  env.otherPlayer.ActivePose = ["BaseUpper", "BaseLower"];
+  env.refresh(env.otherPlayer);
+  env.draw(env.otherPlayer);
+  const observed = env.lastDraw();
+  assert.equal(observed.character, env.otherPlayer);
+  assert.deepEqual(plain(observed.poseMapping), { BodyFull: "AllFours" },
+    "other players see the item-forced all-fours pose");
+  assert.equal(observed.heightModifier, -560);
+  assert.equal(observed.heightRatio, 0.8);
+  assert.equal(observed.heightRatioProportion, 1);
+  assert.equal(Math.round(observed.yOffset), 648, "other players see the real lower position");
+
+  env.set({ clothing: false, restraints: false });
+  env.draw(env.player);
+  drawn = env.lastDraw();
+  assert.equal(drawn.character, env.player);
+  assert.deepEqual(plain(drawn.poseMapping), { BodyFull: "AllFours" });
+  assert.equal(drawn.heightModifier, -560);
+  assert.equal(Math.round(drawn.yOffset), 648,
+    "real character and position return immediately on disable");
+  env.cleanup();
+});
+
+test("blocked-button presentation hooks stay active with Perception and never change real restriction state", () => {
+  const env = createEnv();
+  env.window.TextGet = key => ({
+    MenuExit: "Leave this chat room",
+    MenuDress: "Dress your character",
+    MenuKneel: "Kneel down / Stand up"
+  }[key] || key);
+  env.setMenuVisualState("Blocked");
+  assert.equal(env.window.ChatRoomMenuButtonVisualState("Dress").hoverText, "You are restrained",
+    "without Perception the real blocked reason is visible");
+
+  env.set({ clothing: true, restraints: false });
+  assert.equal(env.hooks.count("ChatRoomMenuButtonVisualState"), 1);
+  assert.equal(env.hooks.count("ChatRoomTopMenuSync"), 1);
+  let dress = env.window.ChatRoomMenuButtonVisualState("Dress");
+  assert.equal(dress.state, "Blocked", "real blocked state is preserved");
+  assert.equal(dress.hoverText, "Dress your character", "restriction reason tooltip is hidden locally");
+  assert.equal(env.window.ChatRoomMenuButtonVisualState("Exit").hoverText, "Leave this chat room");
+  assert.equal(env.window.ChatRoomMenuButtonVisualState("Kneel").hoverText, "Kneel down / Stand up");
+
+  env.set({ clothing: true, restraints: true });
+  assert.equal(env.hooks.count("ChatRoomMenuButtonVisualState"), 1, "no duplicate button hooks");
+  assert.equal(env.hooks.count("ChatRoomTopMenuSync"), 1);
+
+  env.window.ChatRoomData = { Name: "Room" };
+  env.window.ChatRoomLeave();
+  assert.equal(env.hooks.count("ChatRoomMenuButtonVisualState"), 1, "room leave keeps the button illusion active");
+  env.window.ChatRoomSync();
+  assert.equal(env.hooks.count("ChatRoomMenuButtonVisualState"), 1, "room sync keeps the button illusion active");
+
+  env.set({ clothing: false, restraints: false });
+  assert.equal(env.hooks.count("ChatRoomMenuButtonVisualState"), 0, "disabling all Perception removes button hooks");
+  assert.equal(env.hooks.count("ChatRoomTopMenuSync"), 0);
+  assert.equal(env.window.ChatRoomMenuButtonVisualState("Dress").hoverText, "You are restrained",
+    "real tooltip and blocked state return immediately");
+
+  env.set({ clothing: false, restraints: true });
+  assert.equal(env.hooks.count("ChatRoomMenuButtonVisualState"), 1, "Restraint Perception alone covers blocked buttons");
+  env.cleanup();
+  assert.equal(env.hooks.count("ChatRoomMenuButtonVisualState"), 0);
+  assert.equal(env.hooks.count("ChatRoomTopMenuSync"), 0);
 });

@@ -1,9 +1,10 @@
 "use strict";
 
 // Coverage for the Perception workspace and Universal Pinned Mini Controls
-// integration: exact catalogue metadata, three intuitive options, derived Both
-// coupling, persistence, command transport, shared state with the mini window,
-// optional-global guards, cleanup and real panel/manager integration.
+// integration: exact catalogue metadata, two independent options (Clothing and
+// Restraint Perception), held simultaneous activation, persistence, command
+// transport, shared state with the mini window, optional-global guards,
+// cleanup and real panel/manager integration.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -34,10 +35,6 @@ const OPTION_COPY = {
   restraints: {
     title: "Cannot Notice Restraints",
     description: "New restraints remain hidden on your screen, including the pose changes they cause."
-  },
-  both: {
-    title: "Cannot Notice Clothing or Restraint Changes",
-    description: "Hide clothing and restraint changes from your local view."
   }
 };
 const SMALL_KEYS = ["clothing", "restraints"];
@@ -444,7 +441,7 @@ function setToggle(rootNode, label, checked) {
   return input;
 }
 
-test("Perception registers exact catalogue metadata and a compact three-toggle mini definition", () => {
+test("Perception registers exact catalogue metadata and a compact two-toggle mini definition", () => {
   const env = loadWorkspace();
   assert.equal(env.registrations.length, 1, "one control registration");
   const definition = env.registrations[0];
@@ -492,9 +489,13 @@ test("Perception registers exact catalogue metadata and a compact three-toggle m
   assert.equal(typeof mini.normalise, "function");
   assert.equal(typeof mini.apply, "function");
   assert.equal(Array.isArray(mini.controls), true);
-  assert.deepEqual(plain(mini.controls.map(control => control.type)), ["toggle", "toggle", "toggle"]);
-  assert.deepEqual(plain(mini.controls.map(control => control.label)), ["Clothing Changes", "Restraint Changes", "Both"]);
-  assert.equal(mini.controls[2].key, "both");
+  assert.deepEqual(plain(mini.controls.map(control => control.type)), ["toggle", "toggle"]);
+  assert.deepEqual(plain(mini.controls.map(control => control.label)), ["Clothing Changes", "Restraint Changes"]);
+  assert.deepEqual(plain(mini.controls.map(control => control.key)), ["clothing", "restraints"]);
+  assert.equal(mini.controls.some(control => control.key === "both" || /\bboth\b/i.test(control.label)), false,
+    "obsolete Both control is absent from the mini window");
+  assert.equal(/\bboth\b/i.test(controlSource), false,
+    "obsolete Both UI/copy references are removed from the workspace source");
 
   // Read/apply/normalise share the exact two-field state.
   const api = {
@@ -530,32 +531,32 @@ test("Perception registers exact catalogue metadata and a compact three-toggle m
   assert.throws(() => mini.apply(api, null), /invalid/);
   assert.equal(api.sends.length, 1, "invalid input is never sent");
 
-  // Descriptor get/set semantics derive Both and preserve independence.
-  const [clothingControl, restraintControl, bothControl] = mini.controls;
+  // Descriptor get/set semantics preserve two independent options that can be
+  // enabled together.
+  const [clothingControl, restraintControl] = mini.controls;
   const off = { clothing: false, restraints: false };
   assert.equal(clothingControl.get(off), false);
   assert.equal(restraintControl.get(off), false);
-  assert.equal(bothControl.get(off), false);
   let state = clothingControl.set(off, true);
   assert.deepEqual(plain(state), { clothing: true, restraints: false });
-  assert.equal(bothControl.get(state), false, "Both is off when only Clothing is on");
+  assert.equal(restraintControl.get(state), false, "Restraint Perception stays independent");
   state = restraintControl.set(state, true);
-  assert.deepEqual(plain(state), { clothing: true, restraints: true });
-  assert.equal(bothControl.get(state), true, "Both is on when both options are on");
-  state = bothControl.set(state, false);
-  assert.deepEqual(plain(state), { clothing: false, restraints: false });
-  state = bothControl.set({ clothing: false, restraints: true }, true);
-  assert.deepEqual(plain(state), { clothing: true, restraints: true });
+  assert.deepEqual(plain(state), { clothing: true, restraints: true },
+    "both individual options can be enabled simultaneously");
+  assert.equal(clothingControl.get(state), true);
+  assert.equal(restraintControl.get(state), true);
   state = clothingControl.set(state, false);
   assert.deepEqual(plain(state), { clothing: false, restraints: true });
-  assert.equal(bothControl.get(state), false, "turning one option off turns Both off");
   assert.equal(restraintControl.get(state), true, "the other option is untouched");
   assert.equal(Object.prototype.hasOwnProperty.call(state, "both"), false,
-    "Both is never stored as a third state field");
+    "Both is never stored as a state field");
   for (const key of SMALL_KEYS) assert.equal(typeof state[key], "boolean");
+  assert.deepEqual(plain(mini.normalise({ clothing: false, restraints: true, both: true })), {
+    clothing: false, restraints: true
+  }, "legacy Both never overrides individual preferences");
 });
 
-test("workspace renders the three options with exact labels, descriptions and initial state", () => {
+test("workspace renders the two options with exact labels, descriptions and initial state", () => {
   const env = loadWorkspace();
   const ctx = makeContext({ id: "2", label: "Sub", bonded: true });
   const { workspace, cleanup, root } = mount(env, ctx);
@@ -563,9 +564,11 @@ test("workspace renders the three options with exact labels, descriptions and in
   assert.equal(root.getAttribute("data-control-id"), "perception");
   assert.ok(root.classList.contains("pc-perception"));
   assert.ok(root.classList.contains("ve-feature"));
-  assert.equal(byClass(root, "pc-perception-card").length, 3, "three option cards");
+  assert.equal(byClass(root, "pc-perception-card").length, 2, "two option cards");
+  assert.equal(cardFor(root, "both"), null, "obsolete Both card is absent");
+  assert.equal(/\bBoth\b/.test(root.textContent), false, "no Both UI copy remains");
 
-  for (const key of ["clothing", "restraints", "both"]) {
+  for (const key of ["clothing", "restraints"]) {
     const card = cardFor(root, key);
     assert.ok(card, "card exists: " + key);
     assert.ok(card.textContent.includes(OPTION_COPY[key].title), "card title: " + key);
@@ -576,11 +579,7 @@ test("workspace renders the three options with exact labels, descriptions and in
     assert.equal(pill.getAttribute("data-control-state"), "off");
     assert.equal(card.classList.contains("pc-perception-card--active"), false);
   }
-  assert.ok(cardFor(root, "both").textContent.includes("Both"), "Both is clearly labelled");
-  assert.ok(root.textContent.includes(
-    "Both turns on when Clothing Changes and Restraint Changes are both on. Turning either option off turns Both off."));
-
-  for (const key of ["clothing", "restraints", "both"]) {
+  for (const key of ["clothing", "restraints"]) {
     const input = toggleInput(root, OPTION_COPY[key].title);
     assert.ok(input, "toggle exists: " + key);
     assert.equal(input.type, "checkbox");
@@ -615,7 +614,7 @@ test("workspace renders the three options with exact labels, descriptions and in
   unbondedMount.cleanup();
 });
 
-test("workspace toggles couple Both, persist locally, publish to the mini bus and send perception.set", () => {
+test("workspace toggles preserve independence, persist locally, publish to the mini bus and send perception.set", () => {
   const env = loadWorkspace();
   const ctx = makeContext({ id: "2", label: "Sub", bonded: true });
   const { workspace, cleanup, root } = mount(env, ctx);
@@ -638,8 +637,8 @@ test("workspace toggles couple Both, persist locally, publish to the mini bus an
   assert.equal(pillIn(cardFor(root, "clothing")).textContent, "On");
   assert.equal(pillIn(cardFor(root, "clothing")).getAttribute("data-control-state"), "on");
   assert.ok(cardFor(root, "clothing").classList.contains("pc-perception-card--active"));
-  assert.equal(toggleInput(root, OPTION_COPY.both.title).checked, false);
-  assert.equal(pillIn(cardFor(root, "both")).textContent, "Off");
+  assert.equal(toggleInput(root, OPTION_COPY.restraints.title).checked, false);
+  assert.equal(pillIn(cardFor(root, "restraints")).textContent, "Off");
   assert.equal(status.dataset.tone, "pending");
   assert.ok(status.textContent.includes("Applying Perception"));
 
@@ -656,30 +655,31 @@ test("workspace toggles couple Both, persist locally, publish to the mini bus an
   assert.equal(status.dataset.tone, "neutral");
   assert.ok(status.textContent.includes("Puppet confirmed: Perception is active."));
 
-  // Restraints on -> Both automatically becomes on.
+  // Restraints on: both independent options are enabled simultaneously.
   setToggle(root, OPTION_COPY.restraints.title, true);
   assert.equal(ctx.sent.length, 2);
   assert.deepEqual(ctx.sent[1].payload, { clothing: true, restraints: true });
-  assert.equal(toggleInput(root, OPTION_COPY.both.title).checked, true);
-  assert.equal(pillIn(cardFor(root, "both")).textContent, "On");
-  assert.ok(cardFor(root, "both").classList.contains("pc-perception-card--active"));
+  assert.equal(toggleInput(root, OPTION_COPY.clothing.title).checked, true);
+  assert.equal(toggleInput(root, OPTION_COPY.restraints.title).checked, true);
+  assert.equal(pillIn(cardFor(root, "clothing")).textContent, "On");
+  assert.equal(pillIn(cardFor(root, "restraints")).textContent, "On");
+  assert.ok(cardFor(root, "clothing").classList.contains("pc-perception-card--active"));
   assert.ok(cardFor(root, "restraints").classList.contains("pc-perception-card--active"));
   assert.deepEqual(env.publishes.at(-1).state, { clothing: true, restraints: true });
   ctx.respond({ from: "2", command: "perception.set", requestId: 2, status: "queued" });
   assert.equal(status.dataset.tone, "pending");
   assert.ok(status.textContent.includes("pending delivery"));
 
-  // Turning Clothing off leaves Restraints on and turns Both off.
+  // Turning Clothing off leaves Restraints on.
   setToggle(root, OPTION_COPY.clothing.title, false);
   assert.equal(ctx.sent.length, 3);
   assert.deepEqual(ctx.sent[2].payload, { clothing: false, restraints: true });
   assert.equal(toggleInput(root, OPTION_COPY.clothing.title).checked, false);
   assert.equal(toggleInput(root, OPTION_COPY.restraints.title).checked, true);
-  assert.equal(toggleInput(root, OPTION_COPY.both.title).checked, false);
   assert.equal(pillIn(cardFor(root, "clothing")).textContent, "Off");
   assert.equal(pillIn(cardFor(root, "restraints")).textContent, "On");
-  assert.equal(pillIn(cardFor(root, "both")).textContent, "Off");
-  assert.equal(cardFor(root, "both").classList.contains("pc-perception-card--active"), false);
+  assert.equal(cardFor(root, "clothing").classList.contains("pc-perception-card--active"), false);
+  assert.equal(cardFor(root, "restraints").classList.contains("pc-perception-card--active"), true);
   assert.deepEqual(plain(ctx.settings["2"].state), { clothing: false, restraints: true });
   ctx.respond({
     from: "2", command: "perception.set", requestId: 3,
@@ -688,14 +688,13 @@ test("workspace toggles couple Both, persist locally, publish to the mini bus an
   assert.equal(status.dataset.tone, "error");
   assert.ok(status.textContent.includes("Could not apply Perception: Puppet rejected the command"));
 
-  // Selecting Both turns both options on together.
-  setToggle(root, OPTION_COPY.both.title, true);
+  // Turning Clothing back on while Restraints stays on enables both together.
+  setToggle(root, OPTION_COPY.clothing.title, true);
   assert.equal(ctx.sent.length, 4);
   assert.deepEqual(ctx.sent[3].payload, { clothing: true, restraints: true });
   assert.equal(toggleInput(root, OPTION_COPY.clothing.title).checked, true);
   assert.equal(toggleInput(root, OPTION_COPY.restraints.title).checked, true);
-  assert.equal(toggleInput(root, OPTION_COPY.both.title).checked, true);
-  for (const key of ["clothing", "restraints", "both"]) {
+  for (const key of ["clothing", "restraints"]) {
     assert.equal(pillIn(cardFor(root, key)).textContent, "On");
   }
   ctx.respond({
@@ -704,17 +703,18 @@ test("workspace toggles couple Both, persist locally, publish to the mini bus an
   });
   assert.equal(status.dataset.tone, "neutral");
 
-  // Selecting Both off turns both options off together.
-  setToggle(root, OPTION_COPY.both.title, false);
-  assert.equal(ctx.sent.length, 5);
-  assert.deepEqual(ctx.sent[4].payload, { clothing: false, restraints: false });
+  // Turning both independent options off sends all-off state.
+  setToggle(root, OPTION_COPY.restraints.title, false);
+  setToggle(root, OPTION_COPY.clothing.title, false);
+  assert.equal(ctx.sent.length, 6);
+  assert.deepEqual(ctx.sent[5].payload, { clothing: false, restraints: false });
   assert.deepEqual(env.publishes.at(-1).state, { clothing: false, restraints: false });
-  for (const key of ["clothing", "restraints", "both"]) {
+  for (const key of ["clothing", "restraints"]) {
     assert.equal(toggleInput(root, OPTION_COPY[key].title).checked, false);
     assert.equal(pillIn(cardFor(root, key)).textContent, "Off");
   }
   assert.ok(status.textContent.includes("Turning all Perception options off"));
-  ctx.respond({ from: "2", command: "perception.set", requestId: 5, status: "timeout" });
+  ctx.respond({ from: "2", command: "perception.set", requestId: 6, status: "timeout" });
   assert.equal(status.dataset.tone, "pending");
   assert.ok(status.textContent.includes("no confirmation yet"));
 
@@ -731,7 +731,7 @@ test("workspace loads saved state, mirrors mini events, guards optional globals 
   for (const copy of Object.values(OPTION_COPY)) {
     assert.equal(toggleInput(root, copy.title).checked, true, "saved control state loaded: " + copy.title);
   }
-  assert.equal(pillIn(cardFor(root, "both")).textContent, "On");
+  assert.equal(cardFor(root, "both"), null, "saved legacy data does not create a Both control");
   assert.equal(env.subscribers.length, 1, "workspace subscribed to the mini bus");
   assert.equal(env.subscribers[0].controlId, "perception");
 
@@ -742,7 +742,6 @@ test("workspace loads saved state, mirrors mini events, guards optional globals 
   });
   assert.equal(toggleInput(root, OPTION_COPY.clothing.title).checked, true);
   assert.equal(toggleInput(root, OPTION_COPY.restraints.title).checked, false);
-  assert.equal(toggleInput(root, OPTION_COPY.both.title).checked, false);
   assert.equal(pillIn(cardFor(root, "restraints")).textContent, "Off");
   assert.ok(statusNode(root).textContent.includes("Perception is enabled in your saved settings."));
 
@@ -759,7 +758,6 @@ test("workspace loads saved state, mirrors mini events, guards optional globals 
   assert.equal(ctx.sent.length, 0);
   assert.equal(toggleInput(root, OPTION_COPY.clothing.title).checked, false);
   assert.equal(toggleInput(root, OPTION_COPY.restraints.title).checked, true);
-  assert.equal(toggleInput(root, OPTION_COPY.both.title).checked, false);
   assert.ok(root.textContent.includes("Selected Puppet: Alt · ID 3 · Connected"));
 
   // Tether status changes disable/enable the toggles.
@@ -984,18 +982,19 @@ test("workspace and real Universal Pinned Mini Controls share Perception state e
   const workspace = env.panelWorkspace;
   const clothingInput = () => byAttribute(workspace, "aria-label", OPTION_COPY.clothing.title)[0] || null;
   const restraintInput = () => byAttribute(workspace, "aria-label", OPTION_COPY.restraints.title)[0] || null;
-  const bothInput = () => byAttribute(workspace, "aria-label", OPTION_COPY.both.title)[0] || null;
-  assert.ok(clothingInput() && restraintInput() && bothInput(), "workspace mounted with three toggles");
+  assert.ok(clothingInput() && restraintInput(), "workspace mounted with two toggles");
+  assert.equal(byAttribute(workspace, "aria-label", "Both").length, 0, "Both toggle is absent from workspace");
 
   // Pin once, reuse the same window instead of duplicating.
   env.manager.pin("perception");
   const root = miniRootFor(env, "perception");
   assert.ok(root, "pinned mini window exists");
   assert.ok(env.stored.perception, "pin position persisted through the shared mini storage");
-  assert.equal(byClass(root, "pc-mini-toggle").length, 3, "mini offers three direct toggles");
-  for (const label of ["Clothing Changes", "Restraint Changes", "Both"]) {
+  assert.equal(byClass(root, "pc-mini-toggle").length, 2, "mini offers two direct toggles");
+  for (const label of ["Clothing Changes", "Restraint Changes"]) {
     assert.ok(root.textContent.includes(label), "mini label present: " + label);
   }
+  assert.equal(/\bBoth\b/.test(root.textContent), false, "mini window does not show Both");
   env.manager.pin("perception");
   assert.equal(miniLayerRoots(env).length, 1, "re-pinning reuses the existing window");
   assert.equal(miniRootFor(env, "perception"), root);
@@ -1009,30 +1008,28 @@ test("workspace and real Universal Pinned Mini Controls share Perception state e
   assert.deepEqual(plain(lastSent.payload), { clothing: true, restraints: false });
   assert.deepEqual(plain(env.settings.get("perception:7").state), { clothing: true, restraints: false });
   let miniToggles = byClass(root, "pc-mini-toggle");
-  assert.deepEqual(miniToggles.map(input => input.checked), [true, false, false],
+  assert.deepEqual(miniToggles.map(input => input.checked), [true, false],
     "mini reflects workspace edits immediately");
 
-  // Mini Both toggle activates both options and updates the workspace.
-  miniToggles[2].checked = true;
-  miniToggles[2].emit("change");
+  // Mini Restraint toggle enables the second option and updates the workspace.
+  miniToggles[1].checked = true;
+  miniToggles[1].emit("change");
   lastSent = env.sent[env.sent.length - 1];
   assert.equal(lastSent.command, "perception.set");
   assert.deepEqual(plain(lastSent.payload), { clothing: true, restraints: true });
   assert.equal(clothingInput().checked, true);
   assert.equal(restraintInput().checked, true);
-  assert.equal(bothInput().checked, true);
   assert.deepEqual(plain(env.settings.get("perception:7").state), { clothing: true, restraints: true });
 
-  // Mini Clothing toggle off keeps Restraints on and turns Both off in both views.
+  // Mini Clothing toggle off keeps Restraints on in both views.
   miniToggles[0].checked = false;
   miniToggles[0].emit("change");
   lastSent = env.sent[env.sent.length - 1];
   assert.deepEqual(plain(lastSent.payload), { clothing: false, restraints: true });
   assert.equal(clothingInput().checked, false);
   assert.equal(restraintInput().checked, true);
-  assert.equal(bothInput().checked, false);
   miniToggles = byClass(root, "pc-mini-toggle");
-  assert.deepEqual(miniToggles.map(input => input.checked), [false, true, false]);
+  assert.deepEqual(miniToggles.map(input => input.checked), [false, true]);
 
   // Open-full-workspace and unpin use the existing mini actions.
   const openButton = byClass(root, "pc-mini-open")[0];

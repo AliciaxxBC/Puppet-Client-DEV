@@ -1,6 +1,6 @@
-/* Puppet Client Perception workspace: three intuitive local illusion choices
- * (Cannot Notice Clothing Changes, Cannot Notice Restraints and the derived
- * combined Both option). Settings persist through the generic control-state
+/* Puppet Client Perception workspace: two independent local illusion choices
+ * (Cannot Notice Clothing Changes and Cannot Notice Restraints). The two
+ * options may be enabled at the same time. Settings persist through the generic control-state
  * path and are applied locally by the Puppet executor; the workspace and the
  * Universal Pinned Mini Controls window share the same state.
  */
@@ -19,9 +19,7 @@
       typeof SHARED.sanitise !== "function" ||
       typeof SHARED.normalise !== "function" ||
       typeof SHARED.isActive !== "function" ||
-      typeof SHARED.isBoth !== "function" ||
       typeof SHARED.applyChoice !== "function" ||
-      typeof SHARED.setBoth !== "function" ||
       typeof SHARED.clone !== "function" ||
       !UI || typeof UI.make !== "function" ||
       typeof UI.card !== "function" || typeof UI.toggle !== "function" ||
@@ -43,11 +41,6 @@
       title: "Cannot Notice Restraints",
       description: "New restraints remain hidden on your screen, including the pose changes they cause.",
       toggleDescription: "Keep new restraints and their forced pose hidden on your screen."
-    }),
-    both: Object.freeze({
-      title: "Cannot Notice Clothing or Restraint Changes",
-      description: "Hide clothing and restraint changes from your local view.",
-      toggleDescription: "Turn Clothing Changes and Restraint Changes on or off together."
     })
   });
 
@@ -94,11 +87,6 @@
           type: "toggle", key: "restraints", label: "Restraint Changes",
           get: state => !!state && state.restraints === true,
           set: (state, value) => SHARED.applyChoice(state, "restraints", value === true)
-        },
-        {
-          type: "toggle", key: "both", label: "Both",
-          get: state => SHARED.isBoth(state),
-          set: (state, value) => SHARED.setBoth(state, value === true)
         }
       ]
     },
@@ -128,17 +116,13 @@
         .pc-perception .pc-perception-card::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:0 3px 3px 0;background:linear-gradient(180deg,var(--pc-accent-text),var(--pc-accent));opacity:0;transition:opacity var(--pc-ease);pointer-events:none}
         .pc-perception .pc-perception-card--active{border-color:var(--pc-border-accent);background:radial-gradient(120% 150% at 0% 0%,rgba(var(--pc-accent-rgb),.12),transparent 58%),var(--pc-card-bg);box-shadow:inset 0 1px 0 var(--pc-highlight-strong),var(--pc-shadow-raised)}
         .pc-perception .pc-perception-card--active::before{opacity:1}
-        .pc-perception .pc-perception-card--both{background:radial-gradient(120% 160% at 100% 0%,rgba(var(--pc-accent-rgb),.07),transparent 58%),var(--pc-card-bg)}
-        .pc-perception .pc-perception-card--both.pc-perception-card--active{background:radial-gradient(120% 150% at 0% 0%,rgba(var(--pc-accent-rgb),.16),transparent 60%),radial-gradient(120% 160% at 100% 0%,rgba(var(--pc-accent-rgb),.08),transparent 58%),var(--pc-card-bg)}
         .pc-perception .pc-perception-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;min-width:0}
         .pc-perception .pc-perception-copy{display:grid;gap:3px;min-width:0}
-        .pc-perception .pc-perception-kicker{display:inline-flex;align-items:center;align-self:flex-start;min-height:16px;padding:0 7px;margin-bottom:2px;border:1px solid var(--pc-border-accent);border-radius:var(--pc-radius-pill);background:var(--pc-accent-tint);color:var(--pc-accent-text);font-size:9.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;line-height:1.2}
         .pc-perception .pc-perception-title{font-size:14px;font-weight:700;letter-spacing:-.01em;line-height:1.3;color:var(--pc-text);margin:0}
         .pc-perception .pc-perception-card--active .pc-perception-title{color:var(--pc-accent-soft)}
         .pc-perception .pc-perception-desc{font-size:11.5px;line-height:1.5;color:var(--pc-text-3);margin:0;max-width:62ch}
         .pc-perception .pc-perception-pill{flex:0 0 auto;margin-top:1px;min-width:46px;justify-content:center;letter-spacing:.02em}
         .pc-perception .pc-perception-note{font-size:11px;line-height:1.5;color:var(--pc-text-3);margin:0;max-width:62ch}
-        .pc-perception .pc-perception-both-note{padding-left:9px;border-left:2px solid var(--pc-border-accent);color:var(--pc-text-3)}
         .pc-perception .pc-perception-target{font-size:11.5px;line-height:1.45;color:var(--pc-text-2);margin:0;overflow-wrap:anywhere}
         .pc-perception .pc-perception-footer{display:grid;gap:6px;min-width:0}
         .pc-perception .pc-perception-footer .ve-status{min-height:18px}
@@ -174,14 +158,10 @@
       }
 
       function buildCard(options) {
-        const card = UI.card({ className: "pc-perception-card" + (options.key === "both" ? " pc-perception-card--both" : "") });
+        const card = UI.card({ className: "pc-perception-card" });
         card.section.setAttribute("data-perception-setting", options.key);
         const head = UI.make("div", "pc-perception-head");
         const copy = UI.make("div", "pc-perception-copy");
-        if (options.key === "both") {
-          const kicker = UI.make("span", "pc-perception-kicker", "Both");
-          if (kicker) copy.appendChild(kicker);
-        }
         appendTo(copy,
           UI.make("h2", "pc-feature-title pc-perception-title", options.copy.title),
           UI.make("p", "pc-feature-desc pc-perception-desc", options.copy.description)
@@ -240,25 +220,9 @@
       }));
       appendTo(restraintCard.body, restraintToggle.row);
 
-      // ---- Card 3: Both (derived combined option) -------------------------
-      const bothCard = buildCard({ key: "both", copy: OPTION_COPY.both });
-      const bothToggle = track(UI.toggle({
-        label: OPTION_COPY.both.title,
-        description: OPTION_COPY.both.toggleDescription,
-        checked: SHARED.isBoth(state),
-        ariaLabel: OPTION_COPY.both.title,
-        onChange: checked => {
-          if (destroyed) return;
-          updateChoice("both", checked === true);
-        }
-      }));
-      appendTo(bothCard.body, bothToggle.row,
-        UI.make("p", "pc-perception-note pc-perception-both-note", "Both turns on when Clothing Changes and Restraint Changes are both on. Turning either option off turns Both off."));
-
       appendTo(root,
         clothingCard.section,
         restraintCard.section,
-        bothCard.section,
         targetInfo,
         footer
       );
@@ -267,19 +231,14 @@
       function syncControlsFromState() {
         clothingToggle.input.checked = state.clothing === true;
         restraintToggle.input.checked = state.restraints === true;
-        bothToggle.input.checked = SHARED.isBoth(state);
         const clothing = state.clothing === true;
         const restraints = state.restraints === true;
-        const both = SHARED.isBoth(state);
         clothingCard.section.className = "pc-feature-card ve-card pc-perception-card" +
           (clothing ? " pc-perception-card--active" : "");
         restraintCard.section.className = "pc-feature-card ve-card pc-perception-card" +
           (restraints ? " pc-perception-card--active" : "");
-        bothCard.section.className = "pc-feature-card ve-card pc-perception-card pc-perception-card--both" +
-          (both ? " pc-perception-card--active" : "");
         setPill("clothing", clothing);
         setPill("restraints", restraints);
-        setPill("both", both);
       }
 
       function setStatus(text, tone) {

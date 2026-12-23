@@ -77,8 +77,9 @@
     };
   }
 
-  // Strict validation for commands. Both option booleans are required. "Both"
-  // is always derived from the two options and never stored separately.
+  // Strict validation for commands. The two independent option booleans are
+  // required. Obsolete combined keys such as "both" are ignored and never
+  // stored or allowed to override the individual preferences.
   function normalisePerception(value) {
     if (!isObject(value)) return null;
     for (const field of FIELDS) {
@@ -99,10 +100,6 @@
     return !!state && state.restraints === true;
   }
 
-  function isBoth(state) {
-    return isClothingActive(state) && isRestraintActive(state);
-  }
-
   function isActive(state) {
     return isClothingActive(state) || isRestraintActive(state);
   }
@@ -119,15 +116,7 @@
     const on = value === true;
     if (key === "clothing") next.clothing = on;
     else if (key === "restraints") next.restraints = on;
-    else if (key === "both") {
-      next.clothing = on;
-      next.restraints = on;
-    }
     return next;
-  }
-
-  function setBoth(state, value) {
-    return applyChoice(state, "both", value);
   }
 
   // ---- Group classification ------------------------------------------------
@@ -521,11 +510,9 @@
     cloneItem,
     isClothingActive,
     isRestraintActive,
-    isBoth,
     isActive,
     sameState,
     applyChoice,
-    setBoth,
     resolveGroup,
     groupName,
     isItemGroup: groupIsItem,

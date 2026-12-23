@@ -105,6 +105,15 @@ test("shared schema, defaults, sanitise, strict normalise and clone", () => {
   assert.deepEqual(plain(SHARED.sanitise({ clothing: true, restraints: true, both: false })), {
     clothing: true, restraints: true
   });
+  assert.deepEqual(plain(SHARED.sanitise({ clothing: false, restraints: true, both: true })), {
+    clothing: false, restraints: true
+  }, "an obsolete Both value never overrides individual preferences");
+  assert.deepEqual(plain(SHARED.sanitise({ clothing: true, restraints: false, both: true })), {
+    clothing: true, restraints: false
+  }, "individual preferences win over a legacy Both value");
+  assert.deepEqual(plain(SHARED.sanitise({ both: true })), {
+    clothing: false, restraints: false
+  }, "Both alone is obsolete and not a persistence value");
   assert.equal(SHARED.sanitisePerception, SHARED.sanitise);
 
   for (const invalid of [
@@ -120,41 +129,40 @@ test("shared schema, defaults, sanitise, strict normalise and clone", () => {
   const raw = { clothing: true, restraints: false, both: true, extra: 1 };
   const normal = SHARED.normalise(raw);
   assert.deepEqual(plain(normal), { clothing: true, restraints: false });
+  assert.equal(Object.prototype.hasOwnProperty.call(raw, "both"), true);
   assert.equal(Object.prototype.hasOwnProperty.call(normal, "both"), false,
-    "Both is derived and never stored separately");
+    "obsolete Both is never accepted into state");
+  assert.equal(SHARED.normalise({ both: true }), null,
+    "Both alone is not a valid Perception command payload");
   assert.notEqual(normal, raw);
   assert.equal(SHARED.normalisePerception, SHARED.normalise);
   assert.deepEqual(plain(SHARED.clone({ a: { b: 1 } })), { a: { b: 1 } });
 });
 
-test("Both is derived from the two independent options with pure coupling helpers", () => {
+test("individual options stay independent and Both is gone from the shared model", () => {
   const { SHARED } = loadUnit();
   const off = SHARED.defaults();
   const clothing = { clothing: true, restraints: false };
   const restraints = { clothing: false, restraints: true };
   const both = { clothing: true, restraints: true };
 
+  assert.equal("isBoth" in SHARED, false, "no Both helper remains");
+  assert.equal("setBoth" in SHARED, false, "no Both setter remains");
   assert.equal(SHARED.isActive(off), false);
   assert.equal(SHARED.isClothingActive(clothing), true);
   assert.equal(SHARED.isRestraintActive(clothing), false);
   assert.equal(SHARED.isActive(clothing), true);
   assert.equal(SHARED.isActive(restraints), true);
-  assert.equal(SHARED.isBoth(clothing), false);
-  assert.equal(SHARED.isBoth(restraints), false);
-  assert.equal(SHARED.isBoth(both), true);
   assert.equal(SHARED.isActive(both), true);
-  assert.equal(SHARED.isBoth(off), false);
-  assert.equal(SHARED.isBoth(null), false);
-
-  assert.deepEqual(plain(SHARED.setBoth(off, true)), plain(both));
-  assert.deepEqual(plain(SHARED.setBoth(both, false)), plain(off));
   assert.deepEqual(plain(SHARED.applyChoice(off, "clothing", true)), plain(clothing));
   assert.deepEqual(plain(SHARED.applyChoice(off, "restraints", true)), plain(restraints));
   assert.deepEqual(plain(SHARED.applyChoice(both, "clothing", false)), plain(restraints),
     "turning one option off leaves the other untouched");
   assert.deepEqual(plain(SHARED.applyChoice(both, "restraints", false)), plain(clothing));
-  assert.equal(SHARED.isBoth(SHARED.applyChoice(both, "clothing", false)), false);
-  assert.equal(SHARED.isBoth(SHARED.applyChoice(clothing, "restraints", true)), true);
+  assert.deepEqual(plain(SHARED.applyChoice(clothing, "restraints", true)), plain(both),
+    "both individual options can be enabled together");
+  assert.deepEqual(plain(SHARED.applyChoice(both, "both", false)), plain(both),
+    "unknown/obsolete keys never change independent options");
   assert.equal(SHARED.sameState(both, { clothing: true, restraints: true, both: false }), true);
   assert.equal(SHARED.sameState(both, clothing), false);
 });

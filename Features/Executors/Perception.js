@@ -2,7 +2,11 @@
  * Owns the perception control state, independent clothing / restraint
  * snapshots and the local-only presentation lifecycle:
  *   - perception.set / perception.clear / perception.get commands
- *     (controlId "perception"; "Both" is always derived from the two options).
+ *     (controlId "perception"; only the two independent options are stored).
+ *   - While Perception is active, blocked Leave Room / Wardrobe-Change Clothes
+ *     (BC Dress) / Kneel top-menu buttons keep their normal white local
+ *     appearance through a presentation-only controller. Real restrictions
+ *     and their disabled state remain untouched.
  *   - Snapshots are captured on a false -> true transition only and are never
  *     overwritten by later remote changes or repeated set commands. Disabling
  *     one option releases only that option's snapshot(s).
@@ -75,6 +79,7 @@
       const RESTRAINT = ROOT.PuppetClientPerceptionRestraint || null;
       const POSE = ROOT.PuppetClientPerceptionPose || null;
       const PRESENTATION = ROOT.PuppetClientPerceptionPresentation || null;
+      const BUTTONS = ROOT.PuppetClientPerceptionButtons || null;
       const CHAT = ROOT.PuppetClientPerceptionChat || null;
 
       if (!CLOTHING || typeof CLOTHING.capture !== "function") {
@@ -89,6 +94,9 @@
       if (!PRESENTATION || typeof PRESENTATION.create !== "function") {
         throw new Error("Perception presentation layer is unavailable.");
       }
+      if (!BUTTONS || typeof BUTTONS.create !== "function") {
+        throw new Error("Perception blocked-button presentation is unavailable.");
+      }
       if (!CHAT || typeof CHAT.create !== "function") {
         throw new Error("Perception chat filter is unavailable.");
       }
@@ -100,6 +108,7 @@
       let roomHookRemovers = [];
       let recaptureHookRemover = null;
       let renderer = null;
+      let buttons = null;
       let chat = null;
       const unregisterCommands = [];
 
@@ -210,6 +219,7 @@
         else removeRoomHooks();
         removeRecaptureHook();
         renderer.apply({ state, snapshots });
+        buttons.apply(SHARED.isActive(state));
         updateRecaptureHook();
       }
 
@@ -371,13 +381,23 @@
         unregisterAll();
         removeRecaptureHook();
         removeRoomHooks();
-        try { renderer?.destroy?.(); } catch (error) {
+                try {
+          renderer?.destroy?.();
+        } catch (error) {
           console.error("[Puppet Client Perception] Presentation cleanup failed:", error);
         }
-        try { chat?.destroy?.(); } catch (error) {
+        try {
+          buttons?.destroy?.();
+        } catch (error) {
+          console.error("[Puppet Client Perception] Button presentation cleanup failed:", error);
+        }
+        try {
+          chat?.destroy?.();
+        } catch (error) {
           console.error("[Puppet Client Perception] Chat filter cleanup failed:", error);
         }
         renderer = null;
+        buttons = null;
         chat = null;
         pendingRoomReset = false;
         releaseSnapshots();
@@ -393,6 +413,11 @@
         if (!renderer || typeof renderer.apply !== "function" ||
             typeof renderer.destroy !== "function") {
           throw new Error("Perception presentation layer did not return apply/destroy.");
+        }
+        buttons = BUTTONS.create({ modApi, root: ROOT });
+        if (!buttons || typeof buttons.apply !== "function" ||
+            typeof buttons.destroy !== "function") {
+          throw new Error("Perception blocked-button presentation did not return apply/destroy.");
         }
         chat = CHAT.create({ root: ROOT });
         if (!chat || typeof chat.apply !== "function" ||

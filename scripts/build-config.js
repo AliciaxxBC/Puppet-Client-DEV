@@ -132,6 +132,7 @@ const BUNDLES = Object.freeze({
     "Features/Perception-Restraint.js",
     "Features/Perception-Pose.js",
     "Features/Perception-Presentation.js",
+    "Features/Perception-Buttons.js",
     "Features/Perception-Chat.js",
     "Features/Executors/Perception.js"
   ]),
