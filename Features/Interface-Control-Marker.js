@@ -5,11 +5,12 @@
  * until ensureStyle(), sync() or release() is called. Original Bondage Club
  * classes, inline styles and attributes on the button are never changed.
  *
- * Visual language: translucent raspberry/pink glass with a subtle purple
- * overlay over the button's original background. The tint uses stacked inset
- * box-shadows only, so the game's own background, gradients, textures, icons,
- * text, shape and dimensions stay intact. Static CSS only: no animations,
- * transitions, filters, timers, observers, listeners, polling or network calls.
+ * Visual language: deep, rich translucent raspberry-magenta glass with deeper
+ * aubergine-purple undertones over the button's original background. Stacked
+ * inset box-shadows tint the original background and keep its gradients,
+ * textures, icons, text, shape and dimensions intact. Static CSS only: no
+ * animations, transitions, filters, timers, observers, listeners, polling or
+ * network calls.
  *
  * create(options):
  * - variant: "leaving" | "wardrobe" selects the shared Puppet Client blocked
@@ -21,29 +22,30 @@
 
   const ROOT = typeof window !== "undefined" ? window : globalThis;
 
-  // All colours are translucent pink/raspberry or purple (never red, green or
-  // orange). Stacked 999px inset shadows tint the original background; the
-  // 1px inset ring and soft glow give the blocked edge without changing size.
+  // All colours are deep translucent raspberry, magenta or aubergine-purple
+  // (never red, green or orange). Stacked 999px inset shadows tint the original
+  // background; the 1px rich raspberry-pink inset ring and soft glow give the
+  // blocked edge without changing size.
   const VARIANTS = Object.freeze({
     leaving: Object.freeze({
-      glass: "rgba(255, 72, 150, 0.19)",
-      shade: "rgba(126, 52, 204, 0.11)",
-      edge: "rgba(255, 170, 224, 0.80)",
-      glow: "rgba(226, 58, 146, 0.34)",
-      hoverGlass: "rgba(255, 72, 150, 0.26)",
-      hoverShade: "rgba(132, 58, 210, 0.16)",
-      hoverEdge: "rgba(255, 190, 234, 0.92)",
-      hoverGlow: "rgba(232, 66, 156, 0.42)"
+      glass: "rgba(212, 10, 104, 0.21)",
+      shade: "rgba(112, 26, 184, 0.13)",
+      edge: "rgba(238, 56, 152, 0.86)",
+      glow: "rgba(196, 10, 112, 0.37)",
+      hoverGlass: "rgba(224, 14, 120, 0.27)",
+      hoverShade: "rgba(118, 30, 192, 0.18)",
+      hoverEdge: "rgba(248, 78, 166, 0.92)",
+      hoverGlow: "rgba(212, 14, 124, 0.44)"
     }),
     wardrobe: Object.freeze({
-      glass: "rgba(246, 62, 142, 0.17)",
-      shade: "rgba(130, 54, 208, 0.15)",
-      edge: "rgba(248, 160, 226, 0.82)",
-      glow: "rgba(208, 60, 168, 0.34)",
-      hoverGlass: "rgba(250, 66, 148, 0.24)",
-      hoverShade: "rgba(136, 60, 214, 0.21)",
-      hoverEdge: "rgba(255, 186, 236, 0.94)",
-      hoverGlow: "rgba(220, 70, 178, 0.42)"
+      glass: "rgba(204, 10, 122, 0.20)",
+      shade: "rgba(132, 20, 184, 0.17)",
+      edge: "rgba(236, 50, 164, 0.85)",
+      glow: "rgba(188, 12, 128, 0.37)",
+      hoverGlass: "rgba(218, 14, 132, 0.26)",
+      hoverShade: "rgba(138, 24, 192, 0.22)",
+      hoverEdge: "rgba(246, 68, 176, 0.92)",
+      hoverGlow: "rgba(206, 18, 144, 0.44)"
     })
   });
 

@@ -152,6 +152,21 @@ function hue(color) {
   return value;
 }
 
+function hsvSaturation(color) {
+  const r = color.r / 255;
+  const g = color.g / 255;
+  const b = color.b / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  return max === 0 ? 0 : (max - min) / max;
+}
+
+function lightness(color) {
+  const max = Math.max(color.r, color.g, color.b) / 255;
+  const min = Math.min(color.r, color.g, color.b) / 255;
+  return (max + min) / 2;
+}
+
 test("blocked marker builds a scoped, lightweight pink/raspberry and purple treatment for Leaving and Wardrobe", () => {
   for (const spec of VARIANTS) {
     const doc = new FakeDocument();
@@ -220,6 +235,35 @@ test("blocked marker builds a scoped, lightweight pink/raspberry and purple trea
       const value = hue(color);
       assert.ok(value >= 250 && value <= 345,
         "colour stays in the pink/purple range (hue " + value.toFixed(1) + ")");
+    }
+
+    // Lock the deeper, richer raspberry-magenta direction (Task 39): pale or
+    // washed-out tints and edges must not satisfy the blocked-button palette.
+    const roles = {
+      glass: colors[0], shade: colors[1], edge: colors[2], glow: colors[3],
+      hoverGlass: colors[4], hoverShade: colors[5], hoverEdge: colors[6], hoverGlow: colors[7]
+    };
+    for (const role of ["glass", "glow", "hoverGlass", "hoverGlow"]) {
+      const color = roles[role];
+      assert.ok(lightness(color) <= 0.50,
+        spec.variant + " " + role + " is deep (lightness " + lightness(color).toFixed(2) + ")");
+      assert.ok(hsvSaturation(color) >= 0.85,
+        spec.variant + " " + role + " is richly saturated (HSV S " + hsvSaturation(color).toFixed(2) + ")");
+    }
+    for (const role of ["edge", "hoverEdge"]) {
+      const color = roles[role];
+      assert.ok(lightness(color) <= 0.68,
+        spec.variant + " " + role + " is a rich ring, not pale (lightness " + lightness(color).toFixed(2) + ")");
+      assert.ok(hsvSaturation(color) >= 0.65,
+        spec.variant + " " + role + " keeps saturated raspberry-pink colour (HSV S " + hsvSaturation(color).toFixed(2) + ")");
+    }
+    for (const role of ["shade", "hoverShade"]) {
+      const color = roles[role];
+      assert.ok(color.b > color.r && color.r > color.g, spec.variant + " " + role + " is aubergine-purple");
+      assert.ok(lightness(color) <= 0.46,
+        spec.variant + " " + role + " is deep aubergine (lightness " + lightness(color).toFixed(2) + ")");
+      assert.ok(hsvSaturation(color) >= 0.70,
+        spec.variant + " " + role + " is saturated purple (HSV S " + hsvSaturation(color).toFixed(2) + ")");
     }
   }
 });
