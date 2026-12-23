@@ -5,8 +5,8 @@
  * until ensureStyle(), sync() or release() is called. Original Bondage Club
  * classes, inline styles and attributes on the button are never changed.
  *
- * Visual language: the exact Puppet Client blocked pink #FF83E6. The primary
- * 999px inset fill is opaque so the blocked surface displays #FF83E6 itself
+ * Visual language: the exact Puppet Client blocked pink #FFADF2. The primary
+ * 999px inset fill is opaque so the blocked surface displays #FFADF2 itself
  * rather than a washed-out composite. The existing four-layer shadow stack,
  * hover rule, selectors, button shape, icons and text stay intact. Static CSS
  * only: no animations, transitions, filters, timers, observers, listeners,
@@ -22,11 +22,11 @@
 
   const ROOT = typeof window !== "undefined" ? window : globalThis;
 
-  // Exact blocked pink: #FF83E6. The 999px inset fill layers are opaque so the
-  // blocked surface shows #FF83E6 instead of a faded blend. The outer glow
+  // Exact blocked pink: #FFADF2. The 999px inset fill layers are opaque so the
+  // blocked surface shows #FFADF2 instead of a faded blend. The outer glow
   // keeps the existing alpha/blur with the same pink RGB; no other hue is used.
-  const BLOCKED_PINK = "#FF83E6";
-  const BLOCKED_PINK_RGB = "255, 131, 230";
+  const BLOCKED_PINK = "#FFADF2";
+  const BLOCKED_PINK_RGB = "255, 173, 242";
   const BLOCKED_PALETTE = Object.freeze({
     glass: BLOCKED_PINK,
     shade: BLOCKED_PINK,

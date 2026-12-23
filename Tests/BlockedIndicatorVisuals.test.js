@@ -1,7 +1,7 @@
 "use strict";
 
 // Focused coverage for the shared Puppet Client blocked-button visual identity:
-// a scoped, static, opaque exact #FF83E6 inset fill with the existing
+// a scoped, static, opaque exact #FFADF2 inset fill with the existing
 // same-pink glow and shadow structure, truthful style/tag lifecycle, legacy
 // styleText fallback and accurate Interface Control workspace wording.
 const test = require("node:test");
@@ -135,7 +135,7 @@ function parseColors(css) {
   return result;
 }
 
-test("blocked marker builds a scoped, lightweight exact #FF83E6 treatment for Leaving and Wardrobe", () => {
+test("blocked marker builds a scoped, lightweight exact #FFADF2 treatment for Leaving and Wardrobe", () => {
   for (const spec of VARIANTS) {
     const doc = new FakeDocument();
     const button = doc.addButton(spec.buttonId);
@@ -175,19 +175,19 @@ test("blocked marker builds a scoped, lightweight exact #FF83E6 treatment for Le
     assert.equal(/(?:^|[;{])\s*(?:display|position|width|height|opacity|color|border)\s*:/i.test(css), false,
       "button layout, text colour and border are not changed");
     assert.equal(/linear-gradient|radial-gradient/i.test(css), false, "no gradient is introduced");
-    assert.equal(css.includes("inset 0 0 0 999px #FF83E6"), true,
-      "opaque exact #FF83E6 inset fill is present: " + spec.variant);
-    assert.equal(css.includes("inset 0 0 0 1px #FF83E6"), true,
+    assert.equal(css.includes("inset 0 0 0 999px #FFADF2"), true,
+      "opaque exact #FFADF2 inset fill is present: " + spec.variant);
+    assert.equal(css.includes("inset 0 0 0 1px #FFADF2"), true,
       "the existing 1px inset ring uses the exact pink");
-    assert.match(css, /,0 0 10px rgba\(255, 131, 230, 0\.37\)!important/,
-      "the existing soft glow uses the exact #FF83E6 RGB at its existing opacity");
+    assert.match(css, /,0 0 10px rgba\(255, 173, 242, 0\.37\)!important/,
+      "the existing soft glow uses the exact #FFADF2 RGB at its existing opacity");
     assert.equal((css.match(/!important/g) || []).length, 2, "only the base and hover box-shadow need !important");
 
     const base = "#" + spec.buttonId + '[data-pc-interface-blocked="true"]';
-    const expected = base + "{box-shadow:inset 0 0 0 999px #FF83E6,inset 0 0 0 999px #FF83E6,inset 0 0 0 1px #FF83E6,0 0 10px rgba(255, 131, 230, 0.37)!important}" +
-      base + ":hover{box-shadow:inset 0 0 0 999px #FF83E6,inset 0 0 0 999px #FF83E6,inset 0 0 0 1px #FF83E6,0 0 14px rgba(255, 131, 230, 0.44)!important}";
-    assert.equal(css, expected, "marker emits the exact opaque #FF83E6 CSS and existing shadow structure");
-    assert.equal((css.match(/#FF83E6/g) || []).length, 6, "fill and ring use only exact #FF83E6 hex");
+    const expected = base + "{box-shadow:inset 0 0 0 999px #FFADF2,inset 0 0 0 999px #FFADF2,inset 0 0 0 1px #FFADF2,0 0 10px rgba(255, 173, 242, 0.37)!important}" +
+      base + ":hover{box-shadow:inset 0 0 0 999px #FFADF2,inset 0 0 0 999px #FFADF2,inset 0 0 0 1px #FFADF2,0 0 14px rgba(255, 173, 242, 0.44)!important}";
+    assert.equal(css, expected, "marker emits the exact opaque #FFADF2 CSS and existing shadow structure");
+    assert.equal((css.match(/#FFADF2/g) || []).length, 6, "fill and ring use only exact #FFADF2 hex");
     const rules = ruleSelectors(css);
     assert.equal(rules.length, 2, "base and hover rules only");
     for (const selector of rules) {
@@ -197,14 +197,14 @@ test("blocked marker builds a scoped, lightweight exact #FF83E6 treatment for Le
 
     const colors = parseColors(css);
     assert.equal(colors.length, 2, "only the base and hover glow colours use alpha");
-    assert.deepEqual(colors.map(color => [color.r, color.g, color.b]), [[255, 131, 230], [255, 131, 230]],
-      "glow colour is the exact #FF83E6 RGB");
+    assert.deepEqual(colors.map(color => [color.r, color.g, color.b]), [[255, 173, 242], [255, 173, 242]],
+      "glow colour is the exact #FFADF2 RGB");
     assert.deepEqual(colors.map(color => color.a), [0.37, 0.44],
       "existing glow alpha values are preserved");
   }
 });
 
-test("Leaving and Wardrobe use the exact same #FF83E6 blocked pink and rule structure", () => {
+test("Leaving and Wardrobe use the exact same #FFADF2 blocked pink and rule structure", () => {
   const css = {};
   for (const spec of VARIANTS) {
     const doc = new FakeDocument();
@@ -225,8 +225,8 @@ test("Leaving and Wardrobe use the exact same #FF83E6 blocked pink and rule stru
     "both variants use identical blocked pink rule structure and colours");
   assert.notEqual(css.leaving, css.wardrobe, "each variant remains scoped to its own button");
   for (const variant of ["leaving", "wardrobe"]) {
-    assert.ok(css[variant].includes("#FF83E6"), variant + " uses the exact blocked pink");
-    assert.match(css[variant], /:hover\{box-shadow:inset 0 0 0 999px #FF83E6,/);
+    assert.ok(css[variant].includes("#FFADF2"), variant + " uses the exact blocked pink");
+    assert.match(css[variant], /:hover\{box-shadow:inset 0 0 0 999px #FFADF2,/);
   }
   assert.match(css.leaving, /#chat-room-menu-Exit\[data-pc-interface-blocked="true"\]/);
   assert.match(css.wardrobe, /#chat-room-menu-Dress\[data-pc-interface-blocked="true"\]/);

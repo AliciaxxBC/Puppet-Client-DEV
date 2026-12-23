@@ -676,7 +676,7 @@ const wardrobeSource = read("Features/Executors/Interface-Control-Wardrobe.js");
 const positionSource = read("Features/Executors/Position-Controller.js");
 const interfaceSharedSource = read("Features/Interface-Control-Shared.js");
 
-test("blocked-button marker CSS is scoped, static and uses exact opaque #FF83E6 pink without overriding backgrounds", () => {
+test("blocked-button marker CSS is scoped, static and uses exact opaque #FFADF2 pink without overriding backgrounds", () => {
   const variants = [
     { variant: "leaving", buttonId: "chat-room-menu-Exit", styleId: "pc-interface-leaving-style", flag: "data-pc-interface-leaving" },
     { variant: "wardrobe", buttonId: "chat-room-menu-Dress", styleId: "pc-interface-wardrobe-style", flag: "data-pc-interface-wardrobe" }
@@ -722,20 +722,20 @@ test("blocked-button marker CSS is scoped, static and uses exact opaque #FF83E6 
       }
       assert.ok(properties.includes("box-shadow"), "only box-shadow layers paint the tint");
     }
-    const expected = target + "{box-shadow:inset 0 0 0 999px #FF83E6,inset 0 0 0 999px #FF83E6,inset 0 0 0 1px #FF83E6,0 0 10px rgba(255, 131, 230, 0.37)!important}" +
-      target + ":hover{box-shadow:inset 0 0 0 999px #FF83E6,inset 0 0 0 999px #FF83E6,inset 0 0 0 1px #FF83E6,0 0 14px rgba(255, 131, 230, 0.44)!important}";
-    assert.equal(css, expected, "exact opaque #FF83E6 base and hover CSS with existing shadow structure");
-    assert.ok(css.includes("inset 0 0 0 999px #FF83E6"), "opaque full-fill inset shadows use exact #FF83E6");
-    assert.ok(/\binset 0 0 0 1px #FF83E6\b/.test(css), "the existing thin inset edge uses exact #FF83E6");
+    const expected = target + "{box-shadow:inset 0 0 0 999px #FFADF2,inset 0 0 0 999px #FFADF2,inset 0 0 0 1px #FFADF2,0 0 10px rgba(255, 173, 242, 0.37)!important}" +
+      target + ":hover{box-shadow:inset 0 0 0 999px #FFADF2,inset 0 0 0 999px #FFADF2,inset 0 0 0 1px #FFADF2,0 0 14px rgba(255, 173, 242, 0.44)!important}";
+    assert.equal(css, expected, "exact opaque #FFADF2 base and hover CSS with existing shadow structure");
+    assert.ok(css.includes("inset 0 0 0 999px #FFADF2"), "opaque full-fill inset shadows use exact #FFADF2");
+    assert.ok(/\binset 0 0 0 1px #FFADF2\b/.test(css), "the existing thin inset edge uses exact #FFADF2");
     assert.equal(/linear-gradient|radial-gradient/.test(css), false, "no gradient paints the button");
     const colors = parseRgba(css);
     assert.equal(colors.length, 2, "only the base and hover glow layers use rgba");
     for (const color of colors) {
-      assert.deepEqual([color.r, color.g, color.b], [255, 131, 230], "glow uses exact #FF83E6 RGB");
+      assert.deepEqual([color.r, color.g, color.b], [255, 173, 242], "glow uses exact #FFADF2 RGB");
       assert.ok(color.a > 0 && color.a < 1, "existing glow alpha is preserved");
     }
     assert.deepEqual(colors.map(color => color.a), [0.37, 0.44], "existing glow opacity values are preserved");
-    assert.equal((css.match(/#FF83E6/g) || []).length, 6, "fill and ring use only exact #FF83E6 hex");
+    assert.equal((css.match(/#FFADF2/g) || []).length, 6, "fill and ring use only exact #FFADF2 hex");
     assert.equal(/rgba\(\s*255\s*,\s*0\s*,\s*0/.test(css), false, "no pure red");
     assert.equal(/\b(?:red|green|orange)\b/i.test(stripComments(css)), false, "no status colour names");
     handle.release();
