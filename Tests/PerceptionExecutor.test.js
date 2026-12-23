@@ -26,6 +26,8 @@ const RUNTIME_FILES = [
   "Features/Perception-Pose.js",
   "Features/Perception-Presentation.js",
   "Features/Perception-Buttons.js",
+  "Features/Perception-Indicators.js",
+  "Features/Perception-Audio.js",
   "Features/Perception-Chat.js",
   "Features/Executors/Perception.js"
 ];
@@ -804,7 +806,7 @@ test("lifecycle handles room transitions, missing Player, reconnect cleanup and 
   const roomDress = env.makeItem(env.groups.cloth, { Asset: { Name: "RoomDress", Group: env.groups.cloth } });
   env.player.Appearance = [body, makeup, roomDress];
   env.window.ChatRoomLeave();
-  assert.equal(env.hooks.count("DrawCharacter"), 2, "presentation hook removed; only other mod hooks remain");
+  assert.equal(env.hooks.count("DrawCharacter"), 3, "shadow draw hook replaced by meter-preservation draw hook; other mod hooks remain");
   assert.equal(env.hooks.count("CharacterRefresh"), 1, "one temporary recapture listener installed");
   assert.equal(env.hooks.count("ChatRoomLeave"), 1, "room lifecycle hooks remain while active");
   env.draw(env.player);
@@ -813,7 +815,7 @@ test("lifecycle handles room transitions, missing Player, reconnect cleanup and 
 
   env.refresh(env.player);
   assert.equal(env.hooks.count("CharacterRefresh"), 1, "recapture listener replaced by presentation hook");
-  assert.equal(env.hooks.count("DrawCharacter"), 3, "presentation hook re-added alongside other mod hooks");
+  assert.equal(env.hooks.count("DrawCharacter"), 3, "one presentation draw hook alongside the other mod hooks");
   env.draw(env.player);
   assert.equal(env.lastDraw().realPlayer, false);
   assert.deepEqual(plain(env.appearanceNames(env.lastDraw())), ["BodyBase", "Makeup", "RoomDress"],
@@ -824,7 +826,7 @@ test("lifecycle handles room transitions, missing Player, reconnect cleanup and 
   const syncDress = env.makeItem(env.groups.cloth, { Asset: { Name: "SyncDress", Group: env.groups.cloth } });
   env.player.Appearance = [body, makeup, syncDress];
   env.window.ChatRoomSync();
-  assert.equal(env.hooks.count("DrawCharacter"), 3, "presentation re-arms after sync completes");
+  assert.equal(env.hooks.count("DrawCharacter"), 3, "one presentation draw hook after sync completes");
   assert.equal(env.hooks.count("CharacterRefresh"), 1);
   env.draw(env.player);
   assert.deepEqual(plain(env.appearanceNames(env.lastDraw())), ["BodyBase", "Makeup", "SyncDress"]);
@@ -890,14 +892,14 @@ test("ChatRoomSync promise resolution recaptures when BC skips CharacterRefresh(
   env.window.ChatRoomData = { Name: "NewRoom" };
   env.setChatRoomSync(() => Promise.resolve("synced"));
   const promise = env.window.ChatRoomSync();
-  assert.equal(env.hooks.count("DrawCharacter"), 0, "stale presentation released before sync completes");
+  assert.equal(env.hooks.count("DrawCharacter"), 1, "shadow substitution released but meter-preservation hook stays before sync completes");
   assert.equal(env.hooks.count("CharacterRefresh"), 1, "temporary recapture listener installed");
   env.draw(env.player);
   assert.equal(env.lastDraw().realPlayer, true, "stale snapshot is hidden while sync is pending");
   assert.deepEqual(plain(env.appearanceNames(env.lastDraw())), ["BodyBase", "Makeup", "RoomDress"]);
 
   assert.equal(await promise, "synced");
-  assert.equal(env.hooks.count("DrawCharacter"), 1, "illusion re-arms after sync resolves");
+  assert.equal(env.hooks.count("DrawCharacter"), 1, "shadow draw hook active again after sync resolves");
   assert.equal(env.hooks.count("CharacterRefresh"), 1);
   env.draw(env.player);
   assert.equal(env.lastDraw().realPlayer, false);
@@ -915,7 +917,7 @@ test("ChatRoomSync promise resolution recaptures when BC skips CharacterRefresh(
   env.window.ChatRoomData = null;
   env.setChatRoomSync(() => Promise.resolve());
   await env.window.ChatRoomSync();
-  assert.equal(env.hooks.count("DrawCharacter"), 0, "failed sync leaves real character visible");
+  assert.equal(env.hooks.count("DrawCharacter"), 1, "failed sync keeps meter-preservation hook; real character stays visible");
   env.draw(env.player);
   assert.equal(env.lastDraw().realPlayer, true);
   assert.deepEqual(plain(env.appearanceNames(env.lastDraw())), ["BodyBase", "Makeup", "LaterDress"]);
@@ -936,7 +938,7 @@ test("enabling without Player waits for a real character refresh and then captur
   const env = createEnv({ noPlayer: true });
   env.set({ clothing: true, restraints: true });
   assert.deepEqual(plain(env.get()), { clothing: true, restraints: true });
-  assert.equal(env.hooks.count("DrawCharacter"), 0, "no draw hook without snapshots");
+  assert.equal(env.hooks.count("DrawCharacter"), 1, "meter-preservation draw hook active without snapshots");
   assert.equal(env.window.ChatRoomMessageHandlers.length, 1, "chat filter still active");
   assert.equal(env.hooks.count("CharacterRefresh"), 1, "lightweight recapture listener installed");
 
@@ -954,7 +956,7 @@ test("enabling without Player waits for a real character refresh and then captur
   env.window.Character.push(player);
   env.refresh(player);
   assert.equal(env.hooks.count("CharacterRefresh"), 1);
-  assert.equal(env.hooks.count("DrawCharacter"), 1, "presentation activates once snapshots exist");
+  assert.equal(env.hooks.count("DrawCharacter"), 1, "shadow presentation activates once snapshots exist with one draw hook");
   env.draw(player);
   assert.equal(env.lastDraw().realPlayer, false);
   assert.deepEqual(plain(env.appearanceNames(env.lastDraw())), ["BodyBase", "Makeup", "Dress"]);
@@ -1593,4 +1595,73 @@ test("blocked-button presentation hooks stay active with Perception and never ch
   env.cleanup();
   assert.equal(env.hooks.count("ChatRoomMenuButtonVisualState"), 0);
   assert.equal(env.hooks.count("ChatRoomTopMenuSync"), 0);
+});
+
+test("Restraint Perception wires indicator and audio suppression through apply, room transitions, rollback and cleanup", () => {
+  const env = createEnv();
+  const names = [
+    "DrawStatus",
+    "AudioPlaySoundForChatMessage",
+    "AudioPlaySoundEffect",
+    "AudioPlaySoundForAsset"
+  ];
+  for (const name of names) {
+    assert.equal(env.hooks.count(name), 0, name + " has no hook before activation");
+  }
+
+  env.set({ clothing: true, restraints: false });
+  for (const name of names) {
+    assert.equal(env.hooks.count(name), 0,
+      "clothing-only Perception leaves " + name + " untouched");
+  }
+
+  env.set({ clothing: true, restraints: true });
+  for (const name of names) {
+    assert.equal(env.hooks.count(name), 1,
+      name + " installed once with Restraint Perception");
+  }
+  env.set({ clothing: true, restraints: true });
+  for (const name of names) {
+    assert.equal(env.hooks.count(name), 1, "repeated set never duplicates " + name);
+  }
+
+  env.window.ChatRoomData = { Name: "Room" };
+  env.window.ChatRoomLeave();
+  for (const name of names) {
+    assert.equal(env.hooks.count(name), 1,
+      "room leave keeps " + name + " while the option stays enabled");
+  }
+  env.window.ChatRoomSync();
+  for (const name of names) {
+    assert.equal(env.hooks.count(name), 1,
+      "room sync keeps " + name + " while the option stays enabled");
+  }
+
+  env.set({ clothing: true, restraints: false });
+  for (const name of names) {
+    assert.equal(env.hooks.count(name), 0,
+      "disabling Restraint Perception removes " + name + " immediately");
+  }
+  assert.equal(env.hooks.count("ChatRoomMenuButtonVisualState"), 1,
+    "clothing-only Perception keeps the button presentation active");
+
+  env.set({ clothing: false, restraints: true });
+  for (const name of names) assert.equal(env.hooks.count(name), 1);
+  env.cleanup();
+  for (const name of names) {
+    assert.equal(env.hooks.count(name), 0, "cleanup removes " + name);
+  }
+  assert.equal(env.hooks.count("DrawCharacter"), 0);
+  assert.equal(env.hooks.count("CharacterRefresh"), 0);
+
+  env.reloadExecutor();
+  env.set({ clothing: false, restraints: true });
+  for (const name of names) {
+    assert.equal(env.hooks.count(name), 1,
+      "reconnect/reload installs one " + name + " hook");
+  }
+  env.cleanup();
+  for (const name of names) {
+    assert.equal(env.hooks.count(name), 0);
+  }
 });

@@ -33,15 +33,20 @@
   function readVertical(character) {
     const out = {};
     if (!character || typeof character !== "object") return out;
-    if (typeof character.HeightModifier === "number" && Number.isFinite(character.HeightModifier)) {
-      out.heightModifier = character.HeightModifier;
-    }
-    if (typeof character.HeightRatio === "number" && Number.isFinite(character.HeightRatio)) {
-      out.heightRatio = character.HeightRatio;
-    }
-    if (typeof character.HeightRatioProportion === "number" && Number.isFinite(character.HeightRatioProportion)) {
-      out.heightRatioProportion = character.HeightRatioProportion;
-    }
+    // Real BC characters expose uppercase HeightModifier/HeightRatio fields;
+    // frozen pose snapshots store the same values under lowercase keys. Accept
+    // both so capture, resolve and the shadow seed fallback all keep the
+    // frozen vertical baseline (including explicit 0 values).
+    const pickNumber = (primary, fallback) => {
+      const value = primary !== undefined ? primary : fallback;
+      return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+    };
+    const heightModifier = pickNumber(character.HeightModifier, character.heightModifier);
+    if (heightModifier !== undefined) out.heightModifier = heightModifier;
+    const heightRatio = pickNumber(character.HeightRatio, character.heightRatio);
+    if (heightRatio !== undefined) out.heightRatio = heightRatio;
+    const heightRatioProportion = pickNumber(character.HeightRatioProportion, character.heightRatioProportion);
+    if (heightRatioProportion !== undefined) out.heightRatioProportion = heightRatioProportion;
     return out;
   }
 

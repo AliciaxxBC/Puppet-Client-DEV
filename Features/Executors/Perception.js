@@ -7,6 +7,10 @@
  *     (BC Dress) / Kneel top-menu buttons keep their normal white local
  *     appearance through a presentation-only controller. Real restrictions
  *     and their disabled state remain untouched.
+ *   - While Restraint Perception is active, the restraint/tie status indicator
+ *     is hidden locally for room characters and restraint-related audio from
+ *     remote Action changes to the Puppet is suppressed through narrow,
+ *     chained hooks owned by the indicators and audio controllers.
  *   - Snapshots are captured on a false -> true transition only and are never
  *     overwritten by later remote changes or repeated set commands. Disabling
  *     one option releases only that option's snapshot(s).
@@ -80,6 +84,8 @@
       const POSE = ROOT.PuppetClientPerceptionPose || null;
       const PRESENTATION = ROOT.PuppetClientPerceptionPresentation || null;
       const BUTTONS = ROOT.PuppetClientPerceptionButtons || null;
+      const INDICATORS = ROOT.PuppetClientPerceptionIndicators || null;
+      const AUDIO = ROOT.PuppetClientPerceptionAudio || null;
       const CHAT = ROOT.PuppetClientPerceptionChat || null;
 
       if (!CLOTHING || typeof CLOTHING.capture !== "function") {
@@ -97,6 +103,12 @@
       if (!BUTTONS || typeof BUTTONS.create !== "function") {
         throw new Error("Perception blocked-button presentation is unavailable.");
       }
+      if (!INDICATORS || typeof INDICATORS.create !== "function") {
+        throw new Error("Perception indicator suppression is unavailable.");
+      }
+      if (!AUDIO || typeof AUDIO.create !== "function") {
+        throw new Error("Perception audio suppression is unavailable.");
+      }
       if (!CHAT || typeof CHAT.create !== "function") {
         throw new Error("Perception chat filter is unavailable.");
       }
@@ -109,6 +121,8 @@
       let recaptureHookRemover = null;
       let renderer = null;
       let buttons = null;
+      let indicators = null;
+      let audio = null;
       let chat = null;
       const unregisterCommands = [];
 
@@ -220,6 +234,8 @@
         removeRecaptureHook();
         renderer.apply({ state, snapshots });
         buttons.apply(SHARED.isActive(state));
+        indicators.apply(SHARED.isRestraintActive(state));
+        audio.apply(SHARED.isRestraintActive(state));
         updateRecaptureHook();
       }
 
@@ -392,12 +408,24 @@
           console.error("[Puppet Client Perception] Button presentation cleanup failed:", error);
         }
         try {
+          indicators?.destroy?.();
+        } catch (error) {
+          console.error("[Puppet Client Perception] Indicator suppression cleanup failed:", error);
+        }
+        try {
+          audio?.destroy?.();
+        } catch (error) {
+          console.error("[Puppet Client Perception] Audio suppression cleanup failed:", error);
+        }
+        try {
           chat?.destroy?.();
         } catch (error) {
           console.error("[Puppet Client Perception] Chat filter cleanup failed:", error);
         }
         renderer = null;
         buttons = null;
+        indicators = null;
+        audio = null;
         chat = null;
         pendingRoomReset = false;
         releaseSnapshots();
@@ -418,6 +446,16 @@
         if (!buttons || typeof buttons.apply !== "function" ||
             typeof buttons.destroy !== "function") {
           throw new Error("Perception blocked-button presentation did not return apply/destroy.");
+        }
+        indicators = INDICATORS.create({ modApi, root: ROOT });
+        if (!indicators || typeof indicators.apply !== "function" ||
+            typeof indicators.destroy !== "function") {
+          throw new Error("Perception indicator suppression did not return apply/destroy.");
+        }
+        audio = AUDIO.create({ modApi, root: ROOT });
+        if (!audio || typeof audio.apply !== "function" ||
+            typeof audio.destroy !== "function") {
+          throw new Error("Perception audio suppression did not return apply/destroy.");
         }
         chat = CHAT.create({ root: ROOT });
         if (!chat || typeof chat.apply !== "function" ||
