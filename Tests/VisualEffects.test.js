@@ -1853,6 +1853,130 @@ test("Tunnel Vision control exposes the Focus Blur quick switch, contextual cont
   assert.equal(env.clock.pending(), 0, "control cleanup removes preview frames and timers");
 });
 
+test("Tunnel Vision preview coalesces rapid pointer movement and detaches cursor listeners", () => {
+  const env = createEnvironment();
+  env.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+  const context = vm.createContext({
+    window: env.window, document: env.document, console: env.logger,
+    setTimeout: env.clock.setTimeout, clearTimeout: env.clock.clearTimeout,
+    requestAnimationFrame: env.clock.requestAnimationFrame, cancelAnimationFrame: env.clock.cancelAnimationFrame,
+    performance: env.window.performance, Date, Math
+  });
+  loadSharedInBrowserContext(context, env);
+  const S = env.window.PuppetClientVisualEffectsShared;
+  let planCalls = 0;
+  env.window.PuppetClientVisualEffectsShared = {
+    ...S,
+    tunnelVisionPlan(...args) { planCalls += 1; return S.tunnelVisionPlan(...args); }
+  };
+  vm.runInContext(uiSource, context, { filename: "Features/Visual-Effects-UI.js" });
+  let registration = null;
+  env.window.PuppetClientControlPanel = {
+    registerControl(definition) { registration = definition; return () => {}; }
+  };
+  vm.runInContext(tunnelControlSource, context, { filename: "Features/Controls/Tunnel-Vision.js" });
+  assert.ok(registration);
+
+  const saved = plain({
+    ...S.tunnelVisionDefaults(),
+    enabled: false,
+    mode: "cursor",
+    sensitivity: 100,
+    smoothing: 50,
+    lag: 0,
+    transitionMs: 0
+  });
+  const settings = { "2:state": saved };
+  const selected = { id: "2", label: "Alice", bonded: true, metadata: {} };
+  const controlContext = {
+    getSelectedParticipant: () => ({ ...selected }),
+    getParticipants: () => [{ ...selected }],
+    sendCommand() { return "req-1"; },
+    onResponse() { return () => {}; },
+    onSelectionChange() { return () => {}; },
+    onParticipantStatus() { return () => {}; },
+    getSetting(key, fallback, participantId) {
+      const value = settings[participantId + ":" + key];
+      return value === undefined ? fallback : plain(value);
+    },
+    setSetting(key, value, participantId) { settings[participantId + ":" + key] = plain(value); return value; },
+    getControlState() { return null; },
+    getControlStatus() { return { status: "none", label: "Not set", enabled: false, revision: 0, applied: false, pending: false, error: null }; },
+    getLibrary() { return null; },
+    setLibrary() { return null; },
+    setStatus() {}
+  };
+  const workspace = env.document.createElement("div");
+  env.document.body.append(workspace);
+  const cleanup = registration.mount(controlContext, workspace);
+  assert.equal(typeof cleanup, "function");
+  assert.equal(env.clock.pending(), 0, "a static cursor preview schedules no frames before pointer input");
+
+  const hasClass = (node, cls) => String(node && node.className || "").split(/\s+/).includes(cls);
+  const findClass = (rootNode, cls) => findElements(rootNode, node => hasClass(node, cls));
+  const stage = findClass(workspace, "ve-preview-stage")[0];
+  const focusMarker = findClass(workspace, "ve-preview-focus")[0];
+  assert.ok(stage && focusMarker);
+  assert.equal((stage.listeners.pointermove || []).length, 1, "cursor preview attaches pointermove");
+  assert.equal((stage.listeners.pointerdown || []).length, 1, "cursor preview attaches pointerdown");
+  planCalls = 0;
+
+  for (let index = 0; index < 50; index += 1) {
+    stage.dispatch("pointermove", { clientX: 80 + index * 2, clientY: 60 + index });
+  }
+  assert.equal(env.clock.rafs.size, 1, "50 pointer events schedule one coalesced pointer frame");
+  assert.equal(planCalls, 0, "pointer events never compute the shared preview plan");
+  assert.equal(focusMarker.style.left, "220px", "no layout work or marker update happens per event");
+
+  env.clock.runRaf(env.clock.now());
+  assert.equal(env.clock.rafs.size, 1, "the pointer frame schedules one preview render frame");
+  assert.equal(planCalls, 0, "the pointer flush does not render the preview");
+  let previewFrames = 0;
+  let renderedFrames = 0;
+  while (env.clock.rafs.size > 0 && previewFrames < 500) {
+    previewFrames += 1;
+    const beforePlan = planCalls;
+    env.clock.advance(16);
+    env.clock.runRaf(env.clock.now());
+    const delta = planCalls - beforePlan;
+    assert.ok(delta <= 1, "a preview frame computes the shared plan at most once");
+    if (delta === 1) renderedFrames += 1;
+  }
+  // Last pointer: clientX = 80 + 49*2 = 178, clientY = 60 + 49 = 109.
+  // Preview origin is left 20, top 30 => focus target (158, 79).
+  assert.ok(renderedFrames > 1 && previewFrames < 500, "smoothed preview runs for a bounded number of rendered frames");
+  assert.equal(planCalls, renderedFrames, "each rendered preview frame computes the shared plan exactly once");
+  assert.equal(focusMarker.style.left, "158px");
+  assert.equal(focusMarker.style.top, "79px");
+  assert.equal(env.clock.rafs.size, 0, "smoothed cursor preview stops after the focus settles");
+
+  // Switching away from cursor mode detaches preview pointer listeners.
+  const modeButtons = findElements(workspace, node => node.tagName === "BUTTON" && hasClass(node, "ve-segment"));
+  const fixedButton = modeButtons.find(node => node.textContent === "Fixed centre");
+  assert.ok(fixedButton);
+  fixedButton.click();
+  assert.equal((stage.listeners.pointermove || []).length, 0, "leaving cursor mode removes pointermove");
+  assert.equal((stage.listeners.pointerdown || []).length, 0, "leaving cursor mode removes pointerdown");
+  env.clock.advance(40);
+  env.clock.runRaf(env.clock.now());
+  const fixedLeft = focusMarker.style.left;
+  stage.dispatch("pointermove", { clientX: 400, clientY: 200 });
+  assert.equal(env.clock.rafs.size, 0, "no preview pointer work runs outside cursor mode");
+  assert.equal(focusMarker.style.left, fixedLeft);
+
+  // Re-entering cursor mode reattaches listeners and cleanup removes them.
+  const cursorButton = modeButtons.find(node => node.textContent === "Cursor following");
+  assert.ok(cursorButton);
+  cursorButton.click();
+  assert.equal((stage.listeners.pointermove || []).length, 1);
+  stage.dispatch("pointermove", { clientX: 300, clientY: 180 });
+  assert.equal(env.clock.rafs.size, 1, "a pointer frame is pending before cleanup");
+  cleanup();
+  assert.equal(env.clock.pending(), 0, "cleanup cancels pending pointer/preview frames");
+  assert.equal((stage.listeners.pointermove || []).length, 0, "cleanup removes pointermove");
+  assert.equal((stage.listeners.pointerdown || []).length, 0, "cleanup removes pointerdown");
+});
+
 function loadSharedInBrowserContext(context, env) {
   vm.runInContext(sharedSource, context, { filename: "Features/Visual-Effects-Shared.js" });
   assert.ok(context.window.PuppetClientVisualEffectsShared || env.window.PuppetClientVisualEffectsShared);

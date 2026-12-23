@@ -301,6 +301,13 @@
           const character = args[1];
           const currentItem = args[2];
           const equippedItem = args[3];
+          // The click-status callback disables these choices in the UI. Guard
+          // the action itself too, so a direct click handler call cannot bypass
+          // the restriction while it is enabled.
+          if (blockTyingOthers && isOtherCharacter(character)) {
+            notify("tying others");
+            return false;
+          }
           if (isBlockedSelfSwap(character, currentItem, equippedItem)) {
             notify("escaping");
             return false;

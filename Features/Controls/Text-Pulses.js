@@ -102,6 +102,8 @@
       let controlsDisabled = false;
       let state = SHARED.sanitiseTextPulses(SHARED.textPulsesDefaults());
       let previewLastId = null;
+      let lastCommittedKey = null;
+      const poolRows = new Map();
 
       const previewTimers = new Set();
       const previewNodes = new Set();
@@ -195,23 +197,48 @@
         return parent;
       };
 
+      function setText(node, text) {
+        if (node && node.textContent !== text) node.textContent = text;
+      }
+
+      function setAttrIfChanged(node, name, value) {
+        if (!node) return;
+        const next = String(value);
+        if (typeof node.getAttribute === "function" && node.getAttribute(name) === next) return;
+        node.setAttribute(name, next);
+      }
+
+      function setChecked(input, value) {
+        if (input && input.checked !== value) input.checked = value;
+      }
+
       function setHidden(node, hidden) {
         if (!node) return;
         const next = hidden === true;
-        if (next) node.classList?.add?.("pc-tp-hidden");
-        else node.classList?.remove?.("pc-tp-hidden");
-        if (node.hidden !== undefined) node.hidden = next;
-        if (node.style) node.style.display = next ? "none" : "";
-        if (typeof node.setAttribute === "function") node.setAttribute("aria-hidden", next ? "true" : "false");
+        const hasClass = typeof node.classList?.contains === "function" &&
+          node.classList.contains("pc-tp-hidden");
+        if (hasClass !== next) {
+          if (next) node.classList?.add?.("pc-tp-hidden");
+          else node.classList?.remove?.("pc-tp-hidden");
+        }
+        if (node.hidden !== undefined && node.hidden !== next) node.hidden = next;
+        if (node.style) {
+          const display = next ? "none" : "";
+          if (node.style.display !== display) node.style.display = display;
+        }
+        setAttrIfChanged(node, "aria-hidden", next ? "true" : "false");
       }
 
       function setNodeDisabled(handle, disabled) {
         if (!handle) return;
+        const want = disabled === true;
         if (typeof handle.setDisabled === "function") {
-          try { handle.setDisabled(disabled === true); } catch {}
+          try { handle.setDisabled(want); } catch {}
           return;
         }
-        try { handle.disabled = disabled === true; } catch {}
+        try {
+          if (handle.disabled !== want) handle.disabled = want;
+        } catch {}
       }
 
       function track(handle) {
@@ -301,7 +328,7 @@
           const nextMode = value === "burst" ? "burst" : "single";
           if (state.mode === nextMode) return;
           state.mode = nextMode;
-          commitCurrentState();
+          commitCurrentState("schedule");
         }
       }));
 
@@ -321,7 +348,7 @@
           return;
         }
         state.interval = { value: Math.round(parsed), unit: state.interval.unit };
-        commitCurrentState();
+        commitCurrentState("interval");
       });
       const unitControl = track(UI.segmented({
         label: "Unit",
@@ -340,7 +367,7 @@
             ? Math.max(1, Math.round(previous.value / 60))
             : Math.max(1, Math.min(600, previous.value * 60));
           state.interval = { value: nextValue, unit: value };
-          commitCurrentState();
+          commitCurrentState("interval");
         }
       }));
       const quickControl = track(UI.segmented({
@@ -358,7 +385,7 @@
           if (!preset) return;
           if (state.interval.value === preset.interval.value && state.interval.unit === preset.interval.unit) return;
           state.interval = { value: preset.interval.value, unit: preset.interval.unit };
-          commitCurrentState();
+          commitCurrentState("interval");
         }
       }));
       const intervalCaption = UI.make("p", "ve-info pc-tp-interval-caption", "");
@@ -411,7 +438,7 @@
           } else {
             return;
           }
-          commitCurrentState();
+          commitCurrentState("burst");
         }
       }));
       const burstCountSlider = track(UI.slider({
@@ -426,14 +453,16 @@
         onInput: value => {
           if (destroyed) return;
           state.burst.count = value;
-          state.burst.preset = "custom";
-          refreshDerived();
+          if (state.burst.preset !== "custom") {
+            state.burst.preset = "custom";
+            burstPresetControl.set("custom");
+          }
         },
         onChange: value => {
           if (destroyed) return;
           state.burst.count = value;
           state.burst.preset = "custom";
-          commitCurrentState();
+          commitCurrentState("burst");
         }
       }));
       const burstGapSlider = track(UI.slider({
@@ -449,13 +478,14 @@
           if (destroyed) return;
           state.burst.gapMs = value;
           state.burst.preset = "custom";
-          refreshDerived();
+          burstPresetControl.set("custom");
+          refreshBurstInfo();
         },
         onChange: value => {
           if (destroyed) return;
           state.burst.gapMs = value;
           state.burst.preset = "custom";
-          commitCurrentState();
+          commitCurrentState("burst");
         }
       }));
       const burstDistinctToggle = track(UI.toggle({
@@ -488,7 +518,7 @@
         onChange: checked => {
           if (destroyed) return;
           state.burst.overlap = checked === true;
-          commitCurrentState();
+          commitCurrentState("burst");
         }
       }));
       const burstInfo = UI.make("p", "ve-info pc-tp-burst-info", "");
@@ -511,30 +541,42 @@
         appendTo(head, labelEl, valueEl);
         const input = UI.make("input", "pc-input pc-tp-color-input");
         input.type = "color";
-        input.value = options.value;
+        let current = SHARED.validHexColor(options.value) ? String(options.value).toLowerCase() : "";
+        input.value = current;
         input.setAttribute("aria-label", options.ariaLabel || options.label);
         input.addEventListener("input", () => {
           if (destroyed) return;
-          if (!SHARED.validHexColor(input.value)) return;
-          valueEl.textContent = String(input.value).toUpperCase();
-          if (typeof options.onInput === "function") options.onInput(input.value.toLowerCase());
+          const next = String(input.value).toLowerCase();
+          if (!SHARED.validHexColor(next)) return;
+          current = next;
+          const upper = next.toUpperCase();
+          if (valueEl.textContent !== upper) valueEl.textContent = upper;
+          if (typeof options.onInput === "function") options.onInput(next);
         });
         input.addEventListener("change", () => {
           if (destroyed) return;
-          const value = SHARED.validHexColor(input.value) ? input.value.toLowerCase() : options.value;
-          input.value = value;
-          valueEl.textContent = value.toUpperCase();
+          const fallback = current || String(options.value).toLowerCase();
+          const value = SHARED.validHexColor(input.value) ? String(input.value).toLowerCase() : fallback;
+          if (String(input.value).toLowerCase() !== value) input.value = value;
+          const upper = value.toUpperCase();
+          if (valueEl.textContent !== upper) valueEl.textContent = upper;
+          current = value;
           if (typeof options.onChange === "function") options.onChange(value);
         });
         appendTo(wrap, head, input);
         function set(value) {
-          const next = SHARED.validHexColor(value) ? value.toLowerCase() : options.value;
-          input.value = next;
-          valueEl.textContent = next.toUpperCase();
+          const next = SHARED.validHexColor(value) ? String(value).toLowerCase() : (current || String(options.value).toLowerCase());
+          if (current === next && String(input.value).toLowerCase() === next) return;
+          current = next;
+          if (String(input.value).toLowerCase() !== next) input.value = next;
+          const upper = next.toUpperCase();
+          if (valueEl.textContent !== upper) valueEl.textContent = upper;
         }
         function setDisabled(disabled) {
-          input.disabled = disabled === true;
-          if (wrap.dataset) wrap.dataset.disabled = disabled === true ? "true" : "";
+          const want = disabled === true;
+          if (input.disabled !== want) input.disabled = want;
+          const data = want ? "true" : "";
+          if (wrap.dataset && wrap.dataset.disabled !== data) wrap.dataset.disabled = data;
         }
         return { wrap, input, valueEl, set, setDisabled };
       }
@@ -556,7 +598,6 @@
         onInput: value => {
           if (destroyed) return;
           state.appearance.fontSize = value;
-          refreshDerived();
         },
         onChange: value => {
           if (destroyed) return;
@@ -590,7 +631,6 @@
         onInput: value => {
           if (destroyed) return;
           state.appearance.opacity = value;
-          refreshDerived();
         },
         onChange: value => {
           if (destroyed) return;
@@ -648,7 +688,6 @@
         onInput: value => {
           if (destroyed) return;
           state.appearance.durationMs = value;
-          refreshDerived();
         },
         onChange: value => {
           if (destroyed) return;
@@ -718,7 +757,6 @@
         onInput: value => {
           if (destroyed) return;
           state.position.horizontalSpread = value;
-          refreshDerived();
         },
         onChange: value => {
           if (destroyed) return;
@@ -738,7 +776,6 @@
         onInput: value => {
           if (destroyed) return;
           state.position.verticalSpread = value;
-          refreshDerived();
         },
         onChange: value => {
           if (destroyed) return;
@@ -758,7 +795,6 @@
         onInput: value => {
           if (destroyed) return;
           state.position.centerBias = value;
-          refreshDerived();
         },
         onChange: value => {
           if (destroyed) return;
@@ -778,7 +814,6 @@
         onInput: value => {
           if (destroyed) return;
           state.position.minEdge = value;
-          refreshDerived();
         },
         onChange: value => {
           if (destroyed) return;
@@ -825,7 +860,6 @@
         onInput: value => {
           if (destroyed) return;
           state.pulse.intensity = value;
-          refreshDerived();
         },
         onChange: value => {
           if (destroyed) return;
@@ -845,7 +879,6 @@
         onInput: value => {
           if (destroyed) return;
           state.pulse.size = value;
-          refreshDerived();
         },
         onChange: value => {
           if (destroyed) return;
@@ -865,7 +898,6 @@
         onInput: value => {
           if (destroyed) return;
           state.pulse.durationMs = value;
-          refreshDerived();
         },
         onChange: value => {
           if (destroyed) return;
@@ -885,7 +917,6 @@
         onInput: value => {
           if (destroyed) return;
           state.pulse.fadeSpeed = value;
-          refreshDerived();
         },
         onChange: value => {
           if (destroyed) return;
@@ -905,7 +936,6 @@
         onInput: value => {
           if (destroyed) return;
           state.pulse.count = value;
-          refreshDerived();
         },
         onChange: value => {
           if (destroyed) return;
@@ -977,72 +1007,128 @@
       appendTo(root, footer, statusCtl.node);
 
       // ---- Pool editing ----------------------------------------------------
-      function rebuildPoolList() {
-        if (!poolList) return;
-        if (typeof poolList.replaceChildren === "function") poolList.replaceChildren();
-        else poolList.innerHTML = "";
-        state.pool.forEach((entry, index) => {
-          const row = UI.make("div", "pc-tp-pool-row");
-          row.setAttribute("role", "listitem");
-          if (row.dataset) row.dataset.index = String(index);
+      function findPoolEntry(id) {
+        for (const entry of state.pool) {
+          if (entry && entry.id === id) return entry;
+        }
+        return null;
+      }
 
-          const check = UI.make("input", "pc-toggle pc-tp-pool-check");
-          check.type = "checkbox";
-          check.checked = entry.enabled === true;
-          check.setAttribute("aria-label", "Enable entry " + (index + 1));
-          check.addEventListener("change", () => {
-            if (destroyed) return;
-            const target = state.pool[index];
-            if (!target) return;
-            target.enabled = check.checked === true;
-            refreshDerived();
-            commitCurrentState();
-          });
+      function applyPoolRowDisabled(record) {
+        if (!record) return;
+        const data = controlsDisabled ? "true" : "";
+        if (record.row.dataset && record.row.dataset.disabled !== data) record.row.dataset.disabled = data;
+        for (const node of [record.check, record.textInput, record.removeButton]) {
+          if (node && node.disabled !== controlsDisabled) node.disabled = controlsDisabled;
+        }
+      }
 
-          const textInput = UI.make("input", "pc-input pc-tp-pool-text");
-          textInput.type = "text";
-          textInput.value = entry.text;
-          textInput.maxLength = SHARED.LIMITS.MAX_ENTRY_CHARS;
-          textInput.setAttribute("aria-label", "Entry " + (index + 1) + " text");
-          textInput.addEventListener("change", () => {
-            if (destroyed) return;
-            const target = state.pool[index];
-            if (!target) return;
-            const raw = String(textInput.value == null ? "" : textInput.value);
-            const trimmed = raw.trim();
-            const error = SHARED.entryTextError(trimmed);
-            if (error) {
-              setStatus(error, "error");
-              textInput.value = target.text;
-              return;
-            }
-            target.text = trimmed;
-            refreshDerived();
-            commitCurrentState();
-          });
+      // Each pool entry keeps one row while it exists. Listeners look the entry
+      // up by id, so adding, removing or reordering other rows never rebuilds
+      // or re-binds untouched rows.
+      function createPoolRow(entryId) {
+        const row = UI.make("div", "pc-tp-pool-row");
+        row.setAttribute("role", "listitem");
 
-          const removeButton = UI.make("button", "pc-button pc-button--compact pc-button--ghost pc-tp-pool-remove", "Remove");
-          removeButton.type = "button";
-          removeButton.title = "Remove this entry";
-          removeButton.setAttribute("aria-label", "Remove entry " + (index + 1));
-          removeButton.addEventListener("click", () => {
-            if (destroyed) return;
-            if (index < 0 || index >= state.pool.length) return;
-            state.pool.splice(index, 1);
-            rebuildPoolList();
-            refreshDerived();
-            commitCurrentState();
-          });
-
-          appendTo(row, check, textInput, removeButton);
-          if (controlsDisabled) {
-            check.disabled = true;
-            textInput.disabled = true;
-            removeButton.disabled = true;
-          }
-          if (row.dataset) row.dataset.disabled = controlsDisabled ? "true" : "";
-          if (poolList.appendChild) poolList.appendChild(row);
+        const check = UI.make("input", "pc-toggle pc-tp-pool-check");
+        check.type = "checkbox";
+        check.addEventListener("change", () => {
+          if (destroyed) return;
+          const target = findPoolEntry(entryId);
+          if (!target) return;
+          const enabled = check.checked === true;
+          if (target.enabled === enabled) return;
+          target.enabled = enabled;
+          refreshPoolSummary();
+          commitCurrentState();
         });
+
+        const textInput = UI.make("input", "pc-input pc-tp-pool-text");
+        textInput.type = "text";
+        textInput.maxLength = SHARED.LIMITS.MAX_ENTRY_CHARS;
+        textInput.addEventListener("change", () => {
+          if (destroyed) return;
+          const target = findPoolEntry(entryId);
+          if (!target) return;
+          const raw = String(textInput.value == null ? "" : textInput.value);
+          const trimmed = raw.trim();
+          const error = SHARED.entryTextError(trimmed);
+          if (error) {
+            setStatus(error, "error");
+            textInput.value = target.text;
+            return;
+          }
+          if (trimmed === target.text) {
+            if (textInput.value !== target.text) textInput.value = target.text;
+            return;
+          }
+          target.text = trimmed;
+          if (textInput.value !== trimmed) textInput.value = trimmed;
+          commitCurrentState();
+        });
+
+        const removeButton = UI.make("button", "pc-button pc-button--compact pc-button--ghost pc-tp-pool-remove", "Remove");
+        removeButton.type = "button";
+        removeButton.title = "Remove this entry";
+        removeButton.addEventListener("click", () => {
+          if (destroyed) return;
+          const index = state.pool.findIndex(item => item && item.id === entryId);
+          if (index < 0) return;
+          state.pool.splice(index, 1);
+          syncPoolList();
+          refreshPoolSummary();
+          commitCurrentState();
+        });
+
+        appendTo(row, check, textInput, removeButton);
+        return { row, check, textInput, removeButton, entryId };
+      }
+
+      function syncPoolList() {
+        if (!poolList) return;
+        const seen = new Set();
+        state.pool.forEach((entry, index) => {
+          let record = poolRows.get(entry.id);
+          if (!record) {
+            record = createPoolRow(entry.id);
+            poolRows.set(entry.id, record);
+          }
+          const { row, check, textInput, removeButton } = record;
+          if (row.dataset && row.dataset.index !== String(index)) row.dataset.index = String(index);
+          setAttrIfChanged(check, "aria-label", "Enable entry " + (index + 1));
+          setChecked(check, entry.enabled === true);
+          setAttrIfChanged(textInput, "aria-label", "Entry " + (index + 1) + " text");
+          if (textInput.value !== entry.text) textInput.value = entry.text;
+          setAttrIfChanged(removeButton, "aria-label", "Remove entry " + (index + 1));
+          applyPoolRowDisabled(record);
+          seen.add(entry.id);
+        });
+        for (const [id, record] of [...poolRows]) {
+          if (seen.has(id)) continue;
+          poolRows.delete(id);
+          const row = record.row;
+          if (!row) continue;
+          try {
+            if (typeof row.remove === "function") row.remove();
+            else if (row.parentNode && typeof row.parentNode.removeChild === "function") row.parentNode.removeChild(row);
+          } catch {}
+        }
+        let ordered = poolList.children.length === state.pool.length;
+        if (ordered) {
+          for (let index = 0; index < state.pool.length; index += 1) {
+            const record = poolRows.get(state.pool[index].id);
+            if (!record || poolList.children[index] !== record.row) {
+              ordered = false;
+              break;
+            }
+          }
+        }
+        if (!ordered) {
+          for (const entry of state.pool) {
+            const record = poolRows.get(entry.id);
+            if (record) poolList.appendChild(record.row);
+          }
+        }
       }
 
       function addFromLines() {
@@ -1073,8 +1159,8 @@
           added += 1;
         }
         poolInput.value = "";
-        rebuildPoolList();
-        refreshDerived();
+        syncPoolList();
+        refreshPoolSummary();
         const sent = commitCurrentState();
         if (sent) {
           const message = "Added " + added + (added === 1 ? " entry" : " entries") + " to the pool." +
@@ -1090,8 +1176,8 @@
           return;
         }
         state.pool = [];
-        rebuildPoolList();
-        refreshDerived();
+        syncPoolList();
+        refreshPoolSummary();
         const sent = commitCurrentState();
         if (sent) setStatus("Pool cleared. No text appears until you add an enabled entry.", "neutral");
       }
@@ -1099,53 +1185,73 @@
       function restoreExamples() {
         if (destroyed) return;
         state.pool = SHARED.examplePool();
-        rebuildPoolList();
-        refreshDerived();
+        syncPoolList();
+        refreshPoolSummary();
         const sent = commitCurrentState();
         if (sent) setStatus("Example entries restored.", "neutral");
       }
 
       // ---- Derived labels --------------------------------------------------
-      function refreshDerived() {
-        const burstMode = state.mode === "burst";
-        intervalLabel.textContent = burstMode ? "Time between bursts" : "Interval between pulses";
-        intervalCaption.textContent = SHARED.formatInterval(state.interval) +
-          " — time between " + (burstMode ? "bursts" : "pulses") + ".";
-        burstInfo.textContent = "Time between bursts: " + SHARED.formatInterval(state.interval) +
+      function refreshBurstInfo() {
+        setText(burstInfo, "Time between bursts: " + SHARED.formatInterval(state.interval) +
           ". Time between pulses inside a burst: " + formatSeconds(state.burst.gapMs) +
-          " (" + (state.burst.overlap ? "overlapping" : "queued") + " animations).";
+          " (" + (state.burst.overlap ? "overlapping" : "queued") + " animations).");
+      }
+
+      function refreshSchedule() {
+        const burstMode = state.mode === "burst";
+        setText(intervalLabel, burstMode ? "Time between bursts" : "Interval between pulses");
+        setText(intervalCaption, SHARED.formatInterval(state.interval) +
+          " — time between " + (burstMode ? "bursts" : "pulses") + ".");
+        refreshBurstInfo();
         setHidden(burstCard.section, !burstMode);
-        const enabledCount = state.pool.filter(entry => entry.enabled === true).length;
-        poolSummary.textContent = enabledCount + " of " + state.pool.length +
-          (state.pool.length === 1 ? " entry" : " entries") + " enabled · " +
-          state.pool.length + " total";
+      }
+
+      function refreshPoolSummary() {
+        let enabledCount = 0;
+        for (const entry of state.pool) {
+          if (entry && entry.enabled === true) enabledCount += 1;
+        }
+        const total = state.pool.length;
+        setText(poolSummary, enabledCount + " of " + total +
+          (total === 1 ? " entry" : " entries") + " enabled · " + total + " total");
+      }
+
+      function syncIntervalControls() {
+        const range = SHARED.INTERVAL_RANGES[state.interval.unit];
+        const min = String(range[0]);
+        const max = String(range[1]);
+        if (intervalValue.min !== min) intervalValue.min = min;
+        if (intervalValue.max !== max) intervalValue.max = max;
+        const value = String(state.interval.value);
+        if (intervalValue.value !== value) intervalValue.value = value;
+        unitControl.set(state.interval.unit);
         quickControl.set(quickPresetValue(state.interval));
+      }
+
+      function syncBurstControls() {
         burstPresetControl.set(state.burst.preset);
+        burstCountSlider.set(state.burst.count);
+        burstGapSlider.set(state.burst.gapMs);
+        setChecked(burstDistinctToggle.input, state.burst.distinctEntries === true);
+        setChecked(burstNewPositionToggle.input, state.burst.newPosition === true);
+        setChecked(burstOverlapToggle.input, state.burst.overlap === true);
+        refreshBurstInfo();
       }
 
       // ---- State binding ---------------------------------------------------
       function syncControls() {
-        enableToggle.input.checked = state.enabled === true;
+        setChecked(enableToggle.input, state.enabled === true);
         modeControl.set(state.mode);
-        const range = SHARED.INTERVAL_RANGES[state.interval.unit];
-        intervalValue.min = String(range[0]);
-        intervalValue.max = String(range[1]);
-        intervalValue.value = String(state.interval.value);
-        unitControl.set(state.interval.unit);
-        allowRepeatsToggle.input.checked = state.allowRepeats === true;
-        quickControl.set(quickPresetValue(state.interval));
-        burstPresetControl.set(state.burst.preset);
-        burstCountSlider.set(state.burst.count);
-        burstGapSlider.set(state.burst.gapMs);
-        burstDistinctToggle.input.checked = state.burst.distinctEntries === true;
-        burstNewPositionToggle.input.checked = state.burst.newPosition === true;
-        burstOverlapToggle.input.checked = state.burst.overlap === true;
+        syncIntervalControls();
+        setChecked(allowRepeatsToggle.input, state.allowRepeats === true);
+        syncBurstControls();
         fontSizeSlider.set(state.appearance.fontSize);
         textColorField.set(state.appearance.color);
         opacitySlider.set(state.appearance.opacity);
         weightSelect.set(state.appearance.weight);
-        shadowToggle.input.checked = state.appearance.shadow === true;
-        outlineToggle.input.checked = state.appearance.outline === true;
+        setChecked(shadowToggle.input, state.appearance.shadow === true);
+        setChecked(outlineToggle.input, state.appearance.outline === true);
         durationSlider.set(state.appearance.durationMs);
         entranceSelect.set(state.appearance.entrance);
         exitSelect.set(state.appearance.exit);
@@ -1159,25 +1265,23 @@
         pulseDurationSlider.set(state.pulse.durationMs);
         pulseFadeSlider.set(state.pulse.fadeSpeed);
         pulseCountSlider.set(state.pulse.count);
-        refreshDerived();
+        refreshSchedule();
+        refreshPoolSummary();
       }
 
       function refreshDisabled() {
-        controlsDisabled = destroyed || !selectedId || !selectedBonded;
+        const nextDisabled = destroyed || !selectedId || !selectedBonded;
+        if (nextDisabled === controlsDisabled) return;
+        controlsDisabled = nextDisabled;
         for (const handle of disableHandles) setNodeDisabled(handle, controlsDisabled);
-        if (poolList && poolList.children) {
-          for (const row of [...poolList.children]) {
-            if (row.dataset) row.dataset.disabled = controlsDisabled ? "true" : "";
-            for (const child of [...(row.children || [])]) setNodeDisabled(child, controlsDisabled);
-          }
-        }
+        for (const record of poolRows.values()) applyPoolRowDisabled(record);
       }
 
       function refreshChrome() {
         const p = participant();
-        targetInfo.textContent = p
+        setText(targetInfo, p
           ? "Selected Puppet: " + (p.label || p.id) + " · ID " + p.id + (selectedBonded ? " · Connected" : " · Tether not verified")
-          : "No Puppet selected. Choose one on Dashboard or in Tethering.";
+          : "No Puppet selected. Choose one on Dashboard or in Tethering.");
         refreshDisabled();
       }
 
@@ -1221,10 +1325,22 @@
         }
       }
 
-      function commitCurrentState() {
+      // Update only the UI affected by the change that was just made, then send
+      // once when the effective state differs from the last committed state.
+      function commitCurrentState(mode) {
         if (destroyed) return false;
         state = SHARED.sanitiseTextPulses(state);
-        syncControls();
+        if (mode === "interval") {
+          syncIntervalControls();
+          refreshSchedule();
+        } else if (mode === "burst") {
+          syncBurstControls();
+        } else if (mode === "schedule") {
+          refreshSchedule();
+        }
+        const key = JSON.stringify(state);
+        if (key === lastCommittedKey) return false;
+        lastCommittedKey = key;
         return send();
       }
 
@@ -1232,8 +1348,14 @@
         if (destroyed) return;
         state = SHARED.sanitiseTextPulses(SHARED.textPulsesDefaults());
         clearPreview();
-        rebuildPoolList();
+        syncPoolList();
         syncControls();
+        const key = JSON.stringify(state);
+        if (key === lastCommittedKey) {
+          setStatus("Default Text Pulses settings are already in use.", "neutral");
+          return;
+        }
+        lastCommittedKey = key;
         const sent = send();
         setStatus(sent
           ? "Text Pulses settings reset to defaults and sent to the Puppet."
@@ -1272,9 +1394,10 @@
         state = loaded.state;
         const record = loaded.record;
         clearPreview();
-        rebuildPoolList();
+        syncPoolList();
         syncControls();
         refreshChrome();
+        lastCommittedKey = JSON.stringify(state);
         if (!p) {
           setStatus("Choose a Puppet to configure Text Pulses.", "neutral");
         } else if (!selectedBonded) {
@@ -1505,10 +1628,14 @@
       function triggerPreview(options) {
         if (destroyed) return;
         clearPreview();
-        const enabled = state.pool.filter(entry =>
-          entry && entry.enabled !== false && String(entry.text || "").trim().length > 0
-        );
-        if (!enabled.length) {
+        let hasEnabled = false;
+        for (const entry of state.pool) {
+          if (entry && entry.enabled !== false && String(entry.text || "").trim().length > 0) {
+            hasEnabled = true;
+            break;
+          }
+        }
+        if (!hasEnabled) {
           previewCaption.textContent = "Add at least one enabled entry to preview text pulses.";
           return;
         }
@@ -1593,8 +1720,9 @@
               if (message.result && typeof message.result === "object" &&
                   (Array.isArray(message.result.pool) || (message.result.appearance && typeof message.result.appearance === "object"))) {
                 state = SHARED.sanitiseTextPulses(message.result);
-                rebuildPoolList();
+                syncPoolList();
                 syncControls();
+                lastCommittedKey = JSON.stringify(state);
                 try {
                   miniShared?.publish?.(CONTROL_ID, String(selectedId), "workspace", clone(state));
                 } catch {}
@@ -1617,8 +1745,9 @@
         state = SHARED.sanitiseTextPulses(event.state);
         pendingRequest = null;
         clearPreview();
-        rebuildPoolList();
+        syncPoolList();
         syncControls();
+        lastCommittedKey = JSON.stringify(state);
         refreshChrome();
         setStatus("Updated from pinned quick controls.", "neutral");
       });
@@ -1634,6 +1763,7 @@
         try { offResponse && offResponse(); } catch {}
         try { offMini && offMini(); } catch {}
         try { if (typeof root.remove === "function") root.remove(); } catch {}
+        poolRows.clear();
       };
     }
   });

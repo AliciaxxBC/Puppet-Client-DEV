@@ -29,7 +29,8 @@
         "getActivityLog", "appendActivityLog", "getJournal", "appendJournal", "ackJournal", "getJournalHealth",
         "getLastControlledPeer", "setLastControlledPeer", "getPanelPositions", "setPanelPositions",
         "getMigrationStatus", "sync"
-      ]
+      ],
+      instanceOptionalMethods: ["setControlSetting", "destroy"]
     },
     PuppetClientTransport: {
       required: true,

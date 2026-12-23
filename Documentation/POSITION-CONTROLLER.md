@@ -1,6 +1,6 @@
 # Position Controller
 
-Status: Task 30 body-control rework (app 0.23.0). Live Bondage Club behaviour is **NOT TESTED** in this environment. Verified behaviour comes from the official Bondage Club source snapshot at commit `457b7314b2e75b097d6a539a9d870306bfe0c0ba` (see `Documentation/BC-POSE-RESEARCH.md`) and Node VM tests with mocks that mirror `Pose.js`.
+Status: Task 30 body-control rework (app 0.23.0); Position Lock reliability additions are in section 7 (Task 38, app 0.30.0). Live Bondage Club behaviour is **NOT TESTED** in this environment. Verified behaviour comes from the official Bondage Club source snapshot at commit `457b7314b2e75b097d6a539a9d870306bfe0c0ba` (see `Documentation/BC-POSE-RESEARCH.md`) and Node VM tests with mocks that mirror `Pose.js`.
 
 ## 1. Native Bondage Club rules used
 
@@ -48,7 +48,7 @@ Canonical payload/snapshot: `{ upperPose, lowerPose, fullPose, lockEnabled, last
 - **Restore:** `planRestore` restores a raw previous snapshot (including unsupported full poses such as `Hogtied`) or valid individual components; `planReset` targets `BaseUpper` + `BaseLower`.
 - **Sync:** `syncPayload(activePose)` returns a fresh `{ Pose: [...] }` copy.
 
-`applyTarget()` validates target/catalogue, availability (`PoseCategoryAvailable`, `PoseAvailable`, room/unaided rule), skips matching targets, executes planned native `PoseSetActive` calls, verifies effective `PoseMapping`/`ActivePose`, sends one chat-room sync, and restores the previous mapping on verification or sync failure. All Fours is available through the same path (`PoseAvailable(Player, "BodyFull", "AllFours")`). Lock reconciliation, reset/clear and Safeword restore use the same planner. `Position Lock` remains enforced locally with the six verified hooks (`DialogSelfMenuMapping.Pose._ClickButton`, `ChatRoomToggleKneel`, `ChatRoomAttemptStandMinigameEnd`, `ChatRoomKneelStandAssist`, `CharacterRefresh`, `ChatRoomSafewordRevert`); Safeword releases the lock with a disabled tombstone.
+`applyTarget()` validates target/catalogue, availability (`PoseCategoryAvailable`, `PoseAvailable`, room/unaided rule), skips matching targets, executes planned native `PoseSetActive` calls, verifies effective `PoseMapping`/`ActivePose`, sends one chat-room sync, and restores the previous mapping on verification or sync failure. All Fours is available through the same path (`PoseAvailable(Player, "BodyFull", "AllFours")`). Lock reconciliation, reset/clear and Safeword restore use the same planner. `Position Lock` remains enforced locally with seven verified hooks (`DialogSelfMenuMapping.Pose._ClickButton`, `ChatRoomToggleKneel`, `ChatRoomAttemptStandMinigameEnd`, `ChatRoomKneelStandAssist`, `CharacterRefresh`, `ChatRoomSafewordRevert`, and the Task 38 Player-targeted `PoseSetActive` guard); Safeword releases the lock with a disabled tombstone.
 
 ## 5. Performance and preserved architecture
 
@@ -57,7 +57,16 @@ Canonical payload/snapshot: `{ upperPose, lowerPose, fullPose, lockEnabled, last
 - Removed per-apply `CharacterRefresh` and all extra `CharacterLoadCanvas` calls; unchanged targets are no-ops and no-op transitions send no pose/sync calls.
 - No polling, new timers, observers or additional listeners were added; existing hooks/listeners are cleaned up on stop.
 - CSS colours, gradients, shadows, spacing and layout tokens are unchanged.
+- Task 38 adds one Player-targeted `PoseSetActive` hook while a lock is active; it is removed with the other six hooks on disable/release/cleanup. Server `ChatRoomSyncPose` updates and reconciliation are unchanged, so remote/forced pose sync still reaches the client and is reconciled normally.
 
 ## 6. Verification and limits
 
 `node --check` passes on all changed modules and bundles; `npm run build:bundles` produces app 0.23.0 (manifest v2, 13 bundles); `npm test` passes 489 tests in 48 files, including `PositionAllFours`, `PositionIcons`, `PositionTransition`, `PositionController`, `PositionUI` and `PositionIntegration`. Icons were rendered in a local headless Edge contact sheet and visually checked. **Live Bondage Club appearance, real multiplayer sync, real CacheStorage and hook ordering with other mods are NOT TESTED.** Manual live checks: select each upper/lower option and confirm it matches its label/icon; enter/leave All Fours in both orders; verify upper-only/lower-only changes; test Position Lock and Safeword; test a second client sees the pose sync.
+
+## 7. Task 38 Position Lock reliability (app 0.30.0)
+
+- Position Lock now owns seven hooks: the four manual pose-path stops, `CharacterRefresh` reconciliation, native `ChatRoomSafewordRevert` release, and a priority-100 `PoseSetActive` guard installed only while a lock is active.
+- The `PoseSetActive` guard blocks only calls targeting the locked Player (identity via `C === Player` / `IsPlayer()`), returns without running the original, and lets calls for other characters pass through. Puppet-initiated internal applies, reset/clear and Safeword releases bypass the guard; Safeword still clears the lock before restoring the pose.
+- Named direct BC/BCX/item script paths that end in `PoseSetActive(Player, poseName)` (including BCX `!arms`, `!legs` and `!allfours`-style commands) are blocked before the pose changes instead of only being reverted after the next `CharacterRefresh`. A null/empty pose reset passes through so Bondage Club's own room/NPC resets (such as `ChatRoomMaidSentOutForDrinks` calling `PoseSetActive(Player, null)`) still run; `CharacterRefresh` reconciliation then restores the locked pose while the lock remains active. Server pose sync (`ChatRoomSyncPose`/`PoseRefresh`) does not call `PoseSetActive` on the Player and remains covered by reconciliation.
+- All seven hooks are removed on unlock, disable, untether, Dom block, transfer, account switch and cleanup. No polling, timers, observers or extra network traffic were added.
+- Regression coverage: `Tests/PositionController.test.js` (seven-hook lifecycle), `Tests/PositionBlockingReliability.test.js` and `Tests/BlockingReliabilityQA.test.js` (direct pose-route blocking, other-character pass-through, Safeword/internal-apply bypass, BCX-style chaining). Live Bondage Club, BCX and item-script behaviour remains **NOT TESTED**.

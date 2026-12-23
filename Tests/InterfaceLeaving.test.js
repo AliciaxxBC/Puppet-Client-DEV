@@ -1,8 +1,8 @@
 "use strict";
 
 // Focused coverage for the Block Leaving controller: real BC action pathways,
-// red door-button styling, recreated buttons, idempotent apply and clean
-// disable/destroy behaviour with a mocked Mod SDK hook chain.
+// shared pink door-button marking, recreated buttons, idempotent apply and
+// clean disable/destroy behaviour with a mocked Mod SDK hook chain.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -173,18 +173,26 @@ function createEnv() {
   window.PuppetClientInterfaceControlShared = shared;
   const context = vm.createContext({ window, console: silentConsole, document: doc });
   vm.runInContext(markerSource, context, { filename: "Features/Interface-Control-Marker.js" });
+  const markerCreate = window.PuppetClientInterfaceMarker.create;
+  const markerOptions = [];
+  window.PuppetClientInterfaceMarker = Object.freeze({
+    create(options) {
+      markerOptions.push(options);
+      return markerCreate(options);
+    }
+  });
   vm.runInContext(controllerSource, context, { filename: "Features/Executors/Interface-Control-Leaving.js" });
   assert.ok(window.PuppetClientInterfaceLeaving, "leaving controller global is exposed");
   const controller = window.PuppetClientInterfaceLeaving.create({ modApi: hookApi.api });
-  return { doc, button, hookApi, window, controller, context };
+  return { doc, button, hookApi, window, controller, context, markerOptions };
 }
 
 const OFF = { blockLeaving: false, blockWardrobe: false, blockPlayerInteraction: false, blockSelf: false };
 const ON = { blockLeaving: true, blockWardrobe: false, blockPlayerInteraction: false, blockSelf: false };
 
-test("enabling blocks every door-exit action pathway and marks the door button red", () => {
+test("enabling blocks every door-exit action pathway and marks the door button with the shared indicator", () => {
   const env = createEnv();
-  const { doc, button, hookApi, controller } = env;
+  const { doc, button, hookApi, controller, markerOptions } = env;
 
   assert.equal(hookApi.count(), 0, "no hooks exist before enabling");
   assert.equal(button.getAttribute("data-pc-interface-blocked"), null);
@@ -215,12 +223,13 @@ test("enabling blocks every door-exit action pathway and marks the door button r
   assert.equal(button.getAttribute("data-pc-interface-blocked"), "true");
   assert.equal(button.className, "blank-button button button-styling chat-room-top-menu-btn");
   assert.equal(button.style.background, "original-background", "original inline styles are untouched");
+  assert.equal(markerOptions.length, 1, "one marker helper is created per controller");
+  assert.equal(markerOptions[0].variant, "leaving", "controller asks for the shared leaving visual variant");
+  assert.equal(markerOptions[0].styleText, undefined, "controller does not carry its own style text");
   const style = doc.getElementById("pc-interface-leaving-style");
-  assert.ok(style, "scoped red style node is injected");
+  assert.ok(style, "scoped blocked-button style node is injected");
   assert.equal(style.parentNode, doc.head);
   assert.match(style.textContent, /#chat-room-menu-Exit\[data-pc-interface-blocked="true"\]/);
-  assert.match(style.textContent, /#ff6075/);
-  assert.match(style.textContent, /!important/);
 });
 
 test("repeated enable and recreated top-menu buttons stay tagged; disabling restores everything", () => {
@@ -235,7 +244,7 @@ test("repeated enable and recreated top-menu buttons stay tagged; disabling rest
   assert.equal(doc.getElementById("pc-interface-leaving-style"), firstStyle);
 
   // BC recreates the top menu button; the next sync must tag the new node and
-  // keep the red style present.
+  // keep the blocked style present.
   doc.body.removeChild(button);
   const recreated = createAddButton(doc);
   let syncCalls = 0;
@@ -251,7 +260,7 @@ test("repeated enable and recreated top-menu buttons stay tagged; disabling rest
 
   controller.apply(OFF);
   assert.equal(hookApi.count(), 0, "all hooks are removed on disable");
-  assert.equal(recreated.getAttribute("data-pc-interface-blocked"), null, "red marker is removed");
+  assert.equal(recreated.getAttribute("data-pc-interface-blocked"), null, "blocked marker is removed");
   assert.equal(doc.getElementById("pc-interface-leaving-style"), null, "style node is removed");
 
   let canLeaveCalls = 0;

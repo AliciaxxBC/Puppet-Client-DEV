@@ -291,13 +291,25 @@
         }
       }
 
+      function processEligibleTextNode(row, node) {
+        const direct = typeof SHARED.isMessageTextNode === "function"
+          ? SHARED.isMessageTextNode(row, node)
+          : null;
+        if (direct === false) return;
+        if (direct === true) {
+          processNode(node);
+          return;
+        }
+        const nodes = SHARED.collectMessageTextNodes(row);
+        if (nodes.indexOf(node) !== -1) processNode(node);
+      }
+
       function handleAddedNode(node) {
         if (!node || !active()) return;
         if (isTextLike(node)) {
           const row = rowForNode(node);
           if (!row || !SHARED.isEligibleMessageRow(row) || !belongsToObservedLog(row)) return;
-          const nodes = SHARED.collectMessageTextNodes(row);
-          if (nodes.indexOf(node) !== -1) processNode(node);
+          processEligibleTextNode(row, node);
           return;
         }
         if (!isElementLike(node)) return;
@@ -321,8 +333,7 @@
             if (!isTextLike(target)) continue;
             const row = rowForNode(target);
             if (!row || !SHARED.isEligibleMessageRow(row) || !belongsToObservedLog(row)) continue;
-            const nodes = SHARED.collectMessageTextNodes(row);
-            if (nodes.indexOf(target) !== -1) processNode(target);
+            processEligibleTextNode(row, target);
             continue;
           }
           if (mutation.type === "childList") {

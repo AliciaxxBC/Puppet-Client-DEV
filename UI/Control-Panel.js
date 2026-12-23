@@ -30,19 +30,21 @@
     if(pinButton.hidden!==!show)pinButton.hidden=!show;
     const manager=ROOT.PuppetClientMiniControls;
     if(!show){
-      pinButton.disabled=true;
-      pinButton.setAttribute("aria-pressed","false");
-      pinButton.textContent="Pin quick controls";
+      if(pinButton.disabled!==true)pinButton.disabled=true;
+      if(pinButton.getAttribute?.("aria-pressed")!=="false")pinButton.setAttribute("aria-pressed","false");
+      if(pinButton.textContent!=="Pin quick controls")pinButton.textContent="Pin quick controls";
       return;
     }
     const pinned=!!(manager&&typeof manager.isPinned==="function"&&manager.isPinned(item.id));
-    pinButton.disabled=!(manager&&typeof manager.pin==="function");
-    pinButton.setAttribute("aria-pressed",pinned?"true":"false");
+    const nextDisabled=!(manager&&typeof manager.pin==="function");
+    if(pinButton.disabled!==nextDisabled)pinButton.disabled=nextDisabled;
+    const pressed=pinned?"true":"false";
+    if(pinButton.getAttribute?.("aria-pressed")!==pressed)pinButton.setAttribute("aria-pressed",pressed);
     const label=pinned?"Pinned":"Pin quick controls";
     if(pinButton.textContent!==label)pinButton.textContent=label;
-    const hint=pinned?"Quick controls are pinned. Click to bring them to the front.":"Open this control as a small pinned window.";
-    pinButton.title=hint+" "+item.title;
-    pinButton.setAttribute("aria-label",hint+" "+item.title);
+    const hint=(pinned?"Quick controls are pinned. Click to bring them to the front.":"Open this control as a small pinned window.")+" "+item.title;
+    if(pinButton.title!==hint)pinButton.title=hint;
+    if(pinButton.getAttribute?.("aria-label")!==hint)pinButton.setAttribute("aria-label",hint);
   }
   // The lightweight catalogue is loaded in a core runtime bundle. Control
   // metadata and cards are available before any control implementation loads.
@@ -56,6 +58,14 @@
   }
   loadCatalogue();
   function selected(){return featureApi?.getSelectedParticipant?.()||null;}
+  function setTextIfChanged(node,value){
+    if(!node)return;
+    const text=String(value);
+    if(node.textContent!==text)node.textContent=text;
+  }
+  function setClassIfChanged(node,value){
+    if(node&&node.className!==value)node.className=value;
+  }
   function updateTarget(){
     if(!targetNameEl)return;
     const p=selected();
@@ -63,17 +73,17 @@
     const selectionChanged=lastSelectedId!==nextSelectedId;
     lastSelectedId=nextSelectedId;
     if(p){
-      targetNameEl.textContent=p.label||p.id;
-      targetMetaEl.textContent="Player ID "+p.id+" · "+(p.bonded?"Verified connection":"Tether not verified");
-      targetPillEl.textContent=p.bonded?"Connected":"Not verified";
-      targetPillEl.className="pc-pill "+(p.bonded?"pc-pill--ok":"pc-pill--warn");
+      setTextIfChanged(targetNameEl,p.label||p.id);
+      setTextIfChanged(targetMetaEl,"Player ID "+p.id+" · "+(p.bonded?"Verified connection":"Tether not verified"));
+      setTextIfChanged(targetPillEl,p.bonded?"Connected":"Not verified");
+      setClassIfChanged(targetPillEl,"pc-pill "+(p.bonded?"pc-pill--ok":"pc-pill--warn"));
     }else{
-      targetNameEl.textContent="No Puppet selected";
-      targetMetaEl.textContent="Select a Puppet on Dashboard or in Tethering.";
-      targetPillEl.textContent="No target";
-      targetPillEl.className="pc-pill pc-pill--muted";
+      setTextIfChanged(targetNameEl,"No Puppet selected");
+      setTextIfChanged(targetMetaEl,"Select a Puppet on Dashboard or in Tethering.");
+      setTextIfChanged(targetPillEl,"No target");
+      setClassIfChanged(targetPillEl,"pc-pill pc-pill--muted");
     }
-    if(targetNameEl.title!==undefined)targetNameEl.title=targetNameEl.textContent||"";
+    if(targetNameEl.title!==undefined&&targetNameEl.title!==(targetNameEl.textContent||""))targetNameEl.title=targetNameEl.textContent||"";
     // An open control is bound to the previously selected Puppet. If the
     // selection is removed or changes (for example after a role swap), close
     // it so the old Puppet's control state is not left on screen.

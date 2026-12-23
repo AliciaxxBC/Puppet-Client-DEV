@@ -95,6 +95,10 @@
 
   const GLYPHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@#$%&*+=?";
   const SYMBOLS = "!@#$%^&*()_+-=[]{};:'\",.<>/?~`|\\░▒▓█▄▀■□◆◇※";
+  // Constant pools are parsed once; randomGlyph previously rebuilt (and
+  // re-allocated) the complete character array for every corrupted character.
+  const GLYPH_CHARS = Object.freeze(Array.from(GLYPHS));
+  const SYMBOL_CHARS = Object.freeze(Array.from(SYMBOLS));
 
   function isObject(value) {
     return !!value && typeof value === "object" && !Array.isArray(value);
@@ -113,6 +117,11 @@
   function sanitiseCustomSymbols(value, fallback) {
     const base = typeof fallback === "string" && fallback ? fallback : DEFAULT_CUSTOM_SYMBOLS;
     if (typeof value !== "string") return base;
+    // Fast path for the common valid value: no array allocation, no filtering.
+    if (value.length > 0 && value.length <= MAX_CUSTOM_SYMBOLS &&
+        !/[\s\u0000-\u001f\u007f]/.test(value)) {
+      return value;
+    }
     const cleaned = charArray(value)
       .filter(ch => !/[\s\u0000-\u001f\u007f]/.test(ch))
       .slice(0, MAX_CUSTOM_SYMBOLS)
@@ -210,7 +219,13 @@
   }
 
   function isWhitespace(ch) {
-    return /^\s+$/.test(ch) || ch === "\u00a0";
+    // ASCII text is the common case; avoid a regex test for every character.
+    if (ch.length === 1) {
+      const code = ch.charCodeAt(0);
+      if (code === 32 || (code >= 9 && code <= 13)) return true;
+      if (code < 128) return false;
+    }
+    return /\s/.test(ch) || ch === "\u00a0";
   }
 
   function randomIndex(length, rng) {
@@ -221,7 +236,7 @@
   }
 
   function randomGlyph(pool, original, rng) {
-    const chars = charArray(pool);
+    const chars = Array.isArray(pool) ? pool : charArray(pool);
     if (!chars.length) return original;
     let pick = chars[randomIndex(chars.length, rng)];
     if (pick === original && chars.length > 1) {
@@ -234,7 +249,7 @@
     return chars.map(ch => {
       if (!isAsciiLetter(ch) && !isAsciiDigit(ch)) return ch;
       if (rng() * 100 >= intensity) return ch;
-      return randomGlyph(GLYPHS, ch, rng);
+      return randomGlyph(GLYPH_CHARS, ch, rng);
     });
   }
 
@@ -242,7 +257,7 @@
     return chars.map(ch => {
       if (isWhitespace(ch)) return ch;
       if (rng() * 100 >= intensity) return ch;
-      return randomGlyph(SYMBOLS, ch, rng);
+      return randomGlyph(SYMBOL_CHARS, ch, rng);
     });
   }
 
@@ -267,7 +282,7 @@
         const charIndex = positions[order];
         if (corrupted.has(charIndex)) continue;
         corrupted.add(charIndex);
-        output[charIndex] = randomGlyph(SYMBOLS, chars[charIndex], rng);
+        output[charIndex] = randomGlyph(SYMBOL_CHARS, chars[charIndex], rng);
       }
     }
     return output;
@@ -326,12 +341,12 @@
       const ratio = n > 1 ? index / (n - 1) : 0.5;
       const chance = intensity * Math.pow(ratio, 1.15);
       if (rng() * 100 >= chance) return ch;
-      return randomGlyph(SYMBOLS, ch, rng);
+      return randomGlyph(SYMBOL_CHARS, ch, rng);
     });
   }
 
   function scrambleCustom(chars, intensity, rng, pool) {
-    const symbols = charArray(sanitiseCustomSymbols(pool, DEFAULT_CUSTOM_SYMBOLS)).join("");
+    const symbols = charArray(sanitiseCustomSymbols(pool, DEFAULT_CUSTOM_SYMBOLS));
     return chars.map(ch => {
       if (isWhitespace(ch)) return ch;
       if (rng() * 100 >= intensity) return ch;
@@ -387,7 +402,8 @@
   function classTextOf(node) {
     if (!node) return "";
     try {
-      if (typeof node.className === "string") return node.className;
+      const className = node.className;
+      if (typeof className === "string") return className;
     } catch {}
     try {
       if (node.classList && typeof node.classList.contains === "function") {
@@ -415,6 +431,12 @@
   }
 
   function hasClass(node, name) {
+    if (!node) return false;
+    try {
+      if (node.classList && typeof node.classList.contains === "function") {
+        return node.classList.contains(name);
+      }
+    } catch {}
     return classListOf(node).includes(name);
   }
 
@@ -430,19 +452,13 @@
       typeof node.nodeValue === "string";
   }
 
-  function childNodesOf(node) {
-    if (!node) return [];
-    const list = node.childNodes;
-    if (list && typeof list.length === "number") return Array.from(list);
-    if (Array.isArray(list)) return list.slice();
-    return [];
-  }
-
   function isExcludedElement(node) {
     if (!isElement(node)) return false;
     if (EXCLUDED_TAGS.includes(tagNameOf(node))) return true;
+    // Read and split the class list once instead of once per excluded class.
+    const tokens = classListOf(node);
     for (const name of EXCLUDED_CLASSES) {
-      if (hasClass(node, name)) return true;
+      if (tokens.includes(name)) return true;
     }
     return false;
   }
@@ -465,9 +481,10 @@
 
   function isEligibleMessageRow(row) {
     if (!isElement(row)) return false;
-    if (!hasClass(row, "ChatMessage")) return false;
+    const tokens = classListOf(row);
+    if (!tokens.includes("ChatMessage")) return false;
     for (const name of INELIGIBLE_ROW_CLASSES) {
-      if (hasClass(row, name)) return false;
+      if (tokens.includes(name)) return false;
     }
     const tag = tagNameOf(row);
     if (tag === "SCRIPT" || tag === "STYLE") return false;
@@ -502,9 +519,20 @@
       }
       if (!isElement(node)) return;
       if (isExcludedElement(node)) return;
-      for (const child of childNodesOf(node)) visit(child, guard + 1);
+      // Iterate childNodes directly; no per-node temporary array is needed.
+      const children = node.childNodes;
+      if (children && typeof children.length === "number") {
+        for (let index = 0; index < children.length; index += 1) {
+          visit(children[index], guard + 1);
+        }
+      }
     }
-    for (const child of childNodesOf(root)) visit(child, 0);
+    const rootChildren = root && root.childNodes;
+    if (rootChildren && typeof rootChildren.length === "number") {
+      for (let index = 0; index < rootChildren.length; index += 1) {
+        visit(rootChildren[index], 0);
+      }
+    }
     return result;
   }
 
@@ -513,7 +541,12 @@
     function visit(node, guard) {
       if (!node || guard > 120 || !isElement(node)) return;
       if (hasClass(node, className)) result.push(node);
-      for (const child of childNodesOf(node)) visit(child, guard + 1);
+      const children = node.childNodes;
+      if (children && typeof children.length === "number") {
+        for (let index = 0; index < children.length; index += 1) {
+          visit(children[index], guard + 1);
+        }
+      }
     }
     visit(root, 0);
     return result;
@@ -542,6 +575,31 @@
     return walkTextNodes(row);
   }
 
+  // Fast eligibility check for one text node inside a known message row.
+  // Returns true/false, or null when only the full collector can decide
+  // (legacy rows with a name boundary but no content wrapper).
+  function isMessageTextNode(row, node) {
+    if (!isEligibleMessageRow(row) || !isTextNode(node)) return false;
+    if (!isEligibleTextContent(node.nodeValue)) return false;
+    let current = node.parentNode || node.parentElement || null;
+    let inContent = false;
+    let guard = 0;
+    while (current && guard < 120) {
+      if (current === row) break;
+      if (isElement(current)) {
+        if (isExcludedElement(current)) return false;
+        if (hasClass(current, "chat-room-message-content")) inContent = true;
+      }
+      current = current.parentNode || current.parentElement || null;
+      guard += 1;
+    }
+    if (current !== row) return false;
+    if (inContent) return true;
+    if (findElements(row, "chat-room-message-content").length > 0) return false;
+    if (findElements(row, "ChatMessageName").length > 0) return null;
+    return true;
+  }
+
   ROOT.PuppetClientChatScramblerShared = Object.freeze({
     CONTROL_ID,
     CHAT_LOG_ID,
@@ -566,6 +624,7 @@
     findChatLog,
     isEligibleMessageRow,
     isEligibleTextContent,
+    isMessageTextNode,
     collectMessageTextNodes
   });
 

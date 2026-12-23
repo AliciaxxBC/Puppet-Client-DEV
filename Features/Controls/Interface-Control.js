@@ -189,7 +189,7 @@
       const leavingCard = buildCard({
         key: "blockLeaving",
         title: "Block Leaving",
-        description: "Prevent the Puppet from leaving the current room. The door button turns red while blocked."
+        description: "Prevent the Puppet from leaving the current room. The door button is highlighted in Puppet Client pink while blocked."
       });
       const leavingToggle = track(UI.toggle({
         label: "Block Leaving",
@@ -210,7 +210,7 @@
       const wardrobeCard = buildCard({
         key: "blockWardrobe",
         title: "Block Wardrobe",
-        description: "Prevent the Puppet from opening or using their wardrobe. The wardrobe button turns red while blocked."
+        description: "Prevent the Puppet from opening or using their wardrobe. The wardrobe button is highlighted in Puppet Client pink while blocked."
       });
       const wardrobeToggle = track(UI.toggle({
         label: "Block Wardrobe",

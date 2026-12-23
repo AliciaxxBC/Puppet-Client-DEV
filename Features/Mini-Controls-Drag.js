@@ -100,9 +100,16 @@
     let dragging = false;
     let frame = null;
     let destroyed = false;
+    let appliedX = null;
+    let appliedY = null;
 
     function applyTransform() {
       if (destroyed || !dragging) return;
+      // Repeated pointer positions within one frame must not rewrite the same
+      // transform or repeat the same onMove callback.
+      if (appliedX === deltaX && appliedY === deltaY) return;
+      appliedX = deltaX;
+      appliedY = deltaY;
       try {
         windowEl.style.transform =
           "translate3d(" + deltaX + "px, " + deltaY + "px, 0)";
@@ -156,6 +163,8 @@
       dragging = false;
       deltaX = 0;
       deltaY = 0;
+      appliedX = null;
+      appliedY = null;
       originX = Number(event.clientX) || 0;
       originY = Number(event.clientY) || 0;
       startLeft = currentLeft;
@@ -196,6 +205,8 @@
       releaseCapture();
       const wasDragging = dragging;
       dragging = false;
+      appliedX = null;
+      appliedY = null;
       setClass(windowEl, "pc-mini-dragging", false);
       if (!wasDragging) return;
       try { windowEl.style.transform = ""; } catch {}

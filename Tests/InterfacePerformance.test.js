@@ -409,7 +409,7 @@ test("Interface Control VM lifecycle: lazy hooks, idempotency, Also Block Self a
   call = hooks.run("ChatRoomTopMenuSync", []);
   assert.equal(call.originalCalled, true, "top menu still syncs normally");
   assert.equal(exitButton.getAttribute("data-pc-interface-blocked"), "true",
-    "door button is marked blocked for red styling");
+    "door button is marked with Puppet Client blocked styling");
   assert.equal(dressButton.getAttribute("data-pc-interface-blocked"), null,
     "wardrobe button stays untouched when only Block Leaving is on");
 
@@ -433,10 +433,12 @@ test("Interface Control VM lifecycle: lazy hooks, idempotency, Also Block Self a
   assert.equal(document.getElementById("pc-interface-leaving-style"), null,
     "leaving style node is removed when disabled");
   assert.deepEqual(hooks.paths(), [
-    "CharacterAppearanceWardrobeLoad", "ChatRoomOpenWardrobeScreen", "ChatRoomTopMenuSync",
-    "WardrobeLoad", "WardrobeOpenCharacter", "WardrobeRun"
+    "CharacterAppearanceLoadCharacter", "CharacterAppearanceReady",
+    "CharacterAppearanceWardrobeLoad", "ChatRoomAppearanceLoadCharacter",
+    "ChatRoomMenuPerformAction", "ChatRoomOpenWardrobeScreen", "ChatRoomTopMenuSync",
+    "Player.CanChangeClothesOn", "WardrobeLoad", "WardrobeOpenCharacter", "WardrobeRun"
   ]);
-  assert.equal(hooks.count(), 6, "six hooks exist for Block Wardrobe");
+  assert.equal(hooks.count(), 11, "eleven hooks exist for Block Wardrobe");
   assert.equal(document.styleNodes().length, 1);
   assert.equal(document.styleNodes()[0].id, "pc-interface-wardrobe-style");
 
@@ -465,16 +467,22 @@ test("Interface Control VM lifecycle: lazy hooks, idempotency, Also Block Self a
   assert.equal(call.originalCalled, false, "WardrobeRun stops rendering while leaving the screen");
   assert.equal(exitCalls, 1, "an already-open Wardrobe screen is closed when blocking starts");
   assert.equal(window.CurrentScreen, "ChatRoom");
+  call = hooks.run("Player.CanChangeClothesOn", [player]);
+  assert.equal(call.result, false, "self clothing changes report unavailable while blocked");
+  call = hooks.run("ChatRoomMenuPerformAction", ["Dress"]);
+  assert.equal(call.originalCalled, false, "Dress menu action is blocked while Block Wardrobe is on");
+  call = hooks.run("ChatRoomAppearanceLoadCharacter", [player]);
+  assert.equal(call.originalCalled, false, "self appearance load is blocked while Block Wardrobe is on");
 
   hooks.run("ChatRoomTopMenuSync", []);
   assert.equal(dressButton.getAttribute("data-pc-interface-blocked"), "true",
-    "wardrobe button is marked blocked for red styling");
+    "wardrobe button is marked with Puppet Client blocked styling");
   assert.equal(recreatedExit.getAttribute("data-pc-interface-blocked"), null);
   hooks.run("ChatRoomTopMenuSync", []);
-  assert.equal(hooks.count(), 6);
+  assert.equal(hooks.count(), 11);
   assert.equal(document.styleNodes().length, 1, "repeated sync does not duplicate wardrobe styles");
   puppet.invoke("interface-control.set", state({ blockWardrobe: true }));
-  assert.equal(hooks.count(), 6, "repeated identical set is idempotent");
+  assert.equal(hooks.count(), 11, "repeated identical set is idempotent");
 
   // ---- Block Player Interaction ---------------------------------------
   puppet.invoke("interface-control.set", state({ blockPlayerInteraction: true, blockSelf: false }));
@@ -562,7 +570,7 @@ test("Interface Control VM lifecycle: lazy hooks, idempotency, Also Block Self a
   puppet.invoke("interface-control.set", state({
     blockLeaving: true, blockWardrobe: true, blockPlayerInteraction: true, blockSelf: true
   }));
-  assert.equal(hooks.count(), 15, "all three restrictions add up to fifteen owned hooks");
+  assert.equal(hooks.count(), 20, "all three restrictions add up to twenty owned hooks (4 Leaving, 11 Wardrobe, 5 Interaction)");
   assert.equal(hooks.count("ChatRoomTopMenuSync"), 2,
     "Leaving and Wardrobe each own one top-menu sync hook");
   assert.equal(document.styleNodes().length, 2, "leaving and wardrobe each own one style node");
@@ -598,7 +606,7 @@ test("Interface Control VM lifecycle: lazy hooks, idempotency, Also Block Self a
   assert.equal(hooks.count(), 4, "a rejected update keeps the previously applied restriction");
   assert.equal(puppet.invoke("interface-control.get").blockLeaving, true);
   puppet.invoke("interface-control.set", state({ blockLeaving: true, blockWardrobe: true }));
-  assert.equal(hooks.count(), 10);
+  assert.equal(hooks.count(), 15, "Leaving and Wardrobe together own 4 + 11 hooks");
 
   // ---- Destroy / unmount cleanup --------------------------------------
   window.PuppetClientPuppetFeatures.stop();

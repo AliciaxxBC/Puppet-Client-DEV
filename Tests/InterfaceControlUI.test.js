@@ -466,8 +466,8 @@ test("workspace renders three restriction cards and reveals Also Block Self only
   assert.ok(cardFor(rootNode, "blockLeaving").textContent.includes("Block Leaving"));
   assert.ok(cardFor(rootNode, "blockWardrobe").textContent.includes("Block Wardrobe"));
   assert.ok(cardFor(rootNode, "blockPlayerInteraction").textContent.includes("Block Player Interaction"));
-  assert.ok(rootNode.textContent.includes("The door button turns red while blocked."));
-  assert.ok(rootNode.textContent.includes("The wardrobe button turns red while blocked."));
+  assert.ok(rootNode.textContent.includes("The door button is highlighted in Puppet Client pink while blocked."));
+  assert.ok(rootNode.textContent.includes("The wardrobe button is highlighted in Puppet Client pink while blocked."));
 
   const labels = ["Block Leaving", "Block Wardrobe", "Block Player Interaction", "Also Block Self"];
   for (const label of labels) {

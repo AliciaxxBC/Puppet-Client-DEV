@@ -4,12 +4,68 @@
  * this module has no side effects; create() does no work and touches no DOM
  * until ensureStyle(), sync() or release() is called. Original Bondage Club
  * classes, inline styles and attributes on the button are never changed.
- * No timers, observers, listeners, polling or network calls are used.
+ *
+ * Visual language: translucent raspberry/pink glass with a subtle purple
+ * overlay over the button's original background. The tint uses stacked inset
+ * box-shadows only, so the game's own background, gradients, textures, icons,
+ * text, shape and dimensions stay intact. Static CSS only: no animations,
+ * transitions, filters, timers, observers, listeners, polling or network calls.
+ *
+ * create(options):
+ * - variant: "leaving" | "wardrobe" selects the shared Puppet Client blocked
+ *   treatment built by this module. styleText is ignored when variant is set.
+ * - styleText: legacy fallback used only when no valid variant is supplied.
  */
 (() => {
   "use strict";
 
   const ROOT = typeof window !== "undefined" ? window : globalThis;
+
+  // All colours are translucent pink/raspberry or purple (never red, green or
+  // orange). Stacked 999px inset shadows tint the original background; the
+  // 1px inset ring and soft glow give the blocked edge without changing size.
+  const VARIANTS = Object.freeze({
+    leaving: Object.freeze({
+      glass: "rgba(255, 72, 150, 0.19)",
+      shade: "rgba(126, 52, 204, 0.11)",
+      edge: "rgba(255, 170, 224, 0.80)",
+      glow: "rgba(226, 58, 146, 0.34)",
+      hoverGlass: "rgba(255, 72, 150, 0.26)",
+      hoverShade: "rgba(132, 58, 210, 0.16)",
+      hoverEdge: "rgba(255, 190, 234, 0.92)",
+      hoverGlow: "rgba(232, 66, 156, 0.42)"
+    }),
+    wardrobe: Object.freeze({
+      glass: "rgba(246, 62, 142, 0.17)",
+      shade: "rgba(130, 54, 208, 0.15)",
+      edge: "rgba(248, 160, 226, 0.82)",
+      glow: "rgba(208, 60, 168, 0.34)",
+      hoverGlass: "rgba(250, 66, 148, 0.24)",
+      hoverShade: "rgba(136, 60, 214, 0.21)",
+      hoverEdge: "rgba(255, 186, 236, 0.94)",
+      hoverGlow: "rgba(220, 70, 178, 0.42)"
+    })
+  });
+
+  const SAFE_TOKEN = /^[A-Za-z0-9_-]+$/;
+
+  function shadow(glass, shade, edge, glow, blur) {
+    return "inset 0 0 0 999px " + glass +
+      ",inset 0 0 0 999px " + shade +
+      ",inset 0 0 0 1px " + edge +
+      ",0 0 " + blur + "px " + glow + "!important";
+  }
+
+  function buildVariantStyle(buttonId, attribute, variant) {
+    const palette = VARIANTS[variant];
+    if (!palette) return "";
+    if (!SAFE_TOKEN.test(buttonId) || !SAFE_TOKEN.test(attribute)) return "";
+    const target = "#" + buttonId + "[" + attribute + '="true"]';
+    return [
+      target + "{box-shadow:" + shadow(palette.glass, palette.shade, palette.edge, palette.glow, 10) + "}",
+      target + ":hover{box-shadow:" + shadow(palette.hoverGlass, palette.hoverShade, palette.hoverEdge, palette.hoverGlow, 14) + "}"
+    ].join("");
+  }
 
   function getDocument() {
     try {
@@ -25,10 +81,13 @@
   function create(options) {
     const opts = options && typeof options === "object" ? options : {};
     const styleId = String(opts.styleId || "");
-    const styleText = String(opts.styleText || "");
     const buttonId = String(opts.buttonId || "");
     const attribute = String(opts.attribute || "data-pc-interface-blocked");
     const styleFlag = opts.styleFlag ? String(opts.styleFlag) : "";
+    const requestedVariant = typeof opts.variant === "string" ? opts.variant : "";
+    const styleText = Object.prototype.hasOwnProperty.call(VARIANTS, requestedVariant)
+      ? buildVariantStyle(buttonId, attribute, requestedVariant)
+      : String(opts.styleText || "");
     let styleNode = null;
     let taggedButton = null;
 

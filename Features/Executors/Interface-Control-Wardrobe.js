@@ -1,11 +1,20 @@
 /* Puppet Client Interface Control — Block Wardrobe controller.
  * Local Puppet-side restriction that prevents the SUB from opening or using
- * the Wardrobe screen while active. The in-game wardrobe button is marked red
- * with a scoped data attribute and injected style via the shared marker
- * helper; original BC classes and inline styles are never changed. Hooks, the
- * style node and the button tag exist only while the restriction is active
- * and are removed on disable or destroy. No timers, observers or network
- * messages are used.
+ * the Wardrobe and Change Clothes screens while active. Enforcement covers
+ * Bondage Club's own clothes-change permission check, the top-menu Dress
+ * action, the chat-room appearance editor entry, the underlying Appearance
+ * screen loader, the Appearance screen Wardrobe button, and the Wardrobe
+ * screen open/load/run pathways. An already-open Appearance or Wardrobe
+ * screen for the SUB (including a wardrobe preview overlay that returns to
+ * Appearance) is closed when the block becomes active, and an open
+ * Appearance screen cannot commit changes (Accept).
+ *
+ * The in-game wardrobe button is marked with the shared Puppet Client
+ * blocked-button style via the shared marker helper (variant "wardrobe");
+ * original BC classes and inline styles are never changed. Hooks, the style
+ * node and the button tag exist only while the restriction is active and are
+ * removed on disable or destroy. No timers, observers or network messages
+ * are used.
  */
 (() => {
   "use strict";
@@ -16,6 +25,7 @@
   const STYLE_ID = "pc-interface-wardrobe-style";
   const BLOCKED_ATTR = "data-pc-interface-blocked";
   const WARDROBE_BUTTON_ID = "chat-room-menu-Dress";
+  const HOOK_PRIORITY = 100;
 
   if (!SHARED || typeof SHARED.isWardrobeBlocked !== "function") {
     console.error("[Puppet Client Interface Control] Shared model is unavailable; Block Wardrobe controller not registered.");
@@ -26,27 +36,6 @@
     return;
   }
 
-  // Scoped only to our own data attribute on the room-menu wardrobe button.
-  // The attribute is added and removed by this controller; BC's own button
-  // classes, icons and data attributes are left untouched.
-  const STYLE_TEXT = [
-    "#" + WARDROBE_BUTTON_ID + "[" + BLOCKED_ATTR + '="true"]{',
-    "background:linear-gradient(180deg,#f25468,#a80f2b)!important;",
-    "border-color:#ff8a9a!important;",
-    "color:#fff!important;",
-    "box-shadow:0 0 0 1px rgba(255,90,110,.8),0 0 12px rgba(255,38,74,.65),inset 0 1px 0 rgba(255,255,255,.28)!important;",
-    "filter:saturate(1.15) brightness(1.04)!important}",
-    "#" + WARDROBE_BUTTON_ID + "[" + BLOCKED_ATTR + '="true"]:hover{',
-    "background:linear-gradient(180deg,#ff6579,#bf1331)!important;",
-    "border-color:#ffb3bd!important;",
-    "box-shadow:0 0 0 1px rgba(255,120,140,.9),0 0 16px rgba(255,45,85,.75),inset 0 1px 0 rgba(255,255,255,.35)!important}",
-    "#" + WARDROBE_BUTTON_ID + "[" + BLOCKED_ATTR + '="true"] .button-image,',
-    "#" + WARDROBE_BUTTON_ID + "[" + BLOCKED_ATTR + '="true"] img,',
-    "#" + WARDROBE_BUTTON_ID + "[" + BLOCKED_ATTR + '="true"] canvas{',
-    "filter:brightness(0) invert(1) drop-shadow(0 0 4px rgba(255,255,255,.5))!important;opacity:1!important}",
-    "#" + WARDROBE_BUTTON_ID + "[" + BLOCKED_ATTR + '="true"] .button-tooltip{color:#ffe0e4!important}'
-  ].join("");
-
   function resolvedPromise() {
     try {
       const P = typeof ROOT.Promise === "function" ? ROOT.Promise
@@ -55,6 +44,34 @@
     } catch {
       return undefined;
     }
+  }
+
+  // Identify the SUB's own character using Bondage Club's own data
+  // (C === Player, IsPlayer(), MemberNumber, ID === 0), never display names,
+  // sprite order or screen position.
+  function isSelfCharacter(character) {
+    if (!character || typeof character !== "object") return false;
+    const player = ROOT.Player;
+    if (player && typeof player === "object") {
+      if (character === player) return true;
+      if (typeof character.IsPlayer === "function") {
+        try {
+          if (character.IsPlayer() === true) return true;
+        } catch {}
+      }
+      const member = Number(character.MemberNumber);
+      const own = Number(player.MemberNumber);
+      if (Number.isSafeInteger(member) && member > 0 &&
+          Number.isSafeInteger(own) && own > 0) {
+        return member === own;
+      }
+      if (character.ID === 0) return true;
+      return false;
+    }
+    if (typeof character.IsPlayer === "function") {
+      try { return character.IsPlayer() === true; } catch {}
+    }
+    return character.ID === 0;
   }
 
   ROOT.PuppetClientInterfaceWardrobe = Object.freeze({
@@ -69,9 +86,9 @@
       const removers = [];
       const marker = MARKER.create({
         styleId: STYLE_ID,
-        styleText: STYLE_TEXT,
         buttonId: WARDROBE_BUTTON_ID,
-        attribute: BLOCKED_ATTR
+        attribute: BLOCKED_ATTR,
+        variant: "wardrobe"
       });
 
       function hook(name, priority, callback) {
@@ -82,59 +99,129 @@
         removers.push({ name, remove });
       }
 
-      // If the SUB is already inside the Wardrobe screen, close it. A preview
-      // overlay may consume the first call; WardrobeRun calls this again on the
-      // next frame, so the screen still closes. Never runs when not in Wardrobe.
+      // If the SUB is already inside the Wardrobe screen, close it. Upstream
+      // WardrobeExit() first dismisses an open preview overlay and only leaves
+      // the screen on the next call, returning to Wardrobe.returnScreen which
+      // can be Appearance when the wardrobe was opened from Appearance. Loop
+      // a bounded number of times so both steps finish in this hook/enable
+      // pass, then close a self Appearance editor that became visible. Never
+      // runs when not in Wardrobe.
       function exitWardrobeIfNeeded() {
         if (ROOT.CurrentScreen !== "Wardrobe") return false;
-        if (typeof ROOT.WardrobeExit === "function") {
+        for (let attempt = 0; attempt < 3 && ROOT.CurrentScreen === "Wardrobe"; attempt += 1) {
+          if (typeof ROOT.WardrobeExit !== "function") break;
           try {
             ROOT.WardrobeExit();
           } catch (error) {
             console.warn("[Puppet Client Interface Control] Could not close the open Wardrobe screen:", error);
+            break;
           }
         }
+        if (ROOT.CurrentScreen === "Appearance") exitAppearanceIfNeeded();
         return true;
+      }
+
+      // If the SUB is editing their own appearance (Change Clothes) when the
+      // block becomes active, cancel the editor and restore the backup. The
+      // AppearanceExit handler may only leave a sub-dialog, so call the direct
+      // exit that closes the editor and restores the saved appearance.
+      function exitAppearanceIfNeeded() {
+        if (ROOT.CurrentScreen !== "Appearance") return false;
+        const selected = ROOT.CharacterAppearanceSelection;
+        if (!isSelfCharacter(selected)) return false;
+        if (typeof ROOT.CharacterAppearanceExit !== "function") return false;
+        try {
+          ROOT.CharacterAppearanceExit(selected);
+          return true;
+        } catch (error) {
+          console.warn("[Puppet Client Interface Control] Could not close the open Appearance screen:", error);
+          return false;
+        }
       }
 
       function installHooks() {
         if (removers.length > 0) return;
 
-        // Chat room "Wardrobe" (Dress) top-menu button handler.
-        hook("ChatRoomOpenWardrobeScreen", 100, (args, next) => {
+        // Bondage Club's own clothes-change permission check. Returning false
+        // for the SUB's own character makes the game treat the Dress action as
+        // blocked (menu state, top-menu handler and dialog gates) without
+        // affecting clothes changes on other characters.
+        hook("Player.CanChangeClothesOn", HOOK_PRIORITY, (args, next) => {
+          if (closed || !active) return next(args);
+          if (isSelfCharacter(args && args[0])) return false;
+          return next(args);
+        });
+
+        // Room top-menu action dispatcher: stop the Dress action directly.
+        hook("ChatRoomMenuPerformAction", HOOK_PRIORITY, (args, next) => {
+          if (closed || !active) return next(args);
+          if (String(args && args[0] || "") === "Dress") return undefined;
+          return next(args);
+        });
+
+        // Chat room "Wardrobe" (Dress) top-menu handler.
+        hook("ChatRoomOpenWardrobeScreen", HOOK_PRIORITY, (args, next) => {
           if (closed || !active) return next(args);
           return undefined;
         });
 
+        // Chat-room entry into the appearance editor (Change Clothes).
+        // Self only: other-character appearance stays under Block Player
+        // Interaction, which hooks this same function for non-self.
+        hook("ChatRoomAppearanceLoadCharacter", HOOK_PRIORITY, (args, next) => {
+          if (closed || !active) return next(args);
+          if (isSelfCharacter(args && args[0])) return undefined;
+          return next(args);
+        });
+
+        // Underlying Appearance screen loader for Change Clothes.
+        hook("CharacterAppearanceLoadCharacter", HOOK_PRIORITY, (args, next) => {
+          if (closed || !active) return next(args);
+          if (isSelfCharacter(args && args[0])) return undefined;
+          return next(args);
+        });
+
         // Appearance screen "Wardrobe" button handler.
-        hook("CharacterAppearanceWardrobeLoad", 100, (args, next) => {
+        hook("CharacterAppearanceWardrobeLoad", HOOK_PRIORITY, (args, next) => {
           if (closed || !active) return next(args);
           return undefined;
         });
 
         // The actual Wardrobe screen transition.
-        hook("WardrobeOpenCharacter", 100, (args, next) => {
+        hook("WardrobeOpenCharacter", HOOK_PRIORITY, (args, next) => {
           if (closed || !active) return next(args);
           return resolvedPromise();
         });
 
         // Never initialise the Wardrobe screen while blocked, even when
         // another pathway navigates to it directly.
-        hook("WardrobeLoad", 100, (args, next) => {
+        hook("WardrobeLoad", HOOK_PRIORITY, (args, next) => {
           if (closed || !active) return next(args);
           return resolvedPromise();
         });
 
         // Leave the Wardrobe screen if it is already open when the block
         // becomes active, and keep it unusable until the block is removed.
-        hook("WardrobeRun", 100, (args, next) => {
+        hook("WardrobeRun", HOOK_PRIORITY, (args, next) => {
           if (closed || !active) return next(args);
           if (exitWardrobeIfNeeded()) return undefined;
           return next(args);
         });
 
+        // Final guard for the Appearance editor: an editor opened before the
+        // block cannot commit changes (Accept).
+        hook("CharacterAppearanceReady", HOOK_PRIORITY, (args, next) => {
+          if (closed || !active) return next(args);
+          if (isSelfCharacter(args && args[0])) {
+            exitAppearanceIfNeeded();
+            return undefined;
+          }
+          return next(args);
+        });
+
         // Tag the room-menu wardrobe button after every top-menu sync so
-        // recreated buttons become red on the next frame.
+        // recreated buttons get the Puppet Client blocked style on the next
+        // frame.
         hook("ChatRoomTopMenuSync", 0, (args, next) => {
           const result = next(args);
           if (!closed && active) marker.sync();
@@ -166,6 +253,7 @@
         }
         marker.sync();
         exitWardrobeIfNeeded();
+        exitAppearanceIfNeeded();
       }
 
       function disable() {

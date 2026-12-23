@@ -609,7 +609,7 @@
     const timeoutFn = typeof ROOT.setTimeout === "function" ? ROOT.setTimeout.bind(ROOT) : null;
     const clearTimeoutFn = typeof ROOT.clearTimeout === "function" ? ROOT.clearTimeout.bind(ROOT) : null;
 
-    function sync(next) {
+    function sync(next, comparable) {
       const serialized = JSON.stringify(next);
       if (serialized.length > MAX_RECORD_CHARS) {
         throw new RangeError("Puppet Client account data exceeds the safe storage limit.");
@@ -620,7 +620,9 @@
       const previous = player.ExtensionSettings[KEY];
       let lastError = null;
       for (let attempt = 0; attempt < SYNC_ATTEMPTS; attempt += 1) {
-        player.ExtensionSettings[KEY] = clone(next);
+        // Reuse the serialized snapshot instead of serialising and cloning the
+        // complete account record again for every write attempt.
+        player.ExtensionSettings[KEY] = JSON.parse(serialized);
         try {
           ROOT.ServerPlayerExtensionSettingsSync(KEY, true);
         } catch (error) {
@@ -632,10 +634,12 @@
         if (JSON.stringify(stored) === serialized) {
           // Mutations always replace `data` with a fresh clone, so the local
           // snapshot is private and can serve as both confirmed copies. This
-          // removes two full-record clones from every verified write.
+          // removes two full-record clones from every verified write. Callers
+          // that already compared this snapshot pass its comparable form so it
+          // is not serialised again here.
           data = next;
           confirmedData = next;
-          dataComparable = comparableSerialization(data);
+          dataComparable = comparable === undefined ? comparableSerialization(data) : comparable;
           return true;
         }
         lastError = new Error("Saved account data did not read back as written.");
@@ -660,9 +664,10 @@
       const current = pendingPreference;
       clearPreferenceTimer(current);
       pendingPreference = null;
-      const snapshot = clone(data);
+      // `data` is already a private snapshot and sync() only replaces it after
+      // a verified read-back, so no extra full-record clone is needed here.
       try {
-        sync(snapshot);
+        sync(data, dataComparable);
       } catch (error) {
         data = clone(confirmedData);
         dataComparable = comparableSerialization(data);
@@ -734,7 +739,7 @@
         pendingPreference = null;
       }
       try {
-        sync(next);
+        sync(next, nextComparable);
       } catch (error) {
         data = clone(confirmedData);
         dataComparable = comparableSerialization(data);
@@ -836,13 +841,56 @@
           throw new TypeError("Control settings require a valid feature and a different participant account.");
         }
         const copy = clone(settings);
-        if (!isObject(copy) || JSON.stringify(copy).length > 12000) {
+        if (!isObject(copy)) {
           throw new TypeError("Control settings must be a small plain object.");
+        }
+        const copyText = JSON.stringify(copy);
+        if (copyText.length > 12000) {
+          throw new TypeError("Control settings must be a small plain object.");
+        }
+        // Identical settings need no account clone, comparison or sync. This is
+        // the common repeat path for workspace edits that re-save cached state.
+        const existing = data.controlSettings?.[key]?.[participant];
+        if (isObject(existing) && JSON.stringify(existing) === copyText) {
+          return pendingPreference ? pendingPreference.promise : Promise.resolve(true);
         }
         return queuePreference(next => {
           if (!isObject(next.controlSettings)) next.controlSettings = {};
           if (!isObject(next.controlSettings[key])) next.controlSettings[key] = {};
           next.controlSettings[key][participant] = copy;
+        });
+      },
+      // Single-key update for workspace writes. Avoids reading and cloning the
+      // complete per-participant settings map just to change one property.
+      setControlSetting(featureId, participantRaw, settingKey, value) {
+        const key = String(featureId || "");
+        const participant = validMember(participantRaw);
+        const property = String(settingKey || "");
+        if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(key) || !participant || participant === memberNumber) {
+          throw new TypeError("Control settings require a valid feature and a different participant account.");
+        }
+        if (!property) throw new TypeError("Control setting key is required.");
+        if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(property) ||
+            property === "__proto__" || property === "prototype" || property === "constructor") {
+          throw new TypeError("Control setting key is invalid.");
+        }
+        const existing = data.controlSettings?.[key]?.[participant];
+        const current = isObject(existing) ? existing : {};
+        const next = { ...current };
+        const copy = clone(value);
+        if (copy === undefined) delete next[property];
+        else next[property] = copy;
+        const nextText = JSON.stringify(next);
+        if (nextText === undefined || nextText.length > 12000) {
+          throw new TypeError("Control settings must be a small plain object.");
+        }
+        if (JSON.stringify(current) === nextText) {
+          return pendingPreference ? pendingPreference.promise : Promise.resolve(true);
+        }
+        return queuePreference(nextData => {
+          if (!isObject(nextData.controlSettings)) nextData.controlSettings = {};
+          if (!isObject(nextData.controlSettings[key])) nextData.controlSettings[key] = {};
+          nextData.controlSettings[key][participant] = next;
         });
       },
       getControlLibrary(featureId) {
@@ -1208,10 +1256,16 @@
       getMiniWindows: () => clone(data.miniWindows || {}),
       setPanelPositions(value) {
         const positions = cleanPositions(value);
+        if (JSON.stringify(data.panelPositions == null ? null : data.panelPositions) === JSON.stringify(positions)) {
+          return pendingPreference ? pendingPreference.promise : Promise.resolve(true);
+        }
         return queuePreference(next => { next.panelPositions = positions; });
       },
       setMiniWindows(value) {
         const windows = cleanMiniWindows(value);
+        if (isObject(data.miniWindows) && JSON.stringify(data.miniWindows) === JSON.stringify(windows)) {
+          return pendingPreference ? pendingPreference.promise : Promise.resolve(true);
+        }
         return queuePreference(next => { next.miniWindows = windows; });
       },
       flush: () => flushPendingPreference(),
@@ -1219,11 +1273,29 @@
       sync: () => {
         if (pendingPreference) return flushPendingPreference();
         return sync(data);
+      },
+      // Release global lifecycle listeners and persist any pending preference
+      // before the account runtime is detached. Safe to call more than once.
+      destroy: () => {
+        if (destroyed) return true;
+        destroyed = true;
+        if (pendingPreference) {
+          try { flushPendingPreference(); } catch (error) {
+            console.warn("[Puppet Client Storage] Could not flush preferences before detach.", error);
+          }
+        }
+        if (removeLifecycleListeners) {
+          try { removeLifecycleListeners(); } catch {}
+          removeLifecycleListeners = null;
+        }
+        return true;
       }
     });
 
     // Flush coalesced preferences when the page may be hidden or closed so a
     // quick tab switch or refresh does not drop a harmless UI change.
+    let destroyed = false;
+    let removeLifecycleListeners = null;
     if (typeof ROOT.addEventListener === "function") {
       const flushOnHide = () => {
         if (ROOT.document && ROOT.document.hidden === true) {
@@ -1242,6 +1314,18 @@
         if (ROOT.document && typeof ROOT.document.addEventListener === "function") {
           ROOT.document.addEventListener("visibilitychange", flushOnHide);
         }
+        removeLifecycleListeners = () => {
+          try {
+            if (typeof ROOT.removeEventListener === "function") {
+              ROOT.removeEventListener("pagehide", flushOnPageHide);
+            }
+          } catch {}
+          try {
+            if (ROOT.document && typeof ROOT.document.removeEventListener === "function") {
+              ROOT.document.removeEventListener("visibilitychange", flushOnHide);
+            }
+          } catch {}
+        };
       } catch {}
     }
     return api;

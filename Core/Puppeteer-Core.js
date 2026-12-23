@@ -1265,8 +1265,12 @@
         throw new Error("Select a participant before saving control settings.");
       }
       const store = activeAccountStore();
-      if (!store || typeof store.setControlSettings !== "function") {
+      if (!store || (typeof store.setControlSetting !== "function" && typeof store.setControlSettings !== "function")) {
         throw new Error("The current account store is unavailable; control settings were not saved.");
+      }
+      if (typeof store.setControlSetting === "function") {
+        store.setControlSetting(featureId, participantId, key, value);
+        return value;
       }
       const settings = store.getControlSettings(featureId, participantId);
       settings[key] = value;

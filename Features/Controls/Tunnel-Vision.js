@@ -126,6 +126,16 @@
       let desiredFocus = null;
       let pointerTarget = null;
       let pointerLast = null;
+      let pointerClientX = 0;
+      let pointerClientY = 0;
+      let pointerDirty = false;
+      let pointerRafId = null;
+      let pointerFrameMode = null;
+      let previewPointerAttached = false;
+      let previewPointerHandler = null;
+      let previewMaskStyle = null;
+      let previewBlurStyle = null;
+      let lastPreviewAnimated = false;
       let lagTimer = null;
       let rafId = null;
       let rafMode = null;
@@ -269,10 +279,6 @@
           previewFocusNode.style.pointerEvents = "none";
           previewFocusNode.style.display = "block";
         }
-        const onPointer = event => onPreviewPointer(event);
-        preview.stage.addEventListener("pointermove", onPointer, { passive: true });
-        preview.stage.addEventListener("pointerdown", onPointer, { passive: true });
-        preview.stageListeners = { pointer: onPointer };
       }
       if (preview.section) root.appendChild(preview.section);
 
@@ -598,6 +604,9 @@
       function resetModeInteraction(previous, next) {
         if (previous === "cursor" || next === "cursor") {
           clearLagTimer();
+          cancelPointerFrame();
+          pointerDirty = false;
+          lastPreviewAnimated = false;
           pointerLast = null;
           pointerTarget = null;
           previewFocus = null;
@@ -777,13 +786,103 @@
         return state.enabled ? state : { ...state, enabled: true };
       }
 
+      function applyStyleValues(node, cache, values) {
+        if (!node || !node.style || !values) return cache;
+        const next = cache || Object.create(null);
+        for (const key of Object.keys(values)) {
+          const value = values[key];
+          if (next[key] !== value) {
+            next[key] = value;
+            try { node.style[key] = value; } catch (_) {}
+          }
+        }
+        return next;
+      }
+
+      function attachPreviewPointer() {
+        if (previewPointerAttached || destroyed || state.mode !== "cursor" ||
+            !preview || !preview.stage || typeof preview.stage.addEventListener !== "function") return;
+        const onPointer = event => onPreviewPointer(event);
+        try {
+          preview.stage.addEventListener("pointermove", onPointer, { passive: true });
+          preview.stage.addEventListener("pointerdown", onPointer, { passive: true });
+          previewPointerHandler = onPointer;
+          previewPointerAttached = true;
+          preview.stageListeners = preview.stageListeners || {};
+          preview.stageListeners.pointer = onPointer;
+        } catch (_) {
+          previewPointerHandler = null;
+          previewPointerAttached = false;
+        }
+      }
+
+      function detachPreviewPointer() {
+        if (previewPointerAttached && preview && preview.stage && previewPointerHandler) {
+          try {
+            preview.stage.removeEventListener("pointermove", previewPointerHandler);
+            preview.stage.removeEventListener("pointerdown", previewPointerHandler);
+          } catch (_) {}
+        }
+        previewPointerAttached = false;
+        previewPointerHandler = null;
+        if (preview && preview.stageListeners) preview.stageListeners.pointer = null;
+        cancelPointerFrame();
+        pointerDirty = false;
+      }
+
+      function syncPreviewPointer() {
+        if (!destroyed && state.mode === "cursor") attachPreviewPointer();
+        else detachPreviewPointer();
+      }
+
+      function cancelPointerFrame() {
+        if (pointerRafId === null) return;
+        try {
+          if (pointerFrameMode === "raf") ROOT.cancelAnimationFrame(pointerRafId);
+          else clearTimer(pointerRafId);
+        } catch (_) {}
+        pointerRafId = null;
+        pointerFrameMode = null;
+      }
+
       function onPreviewPointer(event) {
         if (destroyed || state.mode !== "cursor" || !event) return;
+        if (doc && doc.visibilityState === "hidden") return;
         const x = Number(event.clientX);
         const y = Number(event.clientY);
         if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        pointerClientX = x;
+        pointerClientY = y;
+        pointerDirty = true;
+        if (pointerRafId !== null) return;
+        const callback = () => {
+          pointerRafId = null;
+          pointerFrameMode = null;
+          if (destroyed || state.mode !== "cursor" || !pointerDirty) return;
+          pointerDirty = false;
+          processPreviewPointer();
+        };
+        try {
+          if (typeof ROOT.requestAnimationFrame === "function" && typeof ROOT.cancelAnimationFrame === "function") {
+            pointerFrameMode = "raf";
+            pointerRafId = ROOT.requestAnimationFrame(callback);
+          } else {
+            pointerFrameMode = "timeout";
+            pointerRafId = setTimer(callback, 16);
+          }
+        } catch (_) {
+          pointerRafId = null;
+          pointerFrameMode = null;
+        }
+      }
+
+      // Convert the latest coalesced pointer position once per frame. Layout
+      // is measured here, never inside the raw pointer event handler.
+      function processPreviewPointer() {
+        if (destroyed || state.mode !== "cursor") return;
+        if (doc && doc.visibilityState === "hidden") return;
         const size = measurePreview();
-        pointerLast = { x: x - size.left, y: y - size.top };
+        pointerLast = { x: pointerClientX - size.left, y: pointerClientY - size.top };
         pointerTarget = SHARED.tunnelVisionCursorTarget(state, size.width, size.height, pointerLast.x, pointerLast.y);
         if (reducedMotion) {
           desiredFocus = { ...pointerTarget };
@@ -801,11 +900,11 @@
               schedulePreviewFrame();
             }, Math.max(1, Math.round(state.lag)));
           }
-        } else {
-          clearLagTimer();
-          desiredFocus = { ...pointerTarget };
-          schedulePreviewFrame();
+          return;
         }
+        clearLagTimer();
+        desiredFocus = { ...pointerTarget };
+        schedulePreviewFrame();
       }
 
       function clearLagTimer() {
@@ -859,9 +958,7 @@
         if (destroyed) return false;
         if (doc && doc.visibilityState === "hidden") return false;
         if (state.mode === "cursor" && !reducedMotion && focusedCursorDistance() > 0.15) return true;
-        const size = measurePreview();
-        const plan = SHARED.tunnelVisionPlan(previewConfig(), size.width, size.height, nowMs(), previewFocus, { reducedMotion });
-        return plan.animated === true;
+        return lastPreviewAnimated === true;
       }
 
       function previewFrame() {
@@ -913,20 +1010,29 @@
           state.mode === "cursor" ? previewFocus : null,
           { reducedMotion }
         );
-        try { Object.assign(previewMask.style, plan.style || { display: "none" }); } catch (_) {}
+        lastPreviewAnimated = plan.animated === true;
+        previewMaskStyle = applyStyleValues(previewMask, previewMaskStyle, plan.style || { display: "none" });
         if (previewBlur) {
-          try { Object.assign(previewBlur.style, plan.blurStyle || { display: "none" }); } catch (_) {}
-          if (previewBlur.style) previewBlur.style.zIndex = "2";
-          previewBlur.setAttribute("data-active", state.enabled ? "true" : "false");
+          previewBlurStyle = applyStyleValues(previewBlur, previewBlurStyle, plan.blurStyle || { display: "none" });
+          if (previewBlur.style && previewBlur.style.zIndex !== "2") previewBlur.style.zIndex = "2";
+          const blurActive = state.enabled ? "true" : "false";
+          if (typeof previewBlur.getAttribute !== "function" || previewBlur.getAttribute("data-active") !== blurActive) {
+            previewBlur.setAttribute("data-active", blurActive);
+          }
         }
         if (previewFocusNode) {
-          previewFocusNode.hidden = false;
+          if (previewFocusNode.hidden) previewFocusNode.hidden = false;
+          const focusLeft = Math.round(plan.focus.x) + "px";
+          const focusTop = Math.round(plan.focus.y) + "px";
           if (previewFocusNode.style) {
-            previewFocusNode.style.display = "block";
-            previewFocusNode.style.left = Math.round(plan.focus.x) + "px";
-            previewFocusNode.style.top = Math.round(plan.focus.y) + "px";
+            if (previewFocusNode.style.display !== "block") previewFocusNode.style.display = "block";
+            if (previewFocusNode.style.left !== focusLeft) previewFocusNode.style.left = focusLeft;
+            if (previewFocusNode.style.top !== focusTop) previewFocusNode.style.top = focusTop;
           }
-          previewFocusNode.setAttribute("data-active", state.enabled ? "true" : "false");
+          const focusActive = state.enabled ? "true" : "false";
+          if (typeof previewFocusNode.getAttribute !== "function" || previewFocusNode.getAttribute("data-active") !== focusActive) {
+            previewFocusNode.setAttribute("data-active", focusActive);
+          }
         }
         if (preview.captionEl) {
           const modeLabel = MODE_LABELS[state.mode] || state.mode;
@@ -934,13 +1040,15 @@
           const detail = state.viewMode === "focus-blur"
             ? Math.round(plan.blurPx || 0) + "px blur"
             : Math.round(plan.radiusPx) + "px radius";
-          preview.captionEl.textContent = (state.enabled ? "Live preview" : "Preview — not active") +
+          const caption = (state.enabled ? "Live preview" : "Preview — not active") +
             " · " + viewLabel + " · " + modeLabel + " · " + detail;
+          if (preview.captionEl.textContent !== caption) preview.captionEl.textContent = caption;
         }
       }
 
       function refreshPreview() {
         renderPreview(nowMs());
+        syncPreviewPointer();
         schedulePreviewFrameIfNeeded();
       }
 
@@ -949,7 +1057,8 @@
         if (destroyed) return;
         sanitiseField(key, value);
         if ((key === "sensitivity" || key === "lag") && state.mode === "cursor" && pointerLast) {
-          pointerTarget = SHARED.tunnelVisionCursorTarget(state, measurePreview().width, measurePreview().height, pointerLast.x, pointerLast.y);
+          const size = measurePreview();
+          pointerTarget = SHARED.tunnelVisionCursorTarget(state, size.width, size.height, pointerLast.x, pointerLast.y);
           if (reducedMotion) {
             desiredFocus = { ...pointerTarget };
             previewFocus = { ...pointerTarget };
@@ -984,6 +1093,9 @@
         state = SHARED.tunnelVisionDefaults();
         clearLagTimer();
         cancelPreviewFrame();
+        cancelPointerFrame();
+        pointerDirty = false;
+        lastPreviewAnimated = false;
         previewFocus = null;
         desiredFocus = null;
         pointerTarget = null;
@@ -1000,6 +1112,9 @@
       function load(p) {
         clearLagTimer();
         cancelPreviewFrame();
+        cancelPointerFrame();
+        pointerDirty = false;
+        lastPreviewAnimated = false;
         pendingRequest = null;
         previewFocus = null;
         desiredFocus = null;
@@ -1082,6 +1197,8 @@
         if (destroyed) return;
         if (doc && doc.visibilityState === "hidden") {
           cancelPreviewFrame();
+          cancelPointerFrame();
+          pointerDirty = false;
           lastFrameTs = 0;
         } else {
           refreshPreview();
@@ -1131,6 +1248,7 @@
         destroyed = true;
         clearLagTimer();
         cancelPreviewFrame();
+        detachPreviewPointer();
         if (typeof ROOT.removeEventListener === "function") ROOT.removeEventListener("resize", onResize, { passive: true });
         if (doc && typeof doc.removeEventListener === "function") doc.removeEventListener("visibilitychange", onVisibilityChange);
         if (mediaQuery) {
@@ -1157,6 +1275,9 @@
         previewMask = null;
         previewBlur = null;
         previewFocusNode = null;
+        previewMaskStyle = null;
+        previewBlurStyle = null;
+        lastPreviewAnimated = false;
         mediaQuery = null;
       };
     }

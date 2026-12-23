@@ -171,7 +171,7 @@ Coverage notes:
 
 - Manifest v2, lazy per-control bundles, SHA-256 verification, 19 bundles,
   loader 0.23.0, `minLoaderVersion` 0.22.0 and runtime contract/protocol
-  versions are unchanged. App version is 0.29.0.
+  versions are unchanged. The Task 37 app version was 0.29.0; Task 38 moved the app to 0.30.0 (build `35c468a777d44233`) with the same 19-bundle layout.
 - No runtime dependencies were added. Existing feature commands, payload
   validation, Puppet executors, control records, layers and UI identity stay
   intact.

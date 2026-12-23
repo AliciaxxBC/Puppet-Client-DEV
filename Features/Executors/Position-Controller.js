@@ -20,9 +20,19 @@
  *   ChatRoomAttemptStandMinigameEnd, ChatRoomKneelStandAssist
  * - ChatRoomSafewordRevert for native Safeword release
  *
- * PoseSetActive is not blanket-blocked because game sync, Safeword and other
- * extensions use it legitimately. Manual player paths are blocked only while
- * the lock is active; game-driven changes are reconciled by observation.
+ * Manual player paths are blocked only while the lock is active. All current
+ * Bondage Club manual UI routes call one of the specific hooks below; other
+ * direct PoseSetActive calls on the Player with a named pose (for example
+ * BCX's !arms/!legs/!allfours commands, DialogSetPose or scripts) are blocked
+ * by a narrow Player-targeted PoseSetActive hook. A null/empty pose reset is
+ * allowed through so Bondage Club room/NPC resets (such as
+ * ChatRoomMaidSentOutForDrinks) still run; CharacterRefresh reconciliation
+ * restores the locked pose while the lock remains active. Other characters
+ * are never blocked, our own apply and rollback run with internalApply,
+ * Safeword runs with lock release and safewordRevertDepth, and other
+ * server/item-driven pose updates (ChatRoomSyncPose, PoseRefresh,
+ * CharacterRefresh) do not call PoseSetActive on the Player, so those paths
+ * still work and game-driven changes are reconciled.
  */
 (() => {
   "use strict";
@@ -910,6 +920,19 @@
           removers.push(remove);
         };
         try {
+          // Last line of defense for direct and extension pose calls targeting
+          // the local Player. Verified Bondage Club master calls PoseSetActive
+          // from every manual route below; BCX pose commands also call it
+          // directly and bypass the route-specific hooks.
+          addHook("PoseSetActive", (args, next) => {
+            if (!isPlayerCharacter(args && args[0]) || !isLockActiveForHooks()) return next(args);
+            const poseName = args && args[1];
+            // Allow Bondage Club room/NPC null resets (for example the maid
+            // event) to run; CharacterRefresh reconciliation restores the
+            // locked pose while the lock remains active.
+            if (poseName == null || poseName === "") return next(args);
+            return undefined;
+          });
           addHook("DialogSelfMenuMapping.Pose._ClickButton", (args, next) => {
             if (isLockActiveForHooks() && hookCharacter(args, 1)) return undefined;
             return next(args);

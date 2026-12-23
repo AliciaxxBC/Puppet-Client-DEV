@@ -1298,6 +1298,7 @@
         setText(nextEvent, nextEventText());
 
         setText(status, actionStatus || "");
+        ensureStatusTicker();
       }
 
       function render() {
@@ -1675,23 +1676,37 @@
       const tickerNeeded = () =>
         !!(confirmed.timer && confirmed.timer.enabled && confirmed.timer.status === "running") ||
         !!(forceState && forceState.active === true);
+      function stopStatusTicker() {
+        if (statusTicker !== null && typeof clearInterval === "function") {
+          try { clearInterval(statusTicker); } catch {}
+        }
+        statusTicker = null;
+      }
+      function ensureStatusTicker() {
+        if (destroyed) { stopStatusTicker(); return; }
+        const hidden = !!(ROOT.document && ROOT.document.hidden === true);
+        if (!tickerNeeded() || hidden) { stopStatusTicker(); return; }
+        if (statusTicker !== null || typeof setInterval !== "function") return;
+        // Local display ticker only, running only while a countdown is active.
+        // No network message is sent on a tick.
+        statusTicker = setInterval(() => {
+          if (destroyed) return;
+          if (ROOT.document && ROOT.document.hidden === true) return;
+          if (!tickerNeeded()) { stopStatusTicker(); return; }
+          renderControls();
+        }, 1000);
+        if (statusTicker && typeof statusTicker.unref === "function") statusTicker.unref();
+      }
       const onVisibilityChange = () => {
         if (destroyed) return;
-        if (ROOT.document && ROOT.document.hidden === true) return;
+        if (ROOT.document && ROOT.document.hidden === true) {
+          stopStatusTicker();
+          return;
+        }
         renderControls();
       };
       if (ROOT.document && typeof ROOT.document.addEventListener === "function") {
         ROOT.document.addEventListener("visibilitychange", onVisibilityChange);
-      }
-      // Local display ticker only. No network message is sent on a tick.
-      if (typeof setInterval === "function") {
-        statusTicker = setInterval(() => {
-          if (destroyed) return;
-          if (ROOT.document && ROOT.document.hidden === true) return;
-          if (!tickerNeeded()) return;
-          renderControls();
-        }, 1000);
-        if (statusTicker && typeof statusTicker.unref === "function") statusTicker.unref();
       }
 
       const offMini = miniShared?.subscribe?.(CONTROL_ID, event => {
@@ -1717,10 +1732,7 @@
         try { offStatus && offStatus(); } catch {}
         try { offResponse && offResponse(); } catch {}
         try { offMini && offMini(); } catch {}
-        if (statusTicker !== null && typeof clearInterval === "function") {
-          clearInterval(statusTicker);
-        }
-        statusTicker = null;
+        stopStatusTicker();
         if (ROOT.document && typeof ROOT.document.removeEventListener === "function") {
           ROOT.document.removeEventListener("visibilitychange", onVisibilityChange);
         }

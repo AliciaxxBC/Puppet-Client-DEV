@@ -497,6 +497,34 @@ test("automatic timer sends interval and start/pause/resume/stop configs, one sc
   h.cleanup();
 });
 
+test("Orgasm status ticker runs only while a countdown is active and stops on cleanup", () => {
+  const h = createControlHarness();
+  h.respond({ result: snapshot({ revision: 2 }) });
+  assert.equal(h.timers.active.size, 0, "idle workspace owns no interval");
+  h.emitStatus({
+    id: "2",
+    label: "Alice",
+    bonded: true,
+    metadata: {
+      orgasmController: snapshot({
+        revision: 3,
+        timer: {
+          enabled: true, intervalMs: 60000, status: "running",
+          nextRunAt: Date.now() + 60000, remainingMs: null
+        }
+      })
+    }
+  });
+  assert.equal(h.timers.active.size, 1, "running timer starts one local ticker");
+  h.byText("Stop").click();
+  h.respond({ result: snapshot({
+    revision: 4,
+    timer: { enabled: false, intervalMs: 60000, status: "stopped", nextRunAt: null, remainingMs: null }
+  }) });
+  assert.equal(h.timers.active.size, 0, "stopped timer releases the ticker");
+  h.cleanup();
+});
+
 test("changing interval while running keeps the timer running and does not duplicate schedules", () => {
   const h = createControlHarness();
   h.respond({

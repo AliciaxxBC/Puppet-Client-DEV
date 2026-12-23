@@ -259,8 +259,10 @@ function createEnv(options = {}) {
   };
   window.window = window;
   if (!options.noGameApi) {
-    window.PoseSetActive = (character, poseName, force, refresh) =>
-      game.PoseSetActive(character, poseName, force, refresh);
+    window.PoseSetActive = function (character, poseName, force, refresh) {
+      const args = Array.prototype.slice.call(arguments);
+      return runHook("PoseSetActive", args, () => game.PoseSetActive.apply(game, args));
+    };
     window.PoseAvailable = (character, category, poseName) =>
       game.PoseAvailable(character, category, poseName);
     window.PoseCanChangeUnaidedStatus = (character, poseName) =>
@@ -1112,7 +1114,7 @@ test("invalid sender, untethered, sealed, Dom blocked and wrong-Puppet commands 
 
 test("Position Lock blocks manual upper, lower and All Fours pathways and releases on clear/reset", async () => {
   const env = createEnv();
-  assert.equal(env.countHooks(), 6, "six owned hooks are installed once");
+  assert.equal(env.countHooks(), 7, "seven owned hooks are installed once");
   const locked = await env.set({
     upperPose: "Yoked", lowerPose: "Kneel", fullPose: null, lockEnabled: true
   }, 1, "op-lock");
@@ -1244,6 +1246,114 @@ test("locked changes are atomic, keep the other category locked and preserve the
   assert.equal(unlockUnavailable.result.upperPose, "BackBoxTie");
   assert.equal(unlockUnavailable.result.lowerPose, "Kneel");
   env.game.unavailablePoses.clear();
+  env.stop();
+});
+
+test("Position Lock blocks direct PoseSetActive routes, keeps hook chaining, and restores normal pose changes on unlock and Safeword", async () => {
+  const env = createEnv();
+  const locked = await env.set({
+    upperPose: "Yoked", lowerPose: "Kneel", fullPose: null, lockEnabled: true
+  }, 1, "op-direct-lock");
+  assert.equal(locked.status, "ok", JSON.stringify(locked.error));
+  assert.deepEqual(poseMap(env), { BodyUpper: "Yoked", BodyLower: "Kneel" });
+
+  const beforePoseCalls = env.poseCalls.length;
+  const beforeRefresh = env.refreshCalls.length;
+  const beforeSync = env.syncCalls.length;
+
+  // BCX-style pose commands, DialogSetPose and scripts call PoseSetActive(Player).
+  const direct = env.window.PoseSetActive(env.player, "OverTheHead");
+  assert.equal(direct, undefined, "direct player PoseSetActive is consumed while locked");
+  const forced = env.window.PoseSetActive(env.player, "AllFours", true);
+  assert.equal(forced, undefined, "forced direct player PoseSetActive is consumed while locked");
+  assert.deepEqual(poseMap(env), { BodyUpper: "Yoked", BodyLower: "Kneel" },
+    "the locked pose survives direct calls before execution");
+  assert.equal(env.poseCalls.length, beforePoseCalls,
+    "the underlying game pose function is not called for blocked player changes");
+  assert.equal(env.refreshCalls.length, beforeRefresh, "blocked pose calls trigger no refresh");
+  assert.equal(env.syncCalls.length, beforeSync, "blocked pose calls trigger no sync");
+
+  // Other characters stay untouched even while the Player is locked.
+  const other = { MemberNumber: 99, Name: "Other", IsPlayer() { return false; } };
+  env.window.PoseSetActive(other, "Kneel");
+  assert.equal(env.poseCalls.length, beforePoseCalls + 1,
+    "other characters pass through the player-targeted hook");
+  assert.deepEqual(poseMap(env), { BodyUpper: "Yoked", BodyLower: "Kneel" });
+
+  // A pre-existing higher-priority mod hook still chains, and our hook blocks
+  // before the game function; a lower-priority BCX-like hook is not reached
+  // while blocked, but runs normally after unlock.
+  let higherCalls = 0;
+  let lowerCalls = 0;
+  const removeHigher = env.window.PuppetClientModSDK.api.hookFunction(
+    "PoseSetActive", 200, (args, next) => {
+      higherCalls += 1;
+      return next(args);
+    });
+  const removeLower = env.window.PuppetClientModSDK.api.hookFunction(
+    "PoseSetActive", 50, (args, next) => {
+      lowerCalls += 1;
+      return next(args);
+    });
+  const chained = env.window.PoseSetActive(env.player, "BackBoxTie");
+  assert.equal(chained, undefined);
+  assert.equal(higherCalls, 1, "higher-priority existing hook is chained before ours");
+  assert.equal(lowerCalls, 0, "lower-priority hook never runs for a blocked pose");
+  assert.deepEqual(poseMap(env), { BodyUpper: "Yoked", BodyLower: "Kneel" });
+
+  // Disabling the lock restores the original direct action and hook chain.
+  const unlocked = await env.set({ lockEnabled: false }, 2, "op-direct-unlock");
+  assert.equal(unlocked.status, "ok");
+  env.window.PoseSetActive(env.player, "OverTheHead");
+  assert.equal(lowerCalls, 1, "lower-priority hook runs after unlock");
+  assert.equal(env.player.ActivePoseMapping.BodyUpper, "OverTheHead",
+    "direct pose change works again after unlocking");
+  assert.equal(env.player.ActivePoseMapping.BodyLower, "Kneel",
+    "individual direct pose change keeps the other category");
+
+  // Re-enabling the lock blocks the same direct route again.
+  const relocked = await env.set({ upperPose: "Yoked", lockEnabled: true }, 3, "op-direct-relock");
+  assert.equal(relocked.status, "ok", JSON.stringify(relocked.error));
+  const blockedAgain = env.window.PoseSetActive(env.player, "BackCuffs");
+  assert.equal(blockedAgain, undefined);
+  assert.equal(env.player.ActivePoseMapping.BodyUpper, "Yoked",
+    "re-enabled lock blocks direct player pose calls again");
+
+  // Safeword release must not be prevented by the new hook.
+  env.runHook("ChatRoomSafewordRevert", [], () => {
+    env.window.PoseSetActive(env.player, null);
+  });
+  assert.equal(env.player.ActivePoseMapping.BodyUpper, "BaseUpper",
+    "Safeword callback can restore the default pose");
+  assert.equal(env.player.ActivePoseMapping.BodyLower, "BaseLower");
+  const afterSafeword = await env.get();
+  assert.equal(afterSafeword.result.lockEnabled, false, "Safeword releases the lock");
+
+  // Cleanup removes the hook so the direct route works with no executor.
+  env.stop();
+  env.window.PoseSetActive(env.player, "Yoked");
+  assert.equal(env.player.ActivePoseMapping.BodyUpper, "Yoked",
+    "direct pose changes work after executor cleanup");
+  removeHigher();
+  removeLower();
+});
+
+test("Position Lock lets Bondage Club null pose resets pass through and reconciles the locked pose", async () => {
+  const env = createEnv();
+  const locked = await env.set({
+    upperPose: "Yoked", lowerPose: "Kneel", fullPose: null, lockEnabled: true
+  }, 1, "op-null-reset-lock");
+  assert.equal(locked.status, "ok", JSON.stringify(locked.error));
+  assert.deepEqual(poseMap(env), { BodyUpper: "Yoked", BodyLower: "Kneel" });
+
+  const before = env.poseCalls.length;
+  env.window.PoseSetActive(env.player, null);
+  const calls = env.poseCalls.slice(before);
+  assert.ok(calls.some(call => call.poseName === null),
+    "the native null reset requested by Bondage Club room/NPC events runs");
+  assert.ok(calls.length > 1, "reconciliation reapplies the locked pose after the reset");
+  assert.deepEqual(poseMap(env), { BodyUpper: "Yoked", BodyLower: "Kneel" },
+    "the lock pose is restored after a game-driven null reset");
   env.stop();
 });
 

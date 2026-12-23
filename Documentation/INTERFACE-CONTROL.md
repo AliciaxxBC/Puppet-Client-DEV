@@ -1,15 +1,15 @@
-# Interface Control (Task 36, app 0.28.0)
+# Interface Control (Task 36; reliability and visuals in Task 38, app 0.30.0)
 
 Interface Control is a lazy Puppet Client control (`interface-control`) that limits selected Bondage Club interface actions on the SUB side. It has three independent restrictions and one contextual sub-setting:
 
 | Control | Payload field | Default | Effect on the SUB |
 |---|---|---|---|
-| Block Leaving | `blockLeaving` | OFF | Prevents the normal room exit/door action and paints `#chat-room-menu-Exit` red while active. |
-| Block Wardrobe | `blockWardrobe` | OFF | Prevents opening or using the wardrobe and paints `#chat-room-menu-Dress` red while active. |
+| Block Leaving | `blockLeaving` | OFF | Prevents the normal room exit/door action and marks `#chat-room-menu-Exit` with the shared translucent pink/raspberry + purple blocked style while active. |
+| Block Wardrobe | `blockWardrobe` | OFF | Prevents opening or using the wardrobe and Change Clothes pathways and marks `#chat-room-menu-Dress` with the shared blocked style while active. |
 | Block Player Interaction | `blockPlayerInteraction` | OFF | Prevents selecting or opening interaction menus for other players. |
 | Also Block Self | `blockSelf` | OFF | Shown only when Block Player Interaction is ON. When ON, player-interaction pathways are also blocked for the SUB's own character. |
 
-The workspace appears in the Control tab catalogue as **Interface Control** and opens as its own lazy bundle (`control-interface-control`). Each card has its own toggle and status; Also Block Self is disclosed inside the Block Player Interaction card only when that card is ON. Changes apply immediately and use the existing control persistence and sync path. Leaving and Wardrobe share `Features/Interface-Control-Marker.js` (`PuppetClientInterfaceMarker.create`) for the owned red-button style node and data-attribute tag; it loads in `runtime-2` before the controllers.
+The workspace appears in the Control tab catalogue as **Interface Control** and opens as its own lazy bundle (`control-interface-control`). Each card has its own toggle and status; Also Block Self is disclosed inside the Block Player Interaction card only when that card is ON. Changes apply immediately and use the existing control persistence and sync path. Leaving and Wardrobe share `Features/Interface-Control-Marker.js` (`PuppetClientInterfaceMarker.create`) for the owned scoped style node and data-attribute tag; it loads in `runtime-2` before the controllers. The marker uses static 999px inset box-shadow layers (translucent raspberry/pink plus a purple tint), a 1px pale-pink inset ring and a soft glow scoped to `#buttonId[data-pc-interface-blocked="true"]`. It never overrides `background`/`background-image`, never uses `filter`, does not invert icons, adds no animations or transitions, and slightly strengthens the shadow on hover. Legacy `styleText` callers remain supported as a fallback.
 
 ## Commands and state
 
@@ -26,19 +26,23 @@ Hooks are installed only while the related restriction is active. All use the ex
 
 ### Block Leaving — `Features/Executors/Interface-Control-Leaving.js`
 
-- `ChatRoomCanLeave` (priority 100): returns `false` while blocked.
-- `ChatRoomAttemptLeave` (priority 100): defensive stop for the attempt helper.
-- `ChatRoomMenuPerformAction` (priority 100): stops the `Exit` action.
-- `ChatRoomTopMenuSync` (priority 0, after `next`): tags the current `#chat-room-menu-Exit` button with `data-pc-interface-blocked="true"` and one owned style node; cached to avoid repeated DOM work.
+- `ChatRoomCanLeave` (priority 100): returns `false` while blocked. BC's `ChatRoomProcessSlowLeave` inside `ChatRoomRun` also checks this function, so a pending slow leave is cancelled. BCX's priority-6 `ChatRoomCanLeave` hook chains cleanly: while unblocked this hook calls `next`, and while blocked it returns `false` before BCX's override runs.
+- `ChatRoomAttemptLeave` (priority 100): stops the direct attempt helper, including the Shift+Escape keybinding path.
+- `ChatRoomMenuPerformAction` (priority 100): stops the `Exit` action from the room menu.
+- `ChatRoomTopMenuSync` (priority 0, after `next`): marks the current `#chat-room-menu-Exit` button with `data-pc-interface-blocked="true"` and one owned style node; the marker is cached and re-applied after every menu rebuild without repeated DOM queries while attached.
 - Does not hook `ChatRoomLeave`: server-driven exits, kicks, Safeword relocation and BCX forced transitions must still work.
 
 ### Block Wardrobe — `Features/Executors/Interface-Control-Wardrobe.js`
 
+- `Player.CanChangeClothesOn` (priority 100): returns `false` for the SUB only, so native Change Clothes checks and BCX-style guards see the restriction.
+- `ChatRoomMenuPerformAction` (priority 100): stops the `Dress` (Change Clothes) room-menu action.
 - `ChatRoomOpenWardrobeScreen` (priority 100): stops opening the wardrobe screen.
-- `CharacterAppearanceWardrobeLoad`, `WardrobeOpenCharacter`, `WardrobeLoad` (priority 100): block alternative wardrobe entry/load paths.
-- `WardrobeRun` (priority 100): if the wardrobe is already open, calls `WardrobeExit()` and stops the frame.
-- `ChatRoomTopMenuSync` (priority 0, after `next`): tags `#chat-room-menu-Dress` red with one owned style node. `syncButton()` skips DOM queries while its tracked button and style remain attached and tagged.
-- Does not hook `Player.CanChangeClothesOn` and does not block unrelated inventory, character or appearance controls.
+- `ChatRoomAppearanceLoadCharacter` and `CharacterAppearanceLoadCharacter` (priority 100, self only): block loading the SUB's appearance editor.
+- `CharacterAppearanceWardrobeLoad`, `WardrobeOpenCharacter`, `WardrobeLoad` (priority 100): block alternative wardrobe entry/load paths; `WardrobeOpenCharacter` and `WardrobeLoad` return a resolved promise to async callers.
+- `WardrobeRun` (priority 100): if the wardrobe is already open, calls `WardrobeExit()` (up to three bounded times while still in Wardrobe so a preview overlay is dismissed first), then closes a self `Appearance` editor if `Wardrobe.returnScreen` is `Appearance`, and stops the frame.
+- `CharacterAppearanceReady` (priority 100, self only): cancels an already-open editor commit and calls `CharacterAppearanceExit` for the SUB; enabling the restriction also closes an already-open self Appearance editor through `CharacterAppearanceExit`.
+- `ChatRoomTopMenuSync` (priority 0, after `next`): marks `#chat-room-menu-Dress` through the shared marker. `syncButton()` skips DOM queries while its tracked button and style remain attached and tagged.
+- Other players' characters, appearances and unrelated inventory, character or appearance controls are not hooked.
 
 ### Block Player Interaction — `Features/Executors/Interface-Control-Interaction.js`
 
@@ -53,14 +57,14 @@ Hooks are installed only while the related restriction is active. All use the ex
 ## Cleanup and compatibility
 
 - When a restriction is disabled, its hooks are disposed. With all restrictions OFF no Interface Control hook, observer, timer or style node remains.
-- The red button tags use owned style nodes and data attributes; original BC button styling is never overwritten. Blocking is enforced at action hooks, not only by colour.
-- BCX overlaps on `ChatRoomCanLeave` and `ChatRoomCharacterViewClickCharacter`; Interface Control hooks run at priority 100 and call `next` while unblocked, so unblocked behaviour remains compatible.
+- The blocked button markers use owned style nodes, scoped selectors and data attributes; original BC button backgrounds, background images and icons are never overwritten. Blocking is enforced at real action hooks, not only by colour.
+- BCX overlaps on `ChatRoomCanLeave`, `ChatRoomCharacterViewClickCharacter` and wardrobe/Change Clothes routes such as `Player.CanChangeClothesOn`; Interface Control hooks run at priority 100 and call `next` while unblocked, so unblocked BCX and BC behaviour chains normally. BC/BCX source was inspected read-only for hook names and paths; no code was copied.
 - Existing Puppet Client controls and visual effects are independent; no shared chokepoint other than Control-State, Puppet-Core `effectiveEnabled`, Activity-Log labels, catalogue metadata and bundle order changed.
 
 ## Performance
 
-- Idle (all OFF): 0 installed hooks, 0 observers, 0 timers, 0 polling, 0 network traffic.
-- Fully ON: at most 15 hooks (4 Leaving, 6 Wardrobe, 5 Interaction), one style node per visible blocked button and no continuous hidden messages. State changes use the existing control command transport only, so traffic occurs only when a setting changes or on the existing sync/reconnect path.
+- Idle (all OFF): 0 installed hooks, 0 observers, 0 timers, 0 polling, 0 network traffic, 0 style nodes.
+- Fully ON: at most 20 hooks (4 Leaving, 11 Wardrobe, 5 Interaction), one style node per visible blocked button and no continuous hidden messages. The shared marker adds no observers, timers, animations, transitions, filters, background overrides or network traffic. State changes use the existing control command transport only, so traffic occurs only when a setting changes or on the existing sync/reconnect path.
 
 ## Known limitations
 
@@ -68,11 +72,12 @@ Hooks are installed only while the related restriction is active. All use the ex
 - Map-view character clicks are stopped at `ChatRoomFocusCharacter`, not at `ChatRoomMapViewClick`. The map view can still update its focus highlight or handle thermometer/teleport-pad UI before the blocked focus call; no character dialog or profile opens.
 - Also Block Self blocks the SUB's own click, focus, profile and character context-menu pathways, but the SUB's own appearance editor loading (`ChatRoomAppearanceLoadCharacter` for self) stays under Block Wardrobe so the two restrictions remain independent.
 - An already-open character dialog/information sheet stays usable until it is closed; new opening pathways are blocked while Block Player Interaction is active.
-- In the Appearance screen, the wardrobe entry is blocked by the underlying hooks but only the chat-room Dress button is recoloured red.
+- In the Appearance screen, the wardrobe entry and commit are blocked by the underlying hooks; only the chat-room Dress button gets the shared blocked marker.
 - The `ContextualMenu.show` and other Mod SDK hook names were verified in source and mocked tests; live Bondage Club runtime was not tested.
 - With Also Block Self ON, self-targeting pathways are blocked too, including `ChatRoomFocusCharacter` self shortcuts such as expression shortcuts.
-- Enabling Block Wardrobe while already inside the wardrobe closes it on the next `WardrobeRun`; a preview overlay may need one more call.
+- Enabling Block Wardrobe while already inside the wardrobe dismisses an open preview overlay and then leaves the wardrobe screen within the same hook/enable pass (bounded `WardrobeExit` calls); when `Wardrobe.returnScreen` is `Appearance`, the self Appearance editor is closed immediately with `CharacterAppearanceExit`. If another pathway re-enters the blocked wardrobe, `WardrobeRun` repeats the cleanup.
+- Forced/server-driven exits through `ChatRoomLeave` and other players' appearance/wardrobe actions are not blocked by design.
 
 ## Verification boundary
 
-Node VM/mocked tests in `Tests/InterfaceControl.test.js`, `Tests/InterfaceControlUI.test.js`, `Tests/InterfaceLeaving.test.js`, `Tests/InterfaceWardrobe.test.js`, `Tests/InterfaceInteraction.test.js` and `Tests/InterfacePerformance.test.js` cover model validation, hooks, red-tag style insertion/removal, self identity, Also Block Self, rollback, cleanup, UI state/payloads and build wiring. Build and full test suite pass. Live Bondage Club behaviour (real door/Wardrobe buttons, real click paths, BCX/BC+ coexistence, reconnect and visual review in a browser) is **NOT TESTED**.
+Node VM/mocked tests in `Tests/InterfaceControl.test.js`, `Tests/InterfaceControlUI.test.js`, `Tests/InterfaceLeaving.test.js`, `Tests/InterfaceWardrobe.test.js`, `Tests/InterfaceInteraction.test.js`, `Tests/InterfacePerformance.test.js`, `Tests/LeavingBlockingReliability.test.js`, `Tests/BlockingReliabilityQA.test.js`, `Tests/BlockedIndicatorVisuals.test.js` and `Tests/BlockedIndicatorVisualQA.test.js` cover model validation, 20-hook lifecycle, real BC/BCX-style hook chains, slow-leave cancellation, self-only wardrobe/appearance blocking, shared blocked marker CSS/lifecycle, self identity, Also Block Self, rollback, cleanup, UI state/payloads and build wiring. Build and full test suite pass. Live Bondage Club behaviour (real door/Wardrobe buttons, real click paths, BCX/BC+ coexistence, reconnect and visual review in a browser) is **NOT TESTED**.

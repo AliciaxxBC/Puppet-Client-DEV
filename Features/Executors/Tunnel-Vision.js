@@ -2,7 +2,8 @@
  * with a dark mask and a reusable Focus Blur backdrop layer. Fixed,
  * cursor-following, offset and dynamic modes share the exact plan used by the
  * Puppeteer preview. Pointer events are passive and only observed in cursor
- * mode; the layers never receive clicks.
+ * mode; they coalesce to the latest position and at most one animation frame.
+ * The layers never receive clicks.
  */
 (() => {
   "use strict";
@@ -142,21 +143,51 @@
       let targetFocus = { x: 0, y: 0 };
       let focusReady = false;
       let cursorMoving = false;
-      let pointerClient = null;
+      let pointerClientX = 0;
+      let pointerClientY = 0;
+      let hasPointerClient = false;
+      let pointerPending = false;
       let pointerAttached = false;
       let pointerHandler = null;
       let lagTimer = null;
-      let pendingCursor = null;
       let enterTimer = null;
       let exitTimer = null;
       let resizeTimer = null;
       let frameRequest = null;
       let lastFrameTime = 0;
       let lastApplyTime = 0;
+      let lastPlanAnimated = false;
+      let maskStyle = null;
+      let blurStyle = null;
+      let viewWidth = 1280;
+      let viewHeight = 720;
       let listenersAttached = false;
       let mediaQuery = null;
       let mediaUsesListener = false;
       let reducedMotion = false;
+
+      // Write only changed style properties. Plans usually keep most values
+      // identical between frames; skipping equal writes avoids redundant
+      // CSSOM work without changing the rendered result.
+      function applyStyleValues(node, cache, values) {
+        if (!node || !node.style || !values) return cache;
+        const next = cache || Object.create(null);
+        for (const key of Object.keys(values)) {
+          const value = values[key];
+          if (next[key] !== value) {
+            next[key] = value;
+            try { node.style[key] = value; } catch {}
+          }
+        }
+        return next;
+      }
+
+      function readViewport() {
+        const width = Number(ROOT.innerWidth);
+        const height = Number(ROOT.innerHeight);
+        viewWidth = Number.isFinite(width) && width > 0 ? width : 1280;
+        viewHeight = Number.isFinite(height) && height > 0 ? height : 720;
+      }
 
       // ---- Focus helpers ------------------------------------------------
       function clampFocus(point, width, height) {
@@ -167,18 +198,21 @@
       }
 
       function updateFixedFocus() {
-        const { width, height } = viewport();
-        const focus = SHARED.tunnelVisionFixedFocus(state, width, height);
-        const next = clampFocus(focus, width, height);
-        currentFocus = next;
-        targetFocus = { ...next };
+        readViewport();
+        const focus = SHARED.tunnelVisionFixedFocus(state, viewWidth, viewHeight);
+        currentFocus.x = clamp(focus && focus.x, 0, viewWidth);
+        currentFocus.y = clamp(focus && focus.y, 0, viewHeight);
+        targetFocus.x = currentFocus.x;
+        targetFocus.y = currentFocus.y;
         focusReady = true;
       }
 
       function resetCursorFocus() {
-        const { width, height } = viewport();
-        currentFocus = { x: width / 2, y: height / 2 };
-        targetFocus = { ...currentFocus };
+        readViewport();
+        currentFocus.x = viewWidth / 2;
+        currentFocus.y = viewHeight / 2;
+        targetFocus.x = currentFocus.x;
+        targetFocus.y = currentFocus.y;
         focusReady = true;
         cursorMoving = false;
       }
@@ -186,7 +220,6 @@
       function clearLag() {
         if (lagTimer !== null && clearTimer) clearTimer(lagTimer);
         lagTimer = null;
-        pendingCursor = null;
       }
 
       // ---- Root/mask lifecycle ------------------------------------------
@@ -304,9 +337,17 @@
         blurLayer = null;
         focusReady = false;
         cursorMoving = false;
-        pointerClient = null;
-        currentFocus = { x: 0, y: 0 };
-        targetFocus = { x: 0, y: 0 };
+        hasPointerClient = false;
+        pointerClientX = 0;
+        pointerClientY = 0;
+        pointerPending = false;
+        lastPlanAnimated = false;
+        maskStyle = null;
+        blurStyle = null;
+        currentFocus.x = 0;
+        currentFocus.y = 0;
+        targetFocus.x = 0;
+        targetFocus.y = 0;
       }
 
       function beginExit(transitionMs) {
@@ -314,6 +355,9 @@
         detachPointer();
         detachListeners();
         stopFrame();
+        pointerPending = false;
+        cursorMoving = false;
+        lastPlanAnimated = false;
         if (enterTimer !== null && clearTimer) clearTimer(enterTimer);
         enterTimer = null;
         if (exitTimer !== null && clearTimer) clearTimer(exitTimer);
@@ -347,51 +391,72 @@
         pointerHandler = null;
       }
 
+      function requestTick() {
+        if (closed || !state.enabled || !root) {
+          stopFrame();
+          return;
+        }
+        if (doc && doc.visibilityState === "hidden") return;
+        if (frameRequest !== null) return;
+        lastFrameTime = 0;
+        lastApplyTime = 0;
+        frameRequest = scheduleFrame(frameTick);
+      }
+
+      function onLagTimer() {
+        lagTimer = null;
+        if (closed || !state.enabled || state.mode !== "cursor" || !hasPointerClient) return;
+        pointerPending = true;
+        requestTick();
+      }
+
       function onPointerMove(event) {
         if (closed || !state.enabled || state.mode !== "cursor" || !event) return;
-        const { width, height } = viewport();
         const clientX = Number(event.clientX);
         const clientY = Number(event.clientY);
         if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
-        pointerClient = { x: clientX, y: clientY };
-        const rawTarget = typeof SHARED.tunnelVisionCursorTarget === "function"
-          ? SHARED.tunnelVisionCursorTarget(state, width, height, clientX, clientY)
-          : {
-              x: width / 2 + (clientX - width / 2) * (state.sensitivity / 100),
-              y: height / 2 + (clientY - height / 2) * (state.sensitivity / 100)
-            };
-        const target = clampFocus(rawTarget, width, height);
+        pointerClientX = clientX;
+        pointerClientY = clientY;
+        hasPointerClient = true;
+        if (doc && doc.visibilityState === "hidden") {
+          // Record only the latest position while hidden; no target work,
+          // timer or frame runs until the document is visible again.
+          pointerPending = true;
+          return;
+        }
         const lag = clamp(Number(state.lag) || 0, 0, 300);
         if (lag > 0 && setTimer) {
-          pendingCursor = target;
-          if (lagTimer !== null && clearTimer) clearTimer(lagTimer);
-          lagTimer = setTimer(() => {
-            lagTimer = null;
-            if (closed || !state.enabled || state.mode !== "cursor") {
-              pendingCursor = null;
-              return;
-            }
-            applyCursorTarget(pendingCursor || target);
-            pendingCursor = null;
-          }, lag);
+          // Throttle to one pending timer; the latest pointer position is read
+          // when it fires so rapid movement never stacks timers or work.
+          if (lagTimer === null) lagTimer = setTimer(onLagTimer, lag);
           return;
         }
-        applyCursorTarget(target);
+        pointerPending = true;
+        requestTick();
       }
 
-      function applyCursorTarget(target) {
-        if (closed || !state.enabled || state.mode !== "cursor" || !root) return;
-        const next = clampFocus(target, viewport().width, viewport().height);
-        targetFocus = next;
+      // Convert the latest coalesced pointer position into the focus target.
+      // Runs at most once per frame, never per pointer event.
+      function applyPointerTarget() {
+        pointerPending = false;
+        if (!hasPointerClient) return false;
+        readViewport();
+        const rawTarget = typeof SHARED.tunnelVisionCursorTarget === "function"
+          ? SHARED.tunnelVisionCursorTarget(state, viewWidth, viewHeight, pointerClientX, pointerClientY)
+          : {
+              x: viewWidth / 2 + (pointerClientX - viewWidth / 2) * (state.sensitivity / 100),
+              y: viewHeight / 2 + (pointerClientY - viewHeight / 2) * (state.sensitivity / 100)
+            };
+        targetFocus.x = clamp(rawTarget && rawTarget.x, 0, viewWidth);
+        targetFocus.y = clamp(rawTarget && rawTarget.y, 0, viewHeight);
         if (reducedMotion || !(Number(state.smoothing) > 0)) {
-          currentFocus = { ...next };
+          currentFocus.x = targetFocus.x;
+          currentFocus.y = targetFocus.y;
           cursorMoving = false;
-          render();
-          ensureTick();
-          return;
+        } else {
+          cursorMoving = true;
         }
-        cursorMoving = true;
-        ensureTick();
+        return true;
       }
 
       function syncPointer() {
@@ -415,15 +480,15 @@
       function stepCursor(dtMs) {
         if (!cursorMoving) return false;
         const alpha = smoothingAlpha(state.smoothing, dtMs);
-        currentFocus = {
-          x: currentFocus.x + (targetFocus.x - currentFocus.x) * alpha,
-          y: currentFocus.y + (targetFocus.y - currentFocus.y) * alpha
-        };
-        const dx = Math.abs(targetFocus.x - currentFocus.x);
-        const dy = Math.abs(targetFocus.y - currentFocus.y);
-        if (dx < 0.25 && dy < 0.25) {
-          currentFocus = { ...targetFocus };
+        const nextX = currentFocus.x + (targetFocus.x - currentFocus.x) * alpha;
+        const nextY = currentFocus.y + (targetFocus.y - currentFocus.y) * alpha;
+        if (Math.abs(targetFocus.x - nextX) < 0.25 && Math.abs(targetFocus.y - nextY) < 0.25) {
+          currentFocus.x = targetFocus.x;
+          currentFocus.y = targetFocus.y;
           cursorMoving = false;
+        } else {
+          currentFocus.x = nextX;
+          currentFocus.y = nextY;
         }
         return true;
       }
@@ -431,44 +496,30 @@
       // ---- Rendering ----------------------------------------------------
       function render() {
         if (closed || !state.enabled || !root || !mask) return null;
-        const { width, height } = viewport();
+        readViewport();
         if (state.mode === "cursor") {
           if (!focusReady) resetCursorFocus();
-          currentFocus = clampFocus(currentFocus, width, height);
-          targetFocus = clampFocus(targetFocus, width, height);
+          currentFocus.x = clamp(currentFocus.x, 0, viewWidth);
+          currentFocus.y = clamp(currentFocus.y, 0, viewHeight);
+          targetFocus.x = clamp(targetFocus.x, 0, viewWidth);
+          targetFocus.y = clamp(targetFocus.y, 0, viewHeight);
         } else if (!focusReady || state.mode !== "cursor") {
           updateFixedFocus();
         }
         const plan = SHARED.tunnelVisionPlan(
-          state, width, height, now(),
-          { x: currentFocus.x, y: currentFocus.y },
+          state, viewWidth, viewHeight, now(),
+          currentFocus,
           { reducedMotion }
         );
+        lastPlanAnimated = !!(plan && plan.animated);
         if (!plan || !plan.active) {
-          if (mask) mask.style.display = "none";
-          if (blurLayer) blurLayer.style.display = "none";
+          if (mask) maskStyle = applyStyleValues(mask, maskStyle, { display: "none" });
+          if (blurLayer) blurStyle = applyStyleValues(blurLayer, blurStyle, { display: "none" });
           return plan || null;
         }
-        Object.assign(mask.style, plan.style);
-        lockPointerEvents(mask);
-        if (blurLayer) {
-          Object.assign(blurLayer.style, plan.blurStyle);
-          lockPointerEvents(blurLayer);
-        }
-        lockPointerEvents(root);
+        maskStyle = applyStyleValues(mask, maskStyle, plan.style);
+        if (blurLayer) blurStyle = applyStyleValues(blurLayer, blurStyle, plan.blurStyle);
         return plan;
-      }
-
-      function planNeedsLoop() {
-        if (closed || !state.enabled || !root || reducedMotion) return false;
-        if (state.mode === "cursor" && cursorMoving) return true;
-        const { width, height } = viewport();
-        const probe = SHARED.tunnelVisionPlan(
-          state, width, height, now(),
-          { x: currentFocus.x, y: currentFocus.y },
-          { reducedMotion }
-        );
-        return !!(probe && probe.animated);
       }
 
       function ensureTick() {
@@ -476,9 +527,15 @@
           stopFrame();
           return;
         }
-        const needed = planNeedsLoop();
+        if (doc && doc.visibilityState === "hidden") {
+          stopFrame();
+          return;
+        }
+        const cursorNeeded = state.mode === "cursor" && (pointerPending || cursorMoving);
+        const needed = cursorNeeded || (!reducedMotion && lastPlanAnimated);
         if (needed && frameRequest === null) {
           lastFrameTime = 0;
+          lastApplyTime = 0;
           frameRequest = scheduleFrame(frameTick);
         } else if (!needed && frameRequest !== null) {
           stopFrame();
@@ -489,11 +546,13 @@
         frameRequest = null;
         if (closed || !state.enabled || !root) return;
         if (doc && doc.visibilityState === "hidden") return;
+        const hadPointer = pointerPending;
+        if (hadPointer) applyPointerTarget();
         const current = Number.isFinite(timestamp) ? timestamp : now();
         const dt = lastFrameTime > 0
           ? clamp(current - lastFrameTime, 1, 200) : 16;
-        const interval = (state.mode === "cursor" && cursorMoving)
-          ? 0 : FRAME_INTERVAL_MS;
+        const immediate = hadPointer || (state.mode === "cursor" && cursorMoving);
+        const interval = immediate ? 0 : FRAME_INTERVAL_MS;
         if (interval > 0 && lastApplyTime > 0 &&
             current - lastApplyTime < interval) {
           frameRequest = scheduleFrame(frameTick);
@@ -505,7 +564,15 @@
           stepCursor(dt);
         }
         render();
-        ensureTick();
+        const needMore = !reducedMotion && (
+          (state.mode === "cursor" && cursorMoving) || lastPlanAnimated
+        );
+        if (needMore) {
+          frameRequest = scheduleFrame(frameTick);
+        } else {
+          lastFrameTime = 0;
+          lastApplyTime = 0;
+        }
       }
 
       // ---- Listeners ----------------------------------------------------
@@ -534,22 +601,26 @@
           updateFixedFocus();
           return;
         }
-        if (pointerClient) {
+        if (hasPointerClient) {
           const next = typeof SHARED.tunnelVisionCursorTarget === "function"
             ? SHARED.tunnelVisionCursorTarget(state, width, height,
-                pointerClient.x, pointerClient.y)
+                pointerClientX, pointerClientY)
             : { x: width / 2, y: height / 2 };
-          targetFocus = clampFocus(next, width, height);
+          targetFocus.x = clamp(next && next.x, 0, width);
+          targetFocus.y = clamp(next && next.y, 0, height);
           if (reducedMotion || !(Number(state.smoothing) > 0)) {
-            currentFocus = { ...targetFocus };
+            currentFocus.x = targetFocus.x;
+            currentFocus.y = targetFocus.y;
             cursorMoving = false;
           } else {
             cursorMoving = Math.abs(targetFocus.x - currentFocus.x) >= 0.25 ||
               Math.abs(targetFocus.y - currentFocus.y) >= 0.25;
           }
         } else {
-          currentFocus = clampFocus(currentFocus, width, height);
-          targetFocus = clampFocus(targetFocus, width, height);
+          currentFocus.x = clamp(currentFocus.x, 0, width);
+          currentFocus.y = clamp(currentFocus.y, 0, height);
+          targetFocus.x = clamp(targetFocus.x, 0, width);
+          targetFocus.y = clamp(targetFocus.y, 0, height);
         }
       }
 
@@ -559,6 +630,7 @@
           stopFrame();
           return;
         }
+        if (pointerPending) applyPointerTarget();
         render();
         ensureTick();
       }
@@ -571,7 +643,8 @@
         if (reducedMotion) {
           clearLag();
           if (state.mode === "cursor" && pointerAttached) {
-            currentFocus = { ...targetFocus };
+            currentFocus.x = targetFocus.x;
+            currentFocus.y = targetFocus.y;
             cursorMoving = false;
           }
           stopFrame();
@@ -657,6 +730,7 @@
         else try { root.style.opacity = "1"; } catch {}
         if (state.mode !== previousMode || !focusReady) {
           clearLag();
+          pointerPending = false;
           cursorMoving = false;
           if (state.mode === "cursor") resetCursorFocus();
           else updateFixedFocus();

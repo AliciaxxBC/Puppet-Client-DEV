@@ -1,8 +1,8 @@
 {
   "manifestVersion": 2,
   "channel": "main",
-  "version": "0.29.0",
-  "buildId": "61bc82706440ce3e",
+  "version": "0.30.0",
+  "buildId": "35c468a777d44233",
   "minLoaderVersion": "0.22.0",
   "runtimeContract": 1,
   "protocolVersion": "PUPPET/1",
@@ -16,14 +16,14 @@
     {
       "order": 2,
       "path": "dist/Puppet-Client.runtime-1.js",
-      "bytes": 238026,
-      "sha256": "7cb1354c41f7fa047083853e6efc0f000eb3c56a71c3b2860b27b26831e72cda"
+      "bytes": 239945,
+      "sha256": "7b20a371ee9c3d9da79189b367a4c04df27a6dfc1e4b98a845ae4acd5f8072ac"
     },
     {
       "order": 3,
       "path": "dist/Puppet-Client.runtime-2.js",
-      "bytes": 529204,
-      "sha256": "ad536e198984630374a883f8e34248d738309eac1c649ddbf20f8b1474c1dab9"
+      "bytes": 533151,
+      "sha256": "d5491b0fdeedf5825260c706484faa37848303a358d123e66726cfbbfa16ed63"
     },
     {
       "order": 4,
@@ -64,8 +64,8 @@
     {
       "order": 10,
       "path": "dist/Puppet-Client.control-tunnel-vision.js",
-      "bytes": 23765,
-      "sha256": "d028b3e7967bc83da9ef138d7527aef451b1dd923b0b4bdb6545b78bbf42df40"
+      "bytes": 25251,
+      "sha256": "b93affc90e9d572c88302a1cd8e398a98df3ff98c57cd713c535fee9e3be7a5a"
     },
     {
       "order": 11,
@@ -82,8 +82,8 @@
     {
       "order": 13,
       "path": "dist/Puppet-Client.control-text-pulses.js",
-      "bytes": 38202,
-      "sha256": "5a4ae2e586f5676deb2f616c8941e75e063094fd1ac0fb48beeb1e810570eb56"
+      "bytes": 40220,
+      "sha256": "316a379897421d1fa2be5097d51334a0d0e4f6a164db6d9197f69d978340a557"
     },
     {
       "order": 14,
@@ -106,8 +106,8 @@
     {
       "order": 17,
       "path": "dist/Puppet-Client.control-orgasm-controller.js",
-      "bytes": 49198,
-      "sha256": "045a223dff5e1aa83159fbe4669b7933365d42edb1597bbad2f67950bcbfda59"
+      "bytes": 49399,
+      "sha256": "7690c9101c4404d0d58d4287ef14ec57c916e8ccbc3d17ffe7b9e861230d38b4"
     },
     {
       "order": 18,
@@ -118,8 +118,8 @@
     {
       "order": 19,
       "path": "dist/Puppet-Client.control-interface-control.js",
-      "bytes": 14903,
-      "sha256": "6a1b220b4a571c2edd25a3fab3af485a4df8b624e89d844de00c7638c15e888d"
+      "bytes": 14957,
+      "sha256": "23ba6b1714c5626fadeccbf050f7451c4dba2312cef689d9f2fa7be16eecbe01"
     }
   ],
   "assets": [

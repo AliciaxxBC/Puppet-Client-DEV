@@ -217,9 +217,13 @@
       if (typeof opts.onChange === "function") opts.onChange(input.checked === true);
     });
     appendAll(row, copy, input);
-    function setDisabled(disabled) {
-      input.disabled = disabled === true;
-      setData(row, "disabled", disabled === true);
+    let disabled = false;
+    function setDisabled(next) {
+      const value = next === true;
+      if (value === disabled && row.dataset && row.dataset.disabled === String(value)) return;
+      disabled = value;
+      if (input.disabled !== value) input.disabled = value;
+      if (!row.dataset || row.dataset.disabled !== String(value)) setData(row, "disabled", value);
     }
     return { row, input, setDisabled };
   }
@@ -278,10 +282,14 @@
     appendAll(wrap, head, range);
 
     function paint(forceNumber) {
-      range.value = String(current);
+      const rangeText = String(current);
+      if (String(range.value) !== rangeText) range.value = rangeText;
       const doc = getDocument();
       const editingNumber = !forceNumber && doc && doc.activeElement === number;
-      if (!editingNumber) number.value = format(current);
+      if (!editingNumber) {
+        const numberText = format(current);
+        if (String(number.value) !== numberText) number.value = numberText;
+      }
     }
 
     function emitInput(value) {
@@ -312,7 +320,7 @@
       const next = normalise(number.value);
       if (next === null) return;
       current = next;
-      range.value = String(current);
+      if (String(range.value) !== String(current)) range.value = String(current);
       emitInput(current);
     });
     on(number, "change", () => {
@@ -333,17 +341,21 @@
 
     function set(value) {
       const next = normalise(value);
-      if (next !== null) {
+      if (next !== null && next !== current) {
         current = next;
         paint(false);
       }
       return current;
     }
 
-    function setDisabled(disabled) {
-      range.disabled = disabled === true;
-      number.disabled = disabled === true;
-      setData(wrap, "disabled", disabled === true);
+    let disabled = false;
+    function setDisabled(next) {
+      const value = next === true;
+      if (value === disabled && wrap.dataset && wrap.dataset.disabled === String(value)) return;
+      disabled = value;
+      if (range.disabled !== value) range.disabled = value;
+      if (number.disabled !== value) number.disabled = value;
+      if (!wrap.dataset || wrap.dataset.disabled !== String(value)) setData(wrap, "disabled", value);
     }
 
     return { wrap, range, number, set, setDisabled };
@@ -383,16 +395,22 @@
     }
 
     function set(value) {
+      if (value === current) return;
       current = value;
       for (const entry of buttons) {
-        setAttr(entry.button, "aria-pressed", entry.value === current ? "true" : "false");
+        const pressed = entry.value === current ? "true" : "false";
+        if (typeof entry.button.getAttribute === "function" &&
+            entry.button.getAttribute("aria-pressed") === pressed) continue;
+        setAttr(entry.button, "aria-pressed", pressed);
       }
     }
 
     function setDisabled(next) {
-      disabled = next === true;
-      for (const entry of buttons) entry.button.disabled = disabled;
-      setData(wrap, "disabled", disabled);
+      const value = next === true;
+      if (value === disabled && wrap.dataset && wrap.dataset.disabled === String(value)) return;
+      disabled = value;
+      for (const entry of buttons) if (entry.button.disabled !== value) entry.button.disabled = value;
+      if (!wrap.dataset || wrap.dataset.disabled !== String(value)) setData(wrap, "disabled", value);
     }
 
     return { wrap, group, buttons, set, setDisabled };
@@ -421,12 +439,18 @@
     appendAll(wrap, node);
 
     function set(value) {
-      if (value !== undefined) node.value = String(value);
+      if (value === undefined) return;
+      const next = String(value);
+      if (node.value !== next) node.value = next;
     }
 
-    function setDisabled(disabled) {
-      node.disabled = disabled === true;
-      setData(wrap, "disabled", disabled === true);
+    let disabled = false;
+    function setDisabled(next) {
+      const value = next === true;
+      if (value === disabled && wrap.dataset && wrap.dataset.disabled === String(value)) return;
+      disabled = value;
+      if (node.disabled !== value) node.disabled = value;
+      if (!wrap.dataset || wrap.dataset.disabled !== String(value)) setData(wrap, "disabled", value);
     }
 
     return { wrap, select: node, set, setDisabled };
@@ -514,7 +538,7 @@
       const next = text == null ? "" : String(text);
       if (node.textContent !== next) node.textContent = next;
       const nextTone = tone === "error" || tone === "pending" ? tone : "neutral";
-      setData(node, "tone", nextTone);
+      if (!node.dataset || node.dataset.tone !== nextTone) setData(node, "tone", nextTone);
     }
     return { node, set };
   }
