@@ -152,6 +152,7 @@ Panel and bubble position cleaning/clamping stay unchanged.
 | `orgasm-controller` | Custom window: Orgasm lock toggle, Auto timer toggle and Approval segmented control (None / Ask Puppet / Puppet Asks); one-shot `orgasmController.get`, capability-aware disabled states and busy state while a change is unconfirmed. | `orgasmController.set`, `orgasmController.get` |
 | `position-controller` | Custom window: Position lock toggle, Upper body select, Lower body select and All Fours button; one-shot `positionController.get`, capability/availability-aware disabled states and busy state. | `positionController.set`, `positionController.get` |
 | `interface-control` | Block Leaving, Block Wardrobe, Block Player Interaction toggles and contextual Also Block Self toggle shown only while Block Player Interaction is on. | `interface-control.set` |
+| `perception` | Clothing Changes, Restraint Changes and Both toggles. Both is derived from the two independent options (on only while both are on); toggling Both sets both together; turning one option off turns Both off without releasing the other. | `perception.set` |
 
 Coverage notes:
 
@@ -169,9 +170,9 @@ Coverage notes:
 
 ## Compatibility and performance
 
-- Manifest v2, lazy per-control bundles, SHA-256 verification, 19 bundles,
+- Manifest v2, lazy per-control bundles, SHA-256 verification, 20 bundles,
   loader 0.23.0, `minLoaderVersion` 0.22.0 and runtime contract/protocol
-  versions are unchanged. The Task 37 app version was 0.29.0; Task 38 moved the app to 0.30.0 (build `35c468a777d44233`) with the same 19-bundle layout.
+  versions are unchanged. The Task 37 app version was 0.29.0; Task 38 moved the app to 0.30.0 (build `35c468a777d44233`) with the same 19-bundle layout; Task 42 adds Perception and moves the app to 0.31.0 (build `085bc0c1602b567f`) with 20 bundles (runtime-2 562,831 bytes, lazy `control-perception` 14,195 bytes). Perception's mini uses the existing pin/drag/persist/unpin/open-full infrastructure and shares state through `PuppetClientMiniShared` with no new pinning implementation.
 - No runtime dependencies were added. Existing feature commands, payload
   validation, Puppet executors, control records, layers and UI identity stay
   intact.

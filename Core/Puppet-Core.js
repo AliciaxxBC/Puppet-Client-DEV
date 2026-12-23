@@ -139,6 +139,7 @@
         return data.blockLeaving === true || data.blockWardrobe === true ||
           data.blockPlayerInteraction === true;
       }
+      if (controlId === "perception") return data.clothing === true || data.restraints === true;
       // Type, Words and future controls are active whenever their set command
       // applies valid settings.
       return action === "set";

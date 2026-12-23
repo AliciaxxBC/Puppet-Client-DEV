@@ -289,7 +289,8 @@
       ["text-pulses", "Text Pulses"],
       ["type", "Type"],
       ["words", "Words"],
-      ["interface-control", "Interface Control"]
+      ["interface-control", "Interface Control"],
+      ["perception", "Perception"]
     ]) {
       if (key === prefix || key.startsWith(prefix + ".") || key.startsWith(prefix + "-")) return label;
     }

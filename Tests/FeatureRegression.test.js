@@ -24,7 +24,8 @@ const EXECUTORS = [
   ["Features/Executors/Speech-Controls.js", "speech-controls"],
   ["Features/Executors/Text-Overlay.js", "text-overlay"],
   ["Features/Executors/Position-Controller.js", "position-controller"],
-  ["Features/Executors/Interface-Control.js", "interface-control"]
+  ["Features/Executors/Interface-Control.js", "interface-control"],
+  ["Features/Executors/Perception.js", "perception"]
 ];
 
 const CONTROLS = [
@@ -41,7 +42,8 @@ const CONTROLS = [
   ["Features/Controls/Speech-Controls.js", "speech-controls", "Speech Controls"],
   ["Features/Controls/Text-Overlay.js", "text-overlay", "Text Overlay"],
   ["Features/Controls/Position-Controller.js", "position-controller", "Position Controller"],
-  ["Features/Controls/Interface-Control.js", "interface-control", "Interface Control"]
+  ["Features/Controls/Interface-Control.js", "interface-control", "Interface Control"],
+  ["Features/Controls/Perception.js", "perception", "Perception"]
 ];
 
 test("every built feature module exists and is covered by a regression test file", () => {
@@ -123,7 +125,8 @@ test("all registered feature controls preserve their catalogue ids and registrat
     if (file.endsWith("Controls/Distortion.js") || file.endsWith("Controls/Tunnel-Vision.js") ||
         file.endsWith("Controls/Input-Scrambler.js") || file.endsWith("Controls/Chat-Scrambler.js") ||
         file.endsWith("Controls/Text-Pulses.js") ||
-        file.endsWith("Controls/Interface-Control.js")) {
+        file.endsWith("Controls/Interface-Control.js") ||
+        file.endsWith("Controls/Perception.js")) {
       window.document = window.document || {
         createElement() {
           return { style: {}, className: "", id: "", textContent: "", children: [], setAttribute() {}, append() {}, appendChild() {}, remove() {}, addEventListener() {}, removeEventListener() {} };
@@ -138,6 +141,7 @@ test("all registered feature controls preserve their catalogue ids and registrat
       vm.runInContext(fs.readFileSync(path.join(root, "Features/Chat-Scrambler-Shared.js"), "utf8"), context, { filename: "Features/Chat-Scrambler-Shared.js" });
       vm.runInContext(fs.readFileSync(path.join(root, "Features/Text-Pulses-Shared.js"), "utf8"), context, { filename: "Features/Text-Pulses-Shared.js" });
       vm.runInContext(fs.readFileSync(path.join(root, "Features/Interface-Control-Shared.js"), "utf8"), context, { filename: "Features/Interface-Control-Shared.js" });
+      vm.runInContext(fs.readFileSync(path.join(root, "Features/Perception-Shared.js"), "utf8"), context, { filename: "Features/Perception-Shared.js" });
     }
     vm.runInContext(fs.readFileSync(path.join(root, file), "utf8"), context, { filename: file });
     assert.equal(registrations.length > 0, true, file + " did not register a control");

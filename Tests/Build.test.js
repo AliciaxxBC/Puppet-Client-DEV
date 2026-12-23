@@ -153,6 +153,12 @@ const EXPECTED_CATALOGUE = [
     title: "Interface Control",
     description: "Block the Puppet from leaving, opening the wardrobe or selecting players.",
     keywords: ["interface", "control", "block", "leaving", "exit", "door", "room", "wardrobe", "clothes", "player", "interaction", "select", "self"]
+  },
+  {
+    id: "perception",
+    title: "Perception",
+    description: "Hide clothing and restraint changes from the Puppet's own view.",
+    keywords: ["perception", "clothing", "clothes", "restraint", "restraints", "bondage", "illusion", "appearance", "pose", "chat", "awareness", "hide", "not notice"]
   }
 ];
 

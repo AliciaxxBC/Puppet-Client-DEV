@@ -120,7 +120,8 @@ const EXPECTED_IDS = [
   "speech-controls", "luck", "sedate", "blindness", "distortion", "tunnel-vision",
   "input-scrambler", "chat-scrambler", "text-pulses",
   "type", "words", "text-overlay", "orgasm-controller", "position-controller",
-  "interface-control"
+  "interface-control",
+  "perception"
 ];
 
 const EXPECTED_NEW_ENTRIES = [

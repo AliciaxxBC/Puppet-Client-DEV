@@ -39,7 +39,8 @@ const CONTROL_BUNDLES = Object.freeze({
   "text-overlay": "dist/Puppet-Client.control-text-overlay.js",
   "orgasm-controller": "dist/Puppet-Client.control-orgasm-controller.js",
   "position-controller": "dist/Puppet-Client.control-position-controller.js",
-  "interface-control": "dist/Puppet-Client.control-interface-control.js"
+  "interface-control": "dist/Puppet-Client.control-interface-control.js",
+  "perception": "dist/Puppet-Client.control-perception.js"
 });
 
 const ALLOWED_BUNDLES = Object.freeze([
@@ -125,7 +126,14 @@ const BUNDLES = Object.freeze({
     "Features/Executors/Interface-Control-Leaving.js",
     "Features/Executors/Interface-Control-Wardrobe.js",
     "Features/Executors/Interface-Control-Interaction.js",
-    "Features/Executors/Interface-Control.js"
+    "Features/Executors/Interface-Control.js",
+    "Features/Perception-Shared.js",
+    "Features/Perception-Clothing.js",
+    "Features/Perception-Restraint.js",
+    "Features/Perception-Pose.js",
+    "Features/Perception-Presentation.js",
+    "Features/Perception-Chat.js",
+    "Features/Executors/Perception.js"
   ]),
   "dist/Puppet-Client.branding.js": Object.freeze([
     "Core/Branding.js"
@@ -175,6 +183,9 @@ const BUNDLES = Object.freeze({
   ]),
   "dist/Puppet-Client.control-interface-control.js": Object.freeze([
     "Features/Controls/Interface-Control.js"
+  ]),
+  "dist/Puppet-Client.control-perception.js": Object.freeze([
+    "Features/Controls/Perception.js"
   ])
 });
 

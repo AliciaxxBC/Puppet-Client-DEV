@@ -180,6 +180,7 @@
       return data.blockLeaving === true || data.blockWardrobe === true ||
         data.blockPlayerInteraction === true;
     }
+    if (controlId === "perception") return data.clothing === true || data.restraints === true;
     return action === "set";
   }
 
