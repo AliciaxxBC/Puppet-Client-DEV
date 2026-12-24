@@ -1,0 +1,128 @@
+# Active Workspace
+
+The **Active** workspace is a native Puppet Client workspace that shows a compact live list of every feature currently enabled for the selected Puppet. Each row contains exactly three things: the feature name, a quick ON/OFF switch, and a shortcut to the feature's existing full control workspace. It is an overview and quick off-switch, not a second configuration screen.
+
+## Navigation and lifecycle
+
+- **Active** is registered through the existing `PuppetClientPuppeteer.registerFeature` mechanism with id `active`, title `Active`, a `mount` function and an `activate` hook. It uses the existing sidebar, selection, focus, transitions and Dom-block hiding (only Tethering remains available while Dom-blocked).
+- `Core/Puppeteer-Core.js` adds a small scoped status-dot icon for `.pc-nav-button[data-feature="active"]`; the button label, typography, spacing, hover/selected/focus states and narrow horizontal nav remain the shared navigation component.
+- Existing workspaces are preserved. `UI/Tethering-Panel.js` registers before `UI/Control-Panel.js`, so inserting Active between Control and Logs gives the actual left-nav order: **Dashboard, Tethering, Control, Active, Logs**.
+- Like other workspaces it mounts lazily on first activation, stays mounted while hidden, and is driven by `activate()` when reopened. `openFeature("active")` restores a minimised panel.
+- The four new files are added to the existing `runtime-2` bundle in `scripts/build-config.js`, all between `UI/Control-Panel.js` and `UI/Logs-Panel.js` in dependency order, so the `active` panel registers after Control and before Logs while every Active global already exists:
+
+  1. `Features/Active-Model.js` -> `window.PuppetClientActiveModel`
+  2. `Features/Active-Actions.js` -> `window.PuppetClientActiveActions`
+  3. `Features/Active-Sync.js` -> `window.PuppetClientActiveSync`
+  4. `UI/Active-Panel.js` -> registers the `active` workspace
+
+  No new bundle, manifest field, loader change, storage schema change, protocol change or dependency is introduced.
+
+## Feature discovery
+
+`PuppetClientActiveModel.describe(catalogue?)` derives rows from the authoritative `Core/Control-Catalogue.js` entries (`window.PuppetClientControlCatalogue`), validates ids/titles, removes duplicates and sorts by title with `localeCompare`. A new catalogue control automatically gets a row and uses the generic fallback predicate described below; no second hand-maintained feature list exists.
+
+The 16 catalogue controls are: Speech Controls, Luck, Sedate, Blindness, Distortion, Tunnel Vision, Input Scrambler, Chat Scrambler, Text Pulses, Type, Words, Text Overlay, Orgasm Controller, Position Controller, Interface Control and Perception.
+
+**Watermark** is the one independently activated extra window in the existing architecture (`text-overlay-watermark`, own command id and own mini window). It is derived into discovery only while the catalogue contains `text-overlay`, with title `Watermark`, workspace `text-overlay` and section `watermark`. Removed features (Attention Spotlight, Input Delay, Key Confusion, Safemode) are never listed. **Focus Blur** is a vision style inside Tunnel Vision, not a separate row; **Forced Orgasm** is a one-shot action, not a persistent active state.
+
+## Active and inactive rules
+
+`PuppetClientActiveModel.isActive(id, snapshot)` is pure, defensive and fails closed. The snapshot is read fresh from the selected Puppet's existing control state and settings; no separate feature-state copy exists.
+
+| Feature | Active when |
+| --- | --- |
+| Speech Controls | Effective config has at least one non-empty blocked word, valid replacement, or an enabled shouting / max-words / min-words / word-length rule. An empty default config is inactive. |
+| Luck | `enabled === true`. |
+| Sedate | Any of `blockSelfEscape`, `blockTyingOthers`, `blockCommunication` is `true`. |
+| Blindness | `blurEnabled === true` or `blackoutEnabled === true`. Timer settings alone are not an active visual layer. |
+| Distortion | `enabled === true` (legacy `record.enabled === true` when the payload has no boolean `enabled`). |
+| Tunnel Vision | `enabled === true`; this includes the Focus Blur vision style (`viewMode: "focus-blur"`). |
+| Input Scrambler | `enabled === true`. |
+| Chat Scrambler | `enabled === true`. |
+| Text Pulses | `enabled === true` (legacy record fallback like Distortion). |
+| Type | Requested control record has `enabled === true` (an active typing task). A saved `draft` alone is inactive. |
+| Words | Requested control record has `enabled === true`; when no record exists, live `peer.metadata.words.enabled === true`. A saved `draft` alone is inactive. |
+| Text Overlay | Effective overlay state has `enabled === true` or any `overlays[]` item with `enabled === true`. Saved library templates are ignored. |
+| Watermark | Independent `text-overlay-watermark` effective state has `enabled === true`. |
+| Orgasm Controller | `lockEnabled === true`, `timer.enabled === true`, or `permissionMode` is not `"none"`. |
+| Position Controller | `lockEnabled === true` or `locked === true`. A pose change without Position Lock is not listed. |
+| Interface Control | Any of `blockLeaving`, `blockWardrobe`, `blockPlayerInteraction` is `true`. `blockSelf` alone is not active. |
+| Perception | `clothing === true` or `restraints === true`. |
+| Future catalogue control | Generic fallback: effective payload boolean `enabled === true`, else requested record `enabled === true`; otherwise inactive. |
+
+Effective state is read from the requested control record payload, saved control setting (`state`) and confirmed state (`confirmedState`) as appropriate for each control. A non-empty requested record payload is authoritative; saved state is the fallback. Drafts (`draft`) are never read for activity: Type and Words need an active control record (or live Words metadata). An explicit clear record (`enabled: false`, empty payload) suppresses stale saved settings/metadata. A requested record with `status: "failed"` did not apply: the model ignores its payload, clear marker and legacy `record.enabled` value and falls back to restored saved state (or live Words metadata). `readSettings` in `Core/Puppeteer-Core.js` likewise keeps saved `state` instead of a failed payload when saved state exists, while still exposing `controlStatus: "failed"` and `controlError`. Malformed snapshots and missing selected Puppets return `false`.
+
+For multi-option controls (Speech Controls, Sedate, Interface Control, Perception, Orgasm Controller, Text Overlay), a single row means “this feature is active” when any independent option is running. The row intentionally does not show which sub-option, percentage, intensity or mode; the full workspace remains the place for that detail.
+
+## Quick toggles
+
+Each active row has one compact `.pc-toggle` checkbox reflecting ON. Because the list contains only genuinely active features, activating the row toggle turns the whole feature **off** through its real existing command pathway; the row disappears when the authoritative state becomes inactive. Enabling a feature happens in its full workspace or pinned mini control, and the row appears automatically once enabled. There is no separate Active-only activation system.
+
+`PuppetClientActiveActions.planDisable(id, snapshot)` mirrors each feature's own disable path, preserving configuration where that feature supports it:
+
+| Feature | Disable command and behaviour |
+| --- | --- |
+| Speech Controls | `speech-controls.clear` with `{}` (executor's existing clear path). Publishes a disabled default config; rule lists are reset by this existing command. |
+| Luck | `luck.set` with `enabled: false`, preserving and clamping `luck`. |
+| Sedate | `sedate.set` with all three restrictions `false`. |
+| Blindness | `blindness.set` with blur/blackout disabled, `timer: null`, preserving coverage, strength and opacity. |
+| Distortion, Tunnel Vision, Input Scrambler, Chat Scrambler, Text Pulses | `<id>.set` with `enabled: false`, preserving their settings (preset, intensity, style, view mode, pool, intervals, appearance, etc.). |
+| Type | `type.clear` with `{}`; the saved typing draft is preserved. |
+| Words | `words.clear` with `{}`; the saved allowance draft is preserved. |
+| Text Overlay | `textOverlay.set` with every overlay item `enabled: false` and top-level `enabled: false`, preserving message text/styling. |
+| Watermark | `textOverlay.watermark.set` with `enabled: false`, preserving watermark styling and position. |
+| Orgasm Controller | `orgasmController.set` with lock off, permission `"none"`, timer disabled/stopped; the timer interval is preserved. |
+| Position Controller | `positionController.set` with `{ lockEnabled: false }`; the pose snapshot is preserved in local/published state. |
+| Interface Control | `interface-control.set` with all three blocks and `blockSelf` false. |
+| Perception | `perception.set` with `clothing: false, restraints: false`. |
+| Future control | `<id>.set` with `enabled: false` when the effective payload has a boolean `enabled`, otherwise `<id>.clear` with `{}`. |
+
+`PuppetClientActiveActions.applyDisable(id, { puppeteer, peerId, snapshot })` is synchronous and reuses the existing APIs in the same order as the feature UIs: `puppeteer.setControlSetting`, two local `PuppetClientMiniShared.publish` events (`source: "workspace"` for pinned minis, then `source: "mini"` for already-open feature workspaces) and `puppeteer.sendCommand(command, payload, peerId, "control")`. Every command uses the Control workspace's `featureApi("control")` response channel so open workspaces receive Active command responses through their existing `onResponse` listener; alias command names (`textOverlay`, `textOverlay.watermark`, `orgasmController`, `positionController`) come from `PuppetClientControls.commandForControl` with a built-in fallback map. It refuses missing/unverified tethers, mismatched selected peers, malformed input and features without a safe plan. If `sendCommand` throws, the previously saved setting and both published states are restored (for Speech Controls the restored config is also written back as saved `state` because its clear path has no saved setting) and the error is returned; nothing is reported as applied. Any failed requested record saved by Core is ignored by the model, actions and sync as described above. The Sync controller's `busy` set blocks rapid duplicate/re-entrant commands, and toggle/shortcut are separate native controls so neither triggers the other.
+
+This mirrors the existing local saved/requested control-state model used by the Control workspace and pinned minis. It is not a live remote probe of the Puppet; updates arrive through the existing control records, responses and participant metadata.
+
+## Full-controls shortcut
+
+Each row's `↗` button calls the existing `PuppetClientMiniControls.openFullControls(row.id)`. That reuses the native Control workspace opener (`puppeteer.openFeature("control")` plus `PuppetClientControlPanel.open`), lazy bundle loading, panel restore and the existing `text-overlay-watermark` -> `text-overlay` + `watermark` section mapping. It does not create another workspace, window, control panel or duplicate feature surface. Opening controls does not change feature state or toggle the row.
+
+## Live synchronisation
+
+`PuppetClientActiveSync.create({ onChange, onError, isVisible, puppeteer? })` returns a controller with `start`, `stop`, `activate`, `refresh`, `toggleOff`, `getRows` and `isBusy`.
+
+Rows are computed on demand from the selected Puppet's current state via `puppeteer.getSelectedParticipant()`, `puppeteer.getControlState(id, peerId)` and `puppeteer.getControlSetting(id, key, null, peerId)`, then passed to the model predicates. Only the keys a control's predicate uses are read (for example, confirmed state only for Speech Controls, Text Overlay and Watermark; Type and Words skip saved state and drafts). The controller keeps only the currently derived row descriptors, never feature payload copies.
+
+Event sources:
+
+- `PuppetClientMiniShared.subscribe(controlId, ...)` for every discovered row id: full-workspace saves (including their automatic publish) and pinned-mini changes update Active immediately. Events for other Puppets are ignored; a selected-Puppet event re-reads and re-evaluates only that one control. A publish from the controller's own in-flight toggle is skipped while that control is busy because `toggleOff` refreshes after the command completes.
+- `puppeteer.onSelectionChange`: switching/releasing/removing the selected Puppet recomputes all rows.
+- `puppeteer.onParticipantStatus`: selected-Puppet status, reconnect/disconnect (`canToggle`) and metadata changes (Words/Orgasm/Position) refresh rows; unrelated participants' frequent updates are ignored. When selection is unchanged and the selected peer's activity key (id, bonded, Words, Orgasm lock/timer/permission, Position lock/locked) is unchanged, the refresh is skipped, so the core's `lastResponse` status echo after a targeted response update does not cause a second full read.
+- `puppeteer.onResponse`: only responses from the selected Puppet for a discovered control (matched by `controlId` or command prefix, including the Text Overlay/Watermark/Orgasm/Position command aliases) re-evaluate that control. Responses for unrelated commands are ignored.
+- Workspace `activate()` seeds rows on first start. When visible and clean it skips a duplicate read (for example the activation hook immediately after mount); first start while hidden or any relevant event received while hidden marks it dirty, so reopening recomputes from current authoritative state.
+
+A failed requested record does not drop a row by itself: state-based controls fall back to restored saved state through the model, and Sync retains the previous active row for Type/Words while the failed clear record remains.
+
+While the workspace is hidden, `isVisible()` makes the controller mark itself dirty and skip reading/emitting; it does no visual work. Reopening recomputes and emits only when the row signature changed. Identical row sets are deduplicated by a signature over id, title, workspace/workspace section and `canToggle`. `stop()` releases every core and MiniShared subscription and clears busy/dedupe/row state; restarting re-subscribes without duplicates. Mini changes from another control use the same bus, so there is no second feature-state system to drift.
+
+## Performance and lightweight architecture
+
+- Event-driven only. The Active modules add no `setTimeout`/`setInterval`, polling, `requestAnimationFrame` loop, `MutationObserver`, `ResizeObserver`, DOM scans, global `document`/`window` listeners, network requests, hidden messages or direct storage access.
+- The model, action adapter and sync controller are DOM-free. The UI reads state only when an event/activation occurs; the raw modules total one small lazy-mounted workspace in the existing `runtime-2` bundle, with no new bundle or dependency.
+- A mini-bus event evaluates one affected control instead of enumerating the catalogue; full refresh reads at most 17 descriptors today. The first mount seeds rows once, and the immediate activation hook does not duplicate that read. Rows are updated incrementally: existing row DOM nodes are reused, only added/removed rows are attached/detached, and order changes move only nodes that are actually out of place (using `insertBefore`, with a fallback for minimal test DOMs). There is no whole-list rebuild on a single feature change.
+- The workspace mounts on first activation, keeps listeners while mounted, skips work while hidden and removes all listeners, style and DOM on unmount. No permanent animation or timers are installed.
+
+## Accessibility, row content and edge cases
+
+- Every feature row has exactly three element children: `.pc-active-name` (feature title), the native checkbox `.pc-toggle` (checked ON, `aria-label="Turn off <Feature>"`), and the native button `.pc-active-open` (`↗`, `aria-label="Open <Feature> controls"`, `title="Open full controls"`). There are no percentages, intensity values, modes, timers, descriptions, badges or extra status labels in rows. Row text is only the feature name plus the `↗` glyph.
+- Rows are not clickable as a whole; the toggle does not navigate and the shortcut does not toggle. Keyboard focus uses the shared focus ring; reduced-motion, forced-colors and narrow-width (<= 420 px) rules are present. Toggles are disabled with a tooltip when the selected tether is not verified. If the focused row itself disappears, focus moves to the next remaining row's toggle (or shortcut if that toggle is disabled), or to the empty state when the list becomes empty.
+- Empty state copy: **Nothing active right now** / **Your active features will appear here when enabled.** It is compact, is an accessible live status region, and is hidden as soon as one row exists. One row renders cleanly with the same columns; many rows stay compact, scroll naturally with the workspace stage and never overflow horizontally. Long names truncate with ellipsis and keep the full name in the text/title.
+- Errors from a failed toggle or unavailable full controls appear in one compact `role="status"` line outside the rows, never inside a row. The error stays readable through unrelated row reconciliation and clears when the user starts another action or that action succeeds. A missing Sync module fails closed with a compact unavailable notice and console error instead of a fake workspace.
+
+## Verification boundary and known limits
+
+- Automated coverage lives in `Tests/ActiveWorkspace.test.js` (27 tests; Node `node:test` + `node:vm` with fake Puppeteer/MiniShared/DOM) plus a real-Core `readSettings` failed-record regression in `Tests/ControlSync.test.js`: discovery, every active predicate, failed-record fallbacks, every disable plan, save/publish/send order and rollback, Control response-channel and dual-source delivery, targeted event-driven sync, status-echo dedupe, failed-send row retention, hidden/reopen behaviour, listener cleanup, rapid duplicate guard, toggle/shortcut interactions, exact three-element rows, empty/long/many-row rendering, focus preservation, fail-closed errors, static lightweight checks and runtime-2 wiring. The full suite is **815 pass / 0 fail across 87 files**.
+- One read-only `freebuff-auditor` pass scored the integrated first draft SPEC 7/10, DESIGN 6/10, CORRECTNESS 5/10 and QUALITY 5/10. It reproduced a failed-send row drop, found that Active responses/publications did not reach already-open workspaces, found a redundant status-triggered full refresh, and flagged the temporary split runtime-2 load order. All four were fixed with regression tests: failed-record saved-state retention and failed-row fallback; the `"control"` response channel and dual `"workspace"`/`"mini"` publish; selected-peer activity-key status dedupe; and one contiguous dependency-ordered load block. Non-blocking quality notes (the added minified size and the test-harness fakes) remain as stated here.
+- Validation here is Node VM / mocked DOM only. `npm run build:bundles` produced app 0.31.0, build `a0751e4975933370`, 20 bundles: `runtime-2` 616,242 bytes (+36,308 vs Task 44), `runtime-1` 240,955 bytes (+878; Active nav CSS plus the failed-record `readSettings` rule), required startup 865,690 bytes (+37,186), total bundles 1,314,557 bytes (+37,186), lazy control bundles unchanged (`control-perception` 12,151 bytes). A second build produced byte-identical dist files (SHA-256 compare). Live Bondage Club verification (real browser rendering, real Puppet responses, real multi-account flows, real control of the game screen) is **NOT TESTED**; visual appearance in the live panel was not screenshotted.
+- The Active toggle is intentionally one-way (only active rows exist): it turns a running feature off; enabling starts in that feature's workspace or pinned mini.
+- Speech Controls has no global persisted on/off flag in its existing architecture; Active uses its existing `speech-controls.clear` command, so rule lists reset when turned off from Active (the same as that clear pathway).
+- Position Controller is listed only while Position Lock is active; applied poses without lock are not an ongoing active state. Forced orgasm is one-shot and not listed as a persistent feature. Focus Blur is represented by the Tunnel Vision row. Watermark has its own row because it has its own independent activation and mini window.
+- State is the client's saved/requested control state (the same source each workspace and mini displays), not a live remote inspection of the Puppet's current screen.

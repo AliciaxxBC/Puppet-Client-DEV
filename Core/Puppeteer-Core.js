@@ -1244,9 +1244,15 @@
         const requested = typeof store.getRequestedControl === "function"
           ? store.getRequestedControl(participantId, featureId) : null;
         if (requested) {
+          // A failed request never applied. When a saved state exists (for
+          // example after an Active quick-toggle rollback), keep showing that
+          // saved state instead of the failed payload; status/error fields still
+          // report the failure. Surfaces without saved state keep legacy payload.
+          const hasSavedState = Object.prototype.hasOwnProperty.call(settings, "state");
           settings = {
             ...settings,
-            state: cloneData(requested.payload),
+            state: requested.status === "failed" && hasSavedState
+              ? settings.state : cloneData(requested.payload),
             controlStatus: requested.status,
             controlRevision: requested.revision,
             controlApplied: requested.applied === true,
@@ -2042,6 +2048,10 @@
       .pc-nav-button:hover{color:var(--pc-text);background:linear-gradient(90deg,rgba(var(--pc-soft-rgb),.07),rgba(var(--pc-soft-rgb),.025));border-color:var(--pc-border-soft);box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.045)}
       .pc-nav-button.active{color:var(--pc-accent-soft);background:linear-gradient(90deg,rgba(var(--pc-accent-rgb),.30),rgba(var(--pc-accent-rgb),.11) 68%,rgba(var(--pc-accent-rgb),.035));border-color:var(--pc-border-accent);box-shadow:inset 3px 0 0 var(--pc-accent),inset 4px 0 0 rgba(var(--pc-soft-rgb),.10),inset 0 1px 0 var(--pc-highlight-strong),0 2px 12px rgba(var(--pc-ink-rgb),.32);text-shadow:0 1px 0 rgba(var(--pc-ink-rgb),.28)}
       .pc-nav-button:focus-visible{outline:none;box-shadow:var(--pc-ring)}
+      .pc-nav-button[data-feature="active"]{display:flex;align-items:center;gap:8px}
+      .pc-nav-button[data-feature="active"]::after{content:"";flex:0 0 auto;margin-left:auto;width:7px;height:7px;border-radius:50%;background:radial-gradient(circle at 35% 30%,var(--pc-accent-soft),var(--pc-accent) 72%);box-shadow:0 0 0 2px rgba(var(--pc-accent-rgb),.22),0 0 7px rgba(var(--pc-accent-rgb),.5)}
+      .pc-nav-button[data-feature="active"]:hover::after{box-shadow:0 0 0 2px rgba(var(--pc-accent-rgb),.28),0 0 8px rgba(var(--pc-accent-rgb),.62)}
+      .pc-nav-button[data-feature="active"].active::after{background:radial-gradient(circle at 35% 30%,#fff,var(--pc-accent-soft) 55%,var(--pc-accent));box-shadow:0 0 0 2px rgba(var(--pc-accent-rgb),.34),0 0 8px rgba(var(--pc-accent-rgb),.72)}
       #pc-stage{min-width:0;overflow:auto;padding:20px 22px 24px;background:var(--pc-stage-bg);box-shadow:inset 0 8px 18px -14px rgba(var(--pc-ink-rgb),.62),inset 0 1px 0 rgba(var(--pc-soft-rgb),.035)}
       .pc-workspace{display:block;min-width:0}
       .pc-workspace[hidden]{display:none}

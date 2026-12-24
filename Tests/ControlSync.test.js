@@ -357,6 +357,26 @@ test("retirePeerForRoleSwap keeps another selected Puppet and its pending contro
   env.stop();
 });
 
+test("failed requested records keep saved control state in readSettings while reporting failure status", () => {
+  const env = createPuppeteerHarness();
+  env.puppeteer.setControlSetting("luck", "state", { enabled: true, luck: 37 }, "2");
+  env.window.PuppetBondSession = null;
+  env.transportState.online = false;
+  assert.throws(
+    () => env.puppeteer.sendCommand("luck.set", { enabled: false, luck: 37 }, "2"),
+    /Transport could not send the command/
+  );
+  const record = env.store.getRequestedControl("2", "luck");
+  assert.equal(record.status, "failed");
+  assert.equal(record.payload.enabled, false);
+  assert.deepEqual(plain(env.puppeteer.getControlSetting("luck", "state", null, "2")),
+    { enabled: true, luck: 37 }, "the failed payload does not replace restored saved state");
+  assert.equal(env.puppeteer.getControlSetting("luck", "controlStatus", null, "2"), "failed");
+  assert.equal(env.puppeteer.getControlSetting("luck", "controlError", null, "2"),
+    "Transport could not send the command.");
+  env.stop();
+});
+
 function createUiHarness() {
   function matchesSelector(node, selector) {
     if (selector === "button[data-feature]") {
