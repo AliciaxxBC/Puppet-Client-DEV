@@ -113,6 +113,7 @@
       }
       if (action === "clear") return false;
       const data = payload && typeof payload === "object" ? payload : {};
+      if (controlId === "speech-controls") return data.enabled !== false;
       if (controlId === "luck") return data.enabled === true;
       if (controlId === "blindness") return data.blurEnabled === true || data.blackoutEnabled === true;
       if (controlId === "distortion" || controlId === "tunnel-vision" ||

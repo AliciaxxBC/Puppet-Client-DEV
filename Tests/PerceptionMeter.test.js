@@ -79,7 +79,8 @@ function makeLog() {
 }
 
 function createEnv(options = {}) {
-  const hooks = makeHookHarness();
+  const useRealSdk = options.realSdk === true;
+  let hooks = useRealSdk ? null : makeHookHarness();
   const logs = makeLog();
   const legacy = options.legacy === true;
   const activity = { allowed: true };
@@ -449,28 +450,74 @@ function createEnv(options = {}) {
     if (character && typeof character === "object") character.MustDraw = false;
   };
 
-  window.DrawCharacter = (...args) =>
-    hooks.dispatch("DrawCharacter", args, legacy ? originalLegacyDrawCharacter : originalModernDrawCharacter);
-  window.DrawArousalMeter = (...args) => hooks.dispatch("DrawArousalMeter", args, originalDrawArousalMeter);
-  window.DrawStatus = (...args) => hooks.dispatch("DrawStatus", args, originalDrawStatus);
-  window.DrawCharacterName = (...args) => hooks.dispatch("DrawCharacterName", args, originalDrawCharacterName);
-  window.ChatRoomCharacterViewDraw = (...args) =>
-    hooks.dispatch("ChatRoomCharacterViewDraw", args, legacy ? originalLegacyView : originalModernView);
-  window.ChatRoomMapViewDrawGrid = (...args) =>
-    hooks.dispatch("ChatRoomMapViewDrawGrid", args, legacy ? () => "legacy-map-grid" : originalModernMapViewGrid);
-  window.CharacterRefresh = (...args) => hooks.dispatch("CharacterRefresh", args, originalRefresh);
+  if (useRealSdk) {
+    // The vendored Mod SDK patches window functions directly. These are the
+    // stock game functions the SDK wraps; no simulated hook dispatcher sits
+    // between the SDK and the game draw funnel.
+    window.DrawCharacter = legacy ? originalLegacyDrawCharacter : originalModernDrawCharacter;
+    window.DrawArousalMeter = originalDrawArousalMeter;
+    window.DrawStatus = originalDrawStatus;
+    window.DrawCharacterName = originalDrawCharacterName;
+    window.ChatRoomCharacterViewDraw = legacy ? originalLegacyView : originalModernView;
+    window.ChatRoomMapViewDrawGrid = legacy ? () => "legacy-map-grid" : originalModernMapViewGrid;
+    window.CharacterRefresh = originalRefresh;
+  } else {
+    window.DrawCharacter = (...args) =>
+      hooks.dispatch("DrawCharacter", args, legacy ? originalLegacyDrawCharacter : originalModernDrawCharacter);
+    window.DrawArousalMeter = (...args) => hooks.dispatch("DrawArousalMeter", args, originalDrawArousalMeter);
+    window.DrawStatus = (...args) => hooks.dispatch("DrawStatus", args, originalDrawStatus);
+    window.DrawCharacterName = (...args) => hooks.dispatch("DrawCharacterName", args, originalDrawCharacterName);
+    window.ChatRoomCharacterViewDraw = (...args) =>
+      hooks.dispatch("ChatRoomCharacterViewDraw", args, legacy ? originalLegacyView : originalModernView);
+    window.ChatRoomMapViewDrawGrid = (...args) =>
+      hooks.dispatch("ChatRoomMapViewDrawGrid", args, legacy ? () => "legacy-map-grid" : originalModernMapViewGrid);
+    window.CharacterRefresh = (...args) => hooks.dispatch("CharacterRefresh", args, originalRefresh);
+  }
 
-  // Wrap hookFunction so a required presentation hook can be made unavailable.
-  const modApi = {
-    hookFunction(name, priority, callback) {
-      if (state.failHookName === name) {
-        throw new Error("simulated " + name + " hook failure");
+  const context = vm.createContext({
+    window, console: logs, TextEncoder,
+    alert(message) { logs.warn("Mod SDK alert: " + String(message)); }
+  });
+  let modApi;
+  if (useRealSdk) {
+    vm.runInContext(read("Core/Vendor-Mod-SDK.js"), context, { filename: "Core/Vendor-Mod-SDK.js" });
+    const sdk = window.bcModSdk;
+    assert.ok(sdk && typeof sdk.registerMod === "function", "vendored Mod SDK initialises");
+    const puppetMod = sdk.registerMod({
+      name: "PuppetClientPerceptionTest",
+      fullName: "Puppet Client Perception Real SDK Test",
+      version: "1.0.0"
+    });
+    const addonMod = sdk.registerMod({
+      name: "PerceptionMeterAddonTest",
+      fullName: "Perception Meter Addon Real SDK Test",
+      version: "1.0.0"
+    });
+    modApi = {
+      hookFunction(name, priority, callback) {
+        if (state.failHookName === name) {
+          throw new Error("simulated " + name + " hook failure");
+        }
+        return puppetMod.hookFunction(name, priority, callback);
       }
-      return hooks.hookFunction(name, priority, callback);
-    }
-  };
+    };
+    hooks = {
+      hookFunction(name, priority, callback) {
+        return addonMod.hookFunction(name, priority, callback);
+      }
+    };
+  } else {
+    // Wrap hookFunction so a required presentation hook can be made unavailable.
+    modApi = {
+      hookFunction(name, priority, callback) {
+        if (state.failHookName === name) {
+          throw new Error("simulated " + name + " hook failure");
+        }
+        return hooks.hookFunction(name, priority, callback);
+      }
+    };
+  }
 
-  const context = vm.createContext({ window, console: logs });
   for (const file of RUNTIME_FILES) {
     vm.runInContext(read(file), context, { filename: file });
   }
@@ -604,7 +651,7 @@ function createEnv(options = {}) {
   }
 
   return {
-    window, context, hooks, logs, records, roomCharacters,
+    window, context, hooks, logs, records, roomCharacters, realSdk: useRealSdk,
     player, other, restricted, accessDenied,
     makeCharacter, addOther, removeOther,
     get shadow() { return window.__shadow || null; },
@@ -1604,4 +1651,146 @@ test("the highest-priority meter hook redirects only the local shadow and leaves
 
   pink.remove();
   env.controller.destroy();
+});
+
+test("vendored Mod SDK runs the meter redirect before BCX and addon hooks and removes every hook on disable", () => {
+  const env = createEnv({ realSdk: true });
+  assert.equal(env.realSdk, true);
+  const { player, other, restricted, accessDenied } = env;
+  const pink = env.installPinkAddon("strict");
+  const bcx = env.installBcx();
+  const sdk = env.window.bcModSdk;
+  const puppetMod = "PuppetClientPerceptionTest";
+  const addonMod = "PerceptionMeterAddonTest";
+  function hookedBy(name) {
+    const info = sdk.getPatchingInfo().get(name);
+    return info ? Array.from(info.hookedByMods) : [];
+  }
+  const observedOrder = [];
+  sdk.errorReporterHooks.hookEnter = (name, mod) => {
+    if (name === "DrawArousalMeter") observedOrder.push(mod);
+  };
+
+  assert.equal(hookedBy("DrawArousalMeter").includes(puppetMod), false,
+    "inactive Perception installs no SDK hooks");
+  assert.equal(hookedBy("DrawCharacter").includes(puppetMod), false);
+
+  // OFF baseline through the real SDK: the addon's strict Player-only pink
+  // meter renders once beneath the stock red meter.
+  env.resetRecords();
+  observedOrder.length = 0;
+  assert.equal(env.view(), "modern-view");
+  assert.equal(env.records.selfMeters.length, 1, "pink self meter draws with Perception off");
+  const offPink = plain(env.records.selfMeters[0]);
+  assert.equal(offPink.strictPlayer, true);
+  assert.equal(offPink.progress, 55);
+  assert.equal(observedOrder.includes(puppetMod), false);
+  assert.equal(observedOrder.every(mod => mod === addonMod), true);
+
+  env.enableRestraints();
+  const shadow = env.shadow;
+  assert.ok(shadow, "Perception shadow exists");
+  assert.deepEqual(hookedBy("DrawCharacter"), [puppetMod],
+    "vendored SDK registers the DrawCharacter hook on the Puppet mod");
+  assert.equal(hookedBy("CharacterRefresh").includes(puppetMod), true);
+  assert.equal(hookedBy("DrawArousalMeter").includes(puppetMod), true,
+    "vendored SDK registers the highest-priority meter hook while Perception is active");
+  assert.equal(hookedBy("DrawArousalMeter").includes(addonMod), true);
+
+  // The real SDK sorts hooks by descending priority and executes the highest
+  // priority hook first. Puppet's redirect must run before the BCX (priority 5)
+  // and pink-addon (priority 0) meter hooks on every meter call.
+  env.resetRecords();
+  observedOrder.length = 0;
+  assert.equal(env.view(), "modern-view");
+  assert.ok(observedOrder.length >= 3, "meter hooks execute through the vendored SDK");
+  assert.equal(observedOrder[0], puppetMod, "the redirect hook executes first");
+  assert.deepEqual(observedOrder.slice(1, 3), [addonMod, addonMod],
+    "BCX and pink addon hooks execute after the redirect in descending priority order");
+  for (let index = 0; index < observedOrder.length; index += 3) {
+    assert.equal(observedOrder[index], puppetMod);
+    assert.deepEqual(observedOrder.slice(index + 1, index + 3), [addonMod, addonMod]);
+  }
+
+  assert.equal(env.records.selfMeters.length, 1, "pink self meter draws exactly once with Perception on");
+  const onPink = plain(env.records.selfMeters[0]);
+  assert.equal(env.records.selfMeters[0].character, player,
+    "the pink meter uses the genuine Player object, not the shadow");
+  assert.equal(env.records.selfMeters[0].strictPlayer, true);
+  assert.equal(env.records.selfMeters[0].progress, player.ArousalSettings.Progress,
+    "the pink meter uses live Player arousal data");
+  assert.notEqual(env.records.selfMeters[0].progress, 0, "no fabricated zero progress is drawn");
+  for (const key of ["x", "y", "zoom", "progress", "strictPlayer", "isPlayer", "id", "memberNumber"]) {
+    assert.deepEqual(onPink[key], offPink[key], "pink meter " + key + " matches Perception off");
+  }
+
+  assert.equal(env.records.meters.some(meter => meter.character === shadow), false,
+    "the shadow never draws its own stock or addon meter");
+  const playerMeters = env.records.meters.filter(meter => meter.character === player);
+  assert.equal(playerMeters.length, 1, "the stock red meter also uses the real Player");
+  assert.equal(playerMeters[0].progress, 55);
+  assert.equal(env.records.meters.some(meter => meter.character === restricted || meter.character === accessDenied), false,
+    "BC visibility and permissions remain authoritative for other characters");
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1,
+    "other characters keep their normal meter");
+  assert.equal(env.records.selfMeters.some(meter => meter.character !== player), false,
+    "other characters never receive the self-only pink meter");
+  assert.equal(env.records.addonSeen.length > 0, true);
+  assert.equal(env.records.addonSeen.some(entry => entry.isShadow), false,
+    "no addon hook ever observes the shadow character");
+  assert.equal(env.records.addonSeen.some(entry => entry.character === player && entry.isPlayerObject), true);
+  assert.equal(env.records.draws.filter(record => record.character === shadow).length, 1);
+  assert.equal(env.records.draws.some(record => record.character === player), false,
+    "only the shadow avatar draw replaces the Player draw");
+
+  // Direct calls for another character pass through the real SDK untouched.
+  env.resetRecords();
+  observedOrder.length = 0;
+  env.window.DrawArousalMeter(other, 10, 20, 1);
+  assert.deepEqual(observedOrder, [puppetMod, addonMod, addonMod]);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.meters.some(meter => meter.character === shadow), false);
+  assert.equal(env.records.selfMeters.length, 0,
+    "a direct other-character meter call never becomes the Player pink meter");
+  assert.equal(env.records.addonSeen.every(entry => entry.character === other), true);
+
+  // BCX Secret orgasm sees the redirected Player ID 0 and hides both meters.
+  bcx.setSecretOrgasm(true);
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.some(meter => meter.character === player), false,
+    "BCX Secret orgasm still hides the stock Player meter");
+  assert.equal(env.records.selfMeters.length, 0,
+    "BCX Secret orgasm still hides the pink Player meter");
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1,
+    "BCX Secret orgasm does not affect other characters");
+  bcx.setSecretOrgasm(false);
+
+  // BCX Force-hide hides meters exactly as it does without Perception.
+  bcx.setForceHide(2);
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.length, 0, "BCX Force-hide suppresses every meter");
+  assert.equal(env.records.selfMeters.length, 0);
+  bcx.setForceHide(null);
+
+  env.disable();
+  assert.deepEqual(hookedBy("DrawCharacter"), [], "DrawCharacter hook is removed from the real SDK");
+  assert.deepEqual(hookedBy("CharacterRefresh"), [], "CharacterRefresh hook is removed from the real SDK");
+  assert.deepEqual(hookedBy("DrawArousalMeter"), [addonMod],
+    "only the addon's meter hooks remain after Perception is disabled");
+  env.resetRecords();
+  observedOrder.length = 0;
+  env.view();
+  assert.equal(observedOrder.includes(puppetMod), false);
+  assert.equal(env.records.selfMeters.length, 1, "the pink meter remains with Perception disabled");
+  assert.equal(env.records.selfMeters[0].character, player);
+  assert.equal(env.records.selfMeters[0].strictPlayer, true);
+  assert.equal(env.records.draws.some(record => record.character === player), true);
+  assert.equal(env.records.draws.some(record => record.character === shadow), false);
+
+  pink.remove();
+  bcx.remove();
+  env.controller.destroy();
+  sdk.errorReporterHooks.hookEnter = null;
 });

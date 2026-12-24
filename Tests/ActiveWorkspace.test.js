@@ -38,11 +38,14 @@ function loadModelEnv(catalogue) {
   return { window, context, model: window.PuppetClientActiveModel };
 }
 
-function loadActionsEnv() {
+function loadActionsEnv(options = {}) {
   const window = { console: silentConsole };
   window.window = window;
   const context = vm.createContext({ window, console: silentConsole });
   vm.runInContext(read("Features/Mini-Controls-Shared.js"), context, { filename: "Features/Mini-Controls-Shared.js" });
+  if (options.speechRules) {
+    vm.runInContext(read("Features/Speech-Rules.js"), context, { filename: "Features/Speech-Rules.js" });
+  }
   vm.runInContext(read("Features/Active-Actions.js"), context, { filename: "Features/Active-Actions.js" });
   return { window, context, shared: window.PuppetClientMiniShared, actions: window.PuppetClientActiveActions };
 }
@@ -222,6 +225,54 @@ test("Active model ignores failed requested records and falls back to restored o
   })), false, "a failed Blindness record with no state is inactive");
 });
 
+test("Active model ignores pending requests and speech enabled:false while preserving saved activity", () => {
+  const { model } = loadModelEnv();
+  const isActive = (id, snapshot) => model.isActive(id, snapshot);
+  const pendingOffLuck = { ...record({ enabled: false, luck: 2 }, false), status: "pending" };
+  assert.equal(isActive("luck", snap({ enabled: true, luck: 7 }, { record: pendingOffLuck })), true,
+    "a pending disable never hides the still-active saved feature");
+  const pendingEnableLuck = { ...record({ enabled: true, luck: 2 }, true), status: "pending" };
+  assert.equal(isActive("luck", snap({ enabled: false, luck: 7 }, { record: pendingEnableLuck })), false,
+    "a pending enable does not activate the still-disabled feature");
+  assert.equal(isActive("type", snap(null, { record: { ...record({}, false), status: "pending" } })), false,
+    "a pending Type clear is not confirmed activity");
+  assert.equal(isActive("words", snap(null, {
+    record: { ...record({}, false), status: "pending" },
+    peer: peer({ words: { enabled: true } })
+  })), true, "pending Words records fall back to live peer metadata");
+  assert.equal(isActive("future-feature", snap({ enabled: true }, { record: pendingOffLuck })), true,
+    "future controls also ignore pending requested payloads");
+  assert.equal(isActive("speech-controls", snap({ enabled: false, blockedWords: ["bad"] })), false,
+    "a disabled Speech Controls config is inactive even when rules are preserved");
+  assert.equal(isActive("speech-controls", snap({ blockedWords: ["old"] }, {
+    record: record({ enabled: false, blockedWords: ["bad"] }, false)
+  })), false, "a confirmed disabled Speech Controls record is inactive");
+});
+
+test("Active actions preserve Speech Controls configuration with the shared rules validator", () => {
+  const { actions } = loadActionsEnv({ speechRules: true });
+  const plan = actions.planDisable("speech-controls", snap({
+    enabled: true,
+    blockedWords: ["secret"],
+    replacements: [{ from: "hate", to: "like", mode: "every", everyN: 3, chance: 40 }],
+    shouting: { enabled: true, threshold: 75 },
+    maxWords: { enabled: true, value: 20 },
+    minWords: { enabled: false, value: 3 },
+    maxCharsPerWord: { enabled: true, value: 9 }
+  }));
+  assert.equal(plan.command, "speech-controls.set");
+  assert.equal(plan.settingKey, "state");
+  assert.equal(plan.payload.enabled, false);
+  assert.deepEqual(clone(plan.payload.blockedWords), ["secret"]);
+  assert.deepEqual(clone(plan.payload.replacements), [
+    { from: "hate", to: "like", mode: "every", everyN: 3, chance: 40 }
+  ]);
+  assert.deepEqual(clone(plan.payload.shouting), { enabled: true, threshold: 75 });
+  assert.deepEqual(clone(plan.payload.maxWords), { enabled: true, value: 20 });
+  assert.deepEqual(clone(plan.payload.minWords), { enabled: false, value: 3 });
+  assert.deepEqual(clone(plan.payload.maxCharsPerWord), { enabled: true, value: 9 });
+});
+
 test("Active model falls back for future controls and fails closed for malformed input", () => {
   const { model } = loadModelEnv();
   const isActive = (id, snapshot) => model.isActive(id, snapshot);
@@ -262,7 +313,10 @@ test("Action plans cover all sixteen controls plus Watermark with real command s
   const { actions } = loadActionsEnv();
   const overlayState = { enabled: true, overlays: [{ id: "m1", enabled: true, text: "Hello" }, { id: "m2", enabled: false, text: "World" }] };
   const cases = [
-    ["speech-controls", snap({ blockedWords: ["bad"] }), "speech-controls.clear", {}, null, true, null],
+    ["speech-controls", snap({ blockedWords: ["bad"] }), "speech-controls.set", null, "state", true,
+      { enabled: false, blockedWords: ["bad"], replacements: [], shouting: { enabled: false, threshold: 60 },
+        maxWords: { enabled: false, value: 10 }, minWords: { enabled: false, value: 1 },
+        maxCharsPerWord: { enabled: false, value: 12 } }],
     ["luck", snap({ enabled: true, luck: 42 }), "luck.set", { enabled: false, luck: 42 }, "state", true, { enabled: false, luck: 42 }],
     ["sedate", snap({ blockCommunication: true }), "sedate.set", { blockSelfEscape: false, blockTyingOthers: false, blockCommunication: false }, "state", true, null],
     ["blindness", snap({ blurEnabled: true }), "blindness.set", null, "state", true, null],
@@ -305,13 +359,15 @@ test("Action plans preserve each feature's settings and remove only the active b
     shouting: { enabled: true, threshold: 75 }, maxWords: { enabled: true, value: 20 },
     minWords: { enabled: false, value: 3 }, maxCharsPerWord: { enabled: true, value: 9 }
   }));
-  assert.deepEqual(clone(speech.payload), {});
-  assert.equal(speech.settingKey, null);
-  assert.deepEqual(clone(speech.publishState), {
-    blockedWords: [], replacements: [],
-    shouting: { enabled: false, threshold: 75 }, maxWords: { enabled: false, value: 20 },
-    minWords: { enabled: false, value: 3 }, maxCharsPerWord: { enabled: false, value: 9 }
-  }, "Speech Controls uses its clear command and publishes a disabled config");
+  assert.equal(speech.command, "speech-controls.set");
+  assert.equal(speech.settingKey, "state");
+  assert.deepEqual(clone(speech.payload), {
+    enabled: false, blockedWords: ["secret"], replacements: ["a:b"],
+    shouting: { enabled: true, threshold: 75 }, maxWords: { enabled: true, value: 20 },
+    minWords: { enabled: false, value: 3 }, maxCharsPerWord: { enabled: true, value: 9 }
+  }, "Speech Controls disables with its full preserved configuration instead of clear");
+  assert.deepEqual(clone(speech.settingValue), clone(speech.payload));
+  assert.deepEqual(clone(speech.publishState), clone(speech.payload));
 
   const luck = actions.planDisable("luck", snap({ enabled: true, luck: 99999 }));
   assert.deepEqual(clone(luck.payload), { enabled: false, luck: 10000 }, "Luck value is preserved and clamped");
@@ -429,7 +485,7 @@ test("Action plans cover the generic fallback for future catalogue controls", ()
   assert.equal(actions.planDisable("luck", null), null);
 });
 
-test("applyDisable saves, publishes and sends through the existing pathway and routes Watermark responses to Text Overlay", () => {
+test("applyDisable sends only; commitDisable saves, publishes and routes Watermark responses to Text Overlay on confirmation", () => {
   const env = loadActionsEnv();
   const events = [];
   env.shared.subscribe("luck", event => events.push(clone(event)));
@@ -440,11 +496,22 @@ test("applyDisable saves, publishes and sends through the existing pathway and r
 
   const luck = env.actions.applyDisable("luck", { puppeteer: target, peerId: "2", snapshot: snap({ enabled: true, luck: 7 }) });
   assert.equal(luck.ok, true);
+  assert.equal(luck.committed, false);
+  assert.equal(luck.requestId, "req-1");
+  assert.ok(luck.plan);
   assert.deepEqual(calls, [
-    ["set", "luck", "state", { enabled: false, luck: 7 }, "2"],
     ["send", "luck.set", { enabled: false, luck: 7 }, "2", "control"]
+  ], "sending never writes the saved setting or publishes optimistically");
+  assert.equal(events.length, 0, "nothing is published before confirmation");
+
+  const committed = env.actions.commitDisable("luck", { puppeteer: target, peerId: "2", plan: luck.plan });
+  assert.equal(committed.ok, true);
+  assert.equal(committed.committed, true);
+  assert.deepEqual(calls, [
+    ["send", "luck.set", { enabled: false, luck: 7 }, "2", "control"],
+    ["set", "luck", "state", { enabled: false, luck: 7 }, "2"]
   ]);
-  assert.equal(events.length, 2, "both pinned minis and open workspaces receive the disabled state");
+  assert.equal(events.length, 2, "both pinned minis and open workspaces receive the confirmed disabled state");
   assert.deepEqual(events[0], {
     controlId: "luck", peerId: "2", source: "workspace", state: { enabled: false, luck: 7 }
   }, "the disabled workspace state is published on the existing sync bus for pinned minis");
@@ -458,7 +525,12 @@ test("applyDisable saves, publishes and sends through the existing pathway and r
     puppeteer: target, peerId: "2", snapshot: snap(null, { record: record({ text: "hi" }, true), draft: { text: "hi" } })
   });
   assert.equal(typeResult.ok, true);
+  assert.equal(typeResult.committed, false);
   assert.deepEqual(calls, [["send", "type.clear", {}, "2", "control"]], "Type clear preserves the draft, uses the Control response channel and publishes nothing");
+  const typeCommit = env.actions.commitDisable("type", { puppeteer: target, peerId: "2", plan: typeResult.plan });
+  assert.equal(typeCommit.ok, true);
+  assert.equal(typeCommit.committed, true);
+  assert.equal(calls.length, 1, "Type commit has no saved state to write or publish");
   assert.equal(events.length, 0);
 
   calls.length = 0;
@@ -466,16 +538,21 @@ test("applyDisable saves, publishes and sends through the existing pathway and r
     puppeteer: target, peerId: "2", snapshot: snap({ enabled: true, text: "WM", opacity: 15 })
   });
   assert.equal(watermark.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "send");
+  assert.equal(calls[0][1], "textOverlay.watermark.set");
+  assert.equal(calls[0][2].enabled, false);
+  assert.equal(calls[0][4], "control", "every Active command routes responses through featureApi('control')");
+  const watermarkCommit = env.actions.commitDisable("text-overlay-watermark", {
+    puppeteer: target, peerId: "2", plan: watermark.plan
+  });
+  assert.equal(watermarkCommit.ok, true);
   assert.equal(calls.length, 2);
-  assert.equal(calls[0][0], "set");
-  assert.equal(calls[0][1], "text-overlay-watermark");
-  assert.equal(calls[0][2], "state");
-  assert.equal(calls[0][3].enabled, false);
-  assert.equal(calls[0][3].text, "WM");
-  assert.deepEqual(calls[1].slice(0, 1), ["send"]);
-  assert.equal(calls[1][1], "textOverlay.watermark.set");
-  assert.equal(calls[1][2].enabled, false);
-  assert.equal(calls[1][4], "control", "every Active command routes responses through featureApi('control')");
+  assert.equal(calls[1][0], "set");
+  assert.equal(calls[1][1], "text-overlay-watermark");
+  assert.equal(calls[1][2], "state");
+  assert.equal(calls[1][3].enabled, false);
+  assert.equal(calls[1][3].text, "WM");
 });
 
 test("Active actions reach open workspace and pinned-mini listeners and pass the Control response filter", () => {
@@ -487,18 +564,21 @@ test("Active actions reach open workspace and pinned-mini listeners and pass the
     else miniEvents.push(clone(event));
   });
   const calls = [];
+  const target = createActionTarget(calls);
   const result = env.actions.applyDisable("luck", {
-    puppeteer: createActionTarget(calls), peerId: "2", snapshot: snap({ enabled: true, luck: 3 })
+    puppeteer: target, peerId: "2", snapshot: snap({ enabled: true, luck: 3 })
   });
   assert.equal(result.ok, true);
-  assert.deepEqual(calls.map(call => call[0]), ["set", "send"]);
-  assert.equal(calls[1][4], "control", "commands use the same response feature id as Control-Panel featureApi('control')");
+  assert.deepEqual(calls.map(call => call[0]), ["send"]);
+  assert.equal(calls[0][4], "control", "commands use the same response feature id as Control-Panel featureApi('control')");
+  env.actions.commitDisable("luck", { puppeteer: target, peerId: "2", plan: result.plan });
+  assert.deepEqual(calls.map(call => call[0]), ["send", "set"]);
   const received = [];
   const controlWorkspaceListener = fn => message => {
     if (message && message.feature === "control") fn(message);
   };
   controlWorkspaceListener(item => received.push(item))({
-    feature: calls[1][4], command: "luck.set", status: "ok", from: "2"
+    feature: "control", command: "luck.set", status: "ok", from: "2"
   });
   assert.equal(received.length, 1, "open feature workspaces receive Active command responses");
   assert.equal(miniEvents.length, 1, "pinned minis receive the workspace-source state they accept");
@@ -508,7 +588,7 @@ test("Active actions reach open workspace and pinned-mini listeners and pass the
   assert.deepEqual(workspaceEvents[0].state, miniEvents[0].state);
 });
 
-test("applyDisable guards invalid/unsafe requests and rolls back saved state and published state when sending fails", () => {
+test("applyDisable guards invalid/unsafe requests and never writes or publishes when sending fails", () => {
   const env = loadActionsEnv();
   const events = [];
   env.shared.subscribe("luck", event => events.push(clone(event)));
@@ -549,36 +629,34 @@ test("applyDisable guards invalid/unsafe requests and rolls back saved state and
   assert.match(noSetter.error, /Control settings are unavailable/);
   assert.equal(calls.length, 0);
 
-  const setFailure = env.actions.applyDisable("luck", {
-    puppeteer: createActionTarget(calls, { setError: new Error("disk full") }), peerId: "2", snapshot: snap({ enabled: true, luck: 5 })
+  calls.length = 0;
+  events.length = 0;
+  const setFailurePlan = env.actions.planDisable("luck", snap({ enabled: true, luck: 5 }));
+  const setFailure = env.actions.commitDisable("luck", {
+    puppeteer: createActionTarget(calls, { setError: new Error("disk full") }),
+    peerId: "2", plan: setFailurePlan
   });
   assert.equal(setFailure.ok, false);
   assert.match(setFailure.error, /Could not save the disabled settings: disk full/);
+  assert.equal(events.length, 0, "a failed commit publishes nothing");
 
   calls.length = 0;
   events.length = 0;
   const previous = { enabled: true, luck: 12 };
-  const rollback = env.actions.applyDisable("luck", {
+  const failedSend = env.actions.applyDisable("luck", {
     puppeteer: createActionTarget(calls, { sendError: new Error("link down") }),
     peerId: "2", snapshot: snap(previous)
   });
-  assert.equal(rollback.ok, false);
-  assert.match(rollback.error, /Could not turn off this feature: link down/);
-  assert.deepEqual(calls, [
-    ["set", "luck", "state", { enabled: false, luck: 12 }, "2"],
-    ["send", "luck.set", { enabled: false, luck: 12 }, "2", "control"],
-    ["set", "luck", "state", { enabled: true, luck: 12 }, "2"]
-  ], "a failed send restores the previous saved state");
-  assert.deepEqual(events, [
-    { controlId: "luck", peerId: "2", source: "workspace", state: { enabled: false, luck: 12 } },
-    { controlId: "luck", peerId: "2", source: "mini", state: { enabled: false, luck: 12 } },
-    { controlId: "luck", peerId: "2", source: "workspace", state: { enabled: true, luck: 12 } },
-    { controlId: "luck", peerId: "2", source: "mini", state: { enabled: true, luck: 12 } }
-  ], "the previous state is republished to minis and open workspaces after rollback");
+  assert.equal(failedSend.ok, false);
+  assert.match(failedSend.error, /Could not turn off this feature: link down/);
+  assert.deepEqual(calls, [["send", "luck.set", { enabled: false, luck: 12 }, "2", "control"]],
+    "a failed send never touches saved state and needs no rollback write");
+  assert.deepEqual(events, [], "a failed send publishes nothing");
 });
 
 const SYNC_CATALOGUE = Object.freeze([
   { id: "luck", title: "Luck" },
+  { id: "speech-controls", title: "Speech Controls" },
   { id: "blindness", title: "Blindness" },
   { id: "words", title: "Words" },
   { id: "type", title: "Type" },
@@ -610,7 +688,9 @@ function createFakePuppeteer() {
       calls.getSetting.push([id, key, String(peerId)]);
       let value = settings.get(sKey(peerId, id, key));
       const rec = records.get(rKey(peerId, id));
-      if (key === "state" && rec) {
+      if (key === "savedState") {
+        value = settings.get(sKey(peerId, id, "state"));
+      } else if (key === "state" && rec) {
         const hasSavedState = settings.has(sKey(peerId, id, "state"));
         if (!(rec.status === "failed" && hasSavedState)) value = rec.payload;
       }
@@ -691,6 +771,7 @@ function loadSyncEnv() {
   window.window = window;
   const context = vm.createContext({ window, console: silentConsole });
   vm.runInContext(read("Features/Mini-Controls-Shared.js"), context, { filename: "Features/Mini-Controls-Shared.js" });
+  vm.runInContext(read("Features/Speech-Rules.js"), context, { filename: "Features/Speech-Rules.js" });
   window.PuppetClientControlCatalogue = SYNC_CATALOGUE;
   vm.runInContext(read("Features/Active-Model.js"), context, { filename: "Features/Active-Model.js" });
   vm.runInContext(read("Features/Active-Actions.js"), context, { filename: "Features/Active-Actions.js" });
@@ -917,7 +998,8 @@ test("Active sync toggleOff uses the real action pathway, removes the row synchr
       applyCalls += 1;
       nested = duplicateController.toggleOff(id);
       return realActions.applyDisable(id, options);
-    }
+    },
+    commitDisable: realActions.commitDisable
   });
   const duplicate = makeSyncController(duplicateEnv);
   duplicateController = duplicate.controller;
@@ -984,10 +1066,8 @@ test("Active sync toggleOff refuses unverified/stale targets and leaves rows int
   assert.equal(rollback.errors.length, 1);
   assert.equal(rollback.controller.isBusy("luck"), false, "busy guard clears after failure");
   assert.deepEqual(Array.from(rollback.controller.getRows(), row => row.id), ["luck"], "the active row stays visible after a failed send");
-  assert.deepEqual(rollbackEnv.fake.calls.setSetting, [
-    ["luck", "state", { enabled: false, luck: 4 }, "2"],
-    ["luck", "state", { enabled: true, luck: 4 }, "2"]
-  ], "saved state is rolled back");
+  assert.deepEqual(rollbackEnv.fake.calls.setSetting, [],
+    "saved state is never optimistically overwritten, so no rollback write is needed");
   assert.equal(rollbackEnv.fake.calls.send.length, 1);
   rollback.controller.stop();
 });
@@ -1010,10 +1090,8 @@ test("Active sync keeps an active row when a failed record is saved and the save
   assert.equal(result.ok, false);
   assert.match(result.error, /Transport could not send the command/);
   assert.equal(errors.length, 1);
-  assert.deepEqual(env.fake.calls.setSetting, [
-    ["luck", "state", { enabled: false, luck: 4 }, "2"],
-    ["luck", "state", { enabled: true, luck: 4 }, "2"]
-  ], "saved state is rolled back even when the failed record is persisted");
+  assert.deepEqual(env.fake.calls.setSetting, [],
+    "saved state stays active even when the failed record is persisted");
   assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["luck"], "the active row stays visible after a failed send");
   assert.equal(changes.length, 1, "no false removal is emitted for the failed turn-off");
   assert.equal(controller.isBusy("luck"), false);
@@ -1043,6 +1121,436 @@ test("Active sync keeps an active row when a failed record is saved and the save
     "a later failed-record refresh does not silently drop the row");
   assert.equal(type.changes.length, 1);
   type.controller.stop();
+});
+
+test("Active sync keeps a feature visible and busy until confirmation, commits once on ok and ignores duplicate acks", () => {
+  const env = loadSyncEnv();
+  env.fake.setSetting("luck", "state", { enabled: true, luck: 9 }, "2");
+  const events = [];
+  env.shared.subscribe("luck", event => events.push(clone(event)));
+  const { controller, errors } = makeSyncController(env);
+  controller.start();
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["luck"]);
+  env.fake.setSendHandler((command, payload, peerId) => {
+    env.fake.setRecord("luck", {
+      controlId: "luck", enabled: false, payload: clone(payload), status: "pending",
+      revision: 2, operationId: "req-1"
+    }, peerId);
+    return "req-1";
+  });
+  env.fake.clearCalls();
+  const result = controller.toggleOff("luck");
+  assert.equal(result.ok, true);
+  assert.equal(controller.isBusy("luck"), true);
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["luck"],
+    "the row stays visible while confirmation is pending");
+  assert.equal(env.fake.calls.setSetting.length, 0, "nothing is saved before confirmation");
+  assert.equal(events.length, 0, "nothing is published before confirmation");
+  assert.deepEqual(clone(controller.toggleOff("luck")), { ok: false, busy: true },
+    "rapid repeated toggles are blocked while the request is pending");
+  assert.equal(env.fake.calls.send.length, 1);
+
+  const confirmed = {
+    controlId: "luck", enabled: false, payload: { enabled: false, luck: 9 },
+    status: "confirmed", revision: 2, operationId: "req-1"
+  };
+  env.fake.setRecord("luck", confirmed, "2");
+  const ack = { from: "2", feature: "control", command: "luck.set", status: "ok",
+    requestId: "req-1", controlId: "luck", controlRevision: 2 };
+  env.fake.emitResponse(ack);
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), [],
+    "the row disappears only after confirmation");
+  assert.equal(controller.isBusy("luck"), false);
+  assert.deepEqual(env.fake.calls.setSetting, [["luck", "state", { enabled: false, luck: 9 }, "2"]]);
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[0].state, { enabled: false, luck: 9 });
+  assert.equal(errors.length, 0);
+
+  env.fake.emitResponse(ack);
+  assert.equal(env.fake.calls.setSetting.length, 1, "duplicate acknowledgements never commit twice");
+  assert.equal(events.length, 2);
+  assert.equal(errors.length, 0);
+  controller.stop();
+});
+
+test("Active sync handles asynchronous rejection without leaving a hidden or falsely disabled feature", () => {
+  const env = loadSyncEnv();
+  env.fake.setSetting("luck", "state", { enabled: true, luck: 9 }, "2");
+  const events = [];
+  env.shared.subscribe("luck", event => events.push(clone(event)));
+  const { controller, errors } = makeSyncController(env);
+  controller.start();
+  env.fake.setSendHandler((command, payload, peerId) => {
+    env.fake.setRecord("luck", {
+      controlId: "luck", enabled: false, payload: clone(payload), status: "pending",
+      revision: 2, operationId: "req-1"
+    }, peerId);
+    return "req-1";
+  });
+  env.fake.clearCalls();
+  assert.equal(controller.toggleOff("luck").ok, true);
+  assert.equal(controller.isBusy("luck"), true);
+  assert.equal(env.fake.calls.setSetting.length, 0);
+
+  env.fake.setRecord("luck", {
+    controlId: "luck", enabled: false, payload: { enabled: false, luck: 9 },
+    status: "failed", revision: 2, operationId: "req-1", lastError: "Puppet refused the disable."
+  }, "2");
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "luck.set", status: "error",
+    requestId: "req-1", controlId: "luck", controlRevision: 2,
+    error: { message: "Puppet refused the disable." }
+  });
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["luck"],
+    "the active row is restored/kept after asynchronous rejection");
+  assert.equal(controller.isBusy("luck"), false, "the toggle is usable again after rejection");
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /Puppet refused the disable/);
+  assert.equal(env.fake.calls.setSetting.length, 0, "rejection never overwrites the saved active state");
+  assert.equal(events.length, 0, "rejection never publishes a disabled state");
+  assert.deepEqual(clone(env.fake.api.getControlSetting("luck", "savedState", null, "2")),
+    { enabled: true, luck: 9 });
+
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "luck.set", status: "ok",
+    requestId: "req-1", controlId: "luck", controlRevision: 2
+  });
+  assert.equal(errors.length, 1, "duplicate/late failure handling adds no notification");
+  assert.equal(env.fake.calls.setSetting.length, 0, "late stale ok cannot override a failed request");
+  assert.equal(events.length, 0);
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["luck"]);
+  controller.stop();
+});
+
+test("Active sync handles queued, timeout, delayed acknowledgement and a retried pending toggle", () => {
+  const env = loadSyncEnv();
+  env.fake.setSetting("luck", "state", { enabled: true, luck: 5 }, "2");
+  const { controller, errors } = makeSyncController(env);
+  controller.start();
+  let sendCount = 0;
+  env.fake.setSendHandler((command, payload, peerId) => {
+    sendCount += 1;
+    const requestId = "req-" + sendCount;
+    env.fake.setRecord("luck", {
+      controlId: "luck", enabled: false, payload: clone(payload), status: "pending",
+      revision: 1 + sendCount, operationId: requestId
+    }, peerId);
+    return requestId;
+  });
+  env.fake.clearCalls();
+  assert.equal(controller.toggleOff("luck").ok, true);
+
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "luck.set", status: "queued",
+    requestId: "req-1", controlId: "luck", controlRevision: 2
+  });
+  assert.equal(controller.isBusy("luck"), true, "queued delivery stays pending");
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["luck"]);
+  assert.equal(env.fake.calls.setSetting.length, 0);
+
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "luck.set", status: "timeout",
+    requestId: "req-1", controlId: "luck", controlRevision: 2
+  });
+  assert.equal(controller.isBusy("luck"), false, "timeout re-enables the toggle after a bounded wait");
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["luck"],
+    "timeout keeps the feature visible because delivery is unconfirmed");
+  assert.equal(env.fake.calls.setSetting.length, 0);
+  assert.equal(errors.length, 0);
+
+  // The user retries after the timeout; the new request supersedes the old
+  // pending operation. A stale acknowledgement for the old request is ignored.
+  assert.equal(controller.toggleOff("luck").ok, true);
+  assert.equal(controller.isBusy("luck"), true);
+  assert.equal(env.fake.calls.send.length, 2);
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "luck.set", status: "ok",
+    requestId: "req-1", controlId: "luck", controlRevision: 2
+  });
+  assert.equal(controller.isBusy("luck"), true, "a stale acknowledgement leaves the new request pending");
+  assert.equal(env.fake.calls.setSetting.length, 0);
+
+  env.fake.setRecord("luck", {
+    controlId: "luck", enabled: false, payload: { enabled: false, luck: 5 },
+    status: "confirmed", revision: 3, operationId: "req-2"
+  }, "2");
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "luck.set", status: "ok",
+    requestId: "req-2", controlId: "luck", controlRevision: 3
+  });
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), []);
+  assert.equal(controller.isBusy("luck"), false);
+  assert.deepEqual(env.fake.calls.setSetting, [["luck", "state", { enabled: false, luck: 5 }, "2"]]);
+  assert.equal(errors.length, 0);
+  controller.stop();
+});
+
+test("Active sync allows retrying a timed-out Type clear without dropping its row", () => {
+  const env = loadSyncEnv();
+  env.fake.setRecord("type", {
+    controlId: "type", enabled: true, payload: { text: "hello" }, status: "confirmed",
+    revision: 1, operationId: "type-initial"
+  }, "2");
+  const { controller, errors } = makeSyncController(env);
+  controller.start();
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["type"]);
+  let sendCount = 0;
+  env.fake.setSendHandler((command, payload, peerId) => {
+    sendCount += 1;
+    const requestId = "type-req-" + sendCount;
+    env.fake.setRecord("type", {
+      controlId: "type", enabled: false, payload: clone(payload), status: "pending",
+      revision: 1 + sendCount, operationId: requestId
+    }, peerId);
+    return requestId;
+  });
+  env.fake.clearCalls();
+  assert.equal(controller.toggleOff("type").ok, true);
+  assert.equal(controller.isBusy("type"), true);
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "type.clear", status: "timeout",
+    requestId: "type-req-1", controlId: "type", controlRevision: 2
+  });
+  assert.equal(controller.isBusy("type"), false, "timeout re-enables the toggle");
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["type"],
+    "the timed-out Type row stays visible");
+  assert.equal(errors.length, 0);
+  assert.equal(controller.toggleOff("type").ok, true,
+    "the stored pending row authorises a retry even without saved state");
+  assert.equal(env.fake.calls.send.length, 2);
+  assert.equal(controller.isBusy("type"), true);
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "type.clear", status: "ok",
+    requestId: "type-req-1", controlId: "type", controlRevision: 2
+  });
+  assert.equal(controller.isBusy("type"), true, "the stale ack leaves the retry pending");
+  env.fake.setRecord("type", {
+    controlId: "type", enabled: false, payload: {}, status: "confirmed",
+    revision: 3, operationId: "type-req-2"
+  }, "2");
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "type.clear", status: "ok",
+    requestId: "type-req-2", controlId: "type", controlRevision: 3
+  });
+  assert.equal(controller.isBusy("type"), false);
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), []);
+  assert.equal(errors.length, 0);
+  controller.stop();
+});
+
+test("Active sync settles a timed-out request on its delayed acknowledgement when no newer request exists", () => {
+  const env = loadSyncEnv();
+  env.fake.setSetting("luck", "state", { enabled: true, luck: 4 }, "2");
+  const { controller, errors } = makeSyncController(env);
+  controller.start();
+  env.fake.setSendHandler((command, payload, peerId) => {
+    env.fake.setRecord("luck", {
+      controlId: "luck", enabled: false, payload: clone(payload), status: "pending",
+      revision: 2, operationId: "req-1"
+    }, peerId);
+    return "req-1";
+  });
+  assert.equal(controller.toggleOff("luck").ok, true);
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "luck.set", status: "timeout",
+    requestId: "req-1", controlId: "luck", controlRevision: 2
+  });
+  assert.equal(controller.isBusy("luck"), false);
+  env.fake.setRecord("luck", {
+    controlId: "luck", enabled: false, payload: { enabled: false, luck: 4 },
+    status: "confirmed", revision: 2, operationId: "req-1"
+  }, "2");
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "luck.set", status: "ok",
+    requestId: "req-1", controlId: "luck", controlRevision: 2
+  });
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), []);
+  assert.deepEqual(env.fake.calls.setSetting, [["luck", "state", { enabled: false, luck: 4 }, "2"]]);
+  assert.equal(errors.length, 0);
+  controller.stop();
+});
+
+test("Active sync never lets an old pending disable overwrite a newer workspace action", () => {
+  const env = loadSyncEnv();
+  env.fake.setSetting("luck", "state", { enabled: true, luck: 9 }, "2");
+  const published = [];
+  env.shared.subscribe("luck", event => published.push(clone(event)));
+  const { controller, errors } = makeSyncController(env);
+  controller.start();
+  env.fake.setSendHandler((command, payload, peerId) => {
+    env.fake.setRecord("luck", {
+      controlId: "luck", enabled: false, payload: clone(payload), status: "pending",
+      revision: 2, operationId: "req-1"
+    }, peerId);
+    return "req-1";
+  });
+  env.fake.clearCalls();
+  assert.equal(controller.toggleOff("luck").ok, true);
+  assert.equal(controller.isBusy("luck"), true);
+
+  // Another surface publishes a newer enabled state (for example the mini or
+  // full workspace reverses/changes the feature while Active waits).
+  env.fake.setSetting("luck", "state", { enabled: true, luck: 9 }, "2");
+  env.shared.publish("luck", "2", "mini", { enabled: true, luck: 9 });
+  assert.equal(controller.isBusy("luck"), false, "the pending operation is superseded");
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["luck"]);
+  const publishedAfterSurfaceChange = published.length;
+
+  env.fake.setRecord("luck", {
+    controlId: "luck", enabled: true, payload: { enabled: true, luck: 9 },
+    status: "confirmed", revision: 3, operationId: "req-2"
+  }, "2");
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "luck.set", status: "ok",
+    requestId: "req-1", controlId: "luck", controlRevision: 2
+  });
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["luck"]);
+  assert.equal(env.fake.calls.setSetting.length, 0,
+    "the stale acknowledgement never writes the old disabled state");
+  assert.equal(published.length, publishedAfterSurfaceChange,
+    "the stale acknowledgement publishes nothing");
+  assert.equal(errors.length, 0);
+  controller.stop();
+});
+
+test("Active sync drops a superseded pending disable when another surface confirms a newer revision", () => {
+  const env = loadSyncEnv();
+  env.fake.setSetting("luck", "state", { enabled: true, luck: 6 }, "2");
+  const events = [];
+  env.shared.subscribe("luck", event => events.push(clone(event)));
+  const { controller, errors } = makeSyncController(env);
+  controller.start();
+  env.fake.setSendHandler((command, payload, peerId) => {
+    env.fake.setRecord("luck", {
+      controlId: "luck", enabled: false, payload: clone(payload), status: "pending",
+      revision: 2, operationId: "req-1"
+    }, peerId);
+    return "req-1";
+  });
+  env.fake.clearCalls();
+  assert.equal(controller.toggleOff("luck").ok, true);
+
+  env.fake.setRecord("luck", {
+    controlId: "luck", enabled: false, payload: { enabled: false, luck: 6 },
+    status: "confirmed", revision: 3, operationId: "req-2"
+  }, "2");
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "luck.set", status: "ok",
+    requestId: "req-2", controlId: "luck", controlRevision: 3
+  });
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), []);
+  assert.equal(env.fake.calls.setSetting.length, 0,
+    "the newer surface owns persistence; the superseded Active request writes nothing");
+  assert.equal(events.length, 0, "the superseded Active request publishes nothing");
+  assert.equal(errors.length, 0);
+  assert.equal(controller.isBusy("luck"), false);
+  controller.stop();
+});
+
+test("Active sync reconciles pending disables across disconnect/reconnect and control-sync snapshots", () => {
+  const env = loadSyncEnv();
+  env.fake.setSetting("luck", "state", { enabled: true, luck: 8 }, "2");
+  const events = [];
+  env.shared.subscribe("luck", event => events.push(clone(event)));
+  const { controller, changes, errors } = makeSyncController(env);
+  controller.start();
+  env.fake.setSendHandler((command, payload, peerId) => {
+    env.fake.setRecord("luck", {
+      controlId: "luck", enabled: false, payload: clone(payload), status: "pending",
+      revision: 2, operationId: "req-1"
+    }, peerId);
+    return "req-1";
+  });
+  env.fake.clearCalls();
+  assert.equal(controller.toggleOff("luck").ok, true);
+
+  env.fake.setPeer({ id: "2", label: "Puppet", bonded: false, metadata: {} });
+  env.fake.emitStatus(env.fake.getPeer());
+  assert.deepEqual(Array.from(controller.getRows(), row => [row.id, row.canToggle]), [["luck", false]]);
+  assert.equal(controller.isBusy("luck"), true, "pending state survives a disconnect");
+  env.fake.setPeer({ id: "2", label: "Puppet", bonded: true, metadata: {} });
+  env.fake.emitStatus(env.fake.getPeer());
+  assert.deepEqual(Array.from(controller.getRows(), row => [row.id, row.canToggle]), [["luck", true]]);
+  assert.equal(controller.isBusy("luck"), true);
+
+  // A remote snapshot confirms the exact requested revision; the pending
+  // operation commits once and the snapshot also surfaces unrelated changes.
+  env.fake.setRecord("luck", {
+    controlId: "luck", enabled: false, payload: { enabled: false, luck: 8 },
+    status: "confirmed", revision: 2, operationId: "req-1"
+  }, "2");
+  env.fake.setRecord("blindness", {
+    controlId: "blindness", enabled: true, payload: { blurEnabled: true },
+    status: "confirmed", revision: 1, operationId: "sync-blindness"
+  }, "2");
+  env.fake.emitResponse({
+    from: "2", feature: "control-sync", command: "controlState.get", status: "ok",
+    result: { controls: [] }
+  });
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["blindness"],
+    "the snapshot confirmation settles the pending row and refreshes other controls");
+  assert.equal(controller.isBusy("luck"), false);
+  assert.deepEqual(env.fake.calls.setSetting, [["luck", "state", { enabled: false, luck: 8 }, "2"]]);
+  assert.equal(events.length, 2);
+  assert.equal(errors.length, 0);
+  assert.ok(changes.length >= 2);
+  controller.stop();
+});
+
+test("Active sync Speech Controls disable preserves the complete saved configuration on confirmation", () => {
+  const env = loadSyncEnv();
+  const speech = {
+    enabled: true,
+    blockedWords: ["secret"],
+    replacements: [{ from: "hate", to: "like", mode: "chance", chance: 100, everyN: 2 }],
+    shouting: { enabled: true, threshold: 75 },
+    maxWords: { enabled: true, value: 20 },
+    minWords: { enabled: false, value: 3 },
+    maxCharsPerWord: { enabled: true, value: 9 }
+  };
+  env.fake.setSetting("speech-controls", "state", speech, "2");
+  const events = [];
+  env.shared.subscribe("speech-controls", event => events.push(clone(event)));
+  const { controller, errors } = makeSyncController(env);
+  controller.start();
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["speech-controls"]);
+  env.fake.setSendHandler((command, payload, peerId) => {
+    assert.equal(command, "speech-controls.set");
+    assert.equal(payload.enabled, false);
+    env.fake.setRecord("speech-controls", {
+      controlId: "speech-controls", enabled: false, payload: clone(payload), status: "pending",
+      revision: 2, operationId: "req-1"
+    }, peerId);
+    return "req-1";
+  });
+  env.fake.clearCalls();
+  assert.equal(controller.toggleOff("speech-controls").ok, true);
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), ["speech-controls"],
+    "the row stays while Speech Controls disable is pending");
+  assert.equal(env.fake.calls.setSetting.length, 0);
+  assert.equal(events.length, 0);
+  assert.deepEqual(clone(env.fake.api.getControlSetting("speech-controls", "savedState", null, "2")), speech,
+    "the saved configuration is untouched before confirmation");
+
+  const disabled = { ...speech, enabled: false };
+  env.fake.setRecord("speech-controls", {
+    controlId: "speech-controls", enabled: false, payload: disabled, status: "confirmed",
+    revision: 2, operationId: "req-1"
+  }, "2");
+  env.fake.emitResponse({
+    from: "2", feature: "control", command: "speech-controls.set", status: "ok",
+    requestId: "req-1", controlId: "speech-controls", controlRevision: 2
+  });
+  assert.deepEqual(Array.from(controller.getRows(), row => row.id), []);
+  assert.equal(controller.isBusy("speech-controls"), false);
+  assert.deepEqual(env.fake.calls.setSetting, [["speech-controls", "state", disabled, "2"]]);
+  assert.deepEqual(clone(env.fake.api.getControlSetting("speech-controls", "savedState", null, "2")), disabled,
+    "blocked words, replacements, limits and shouting settings are all preserved");
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[0].state, disabled);
+  assert.deepEqual(events[1].state, disabled);
+  assert.equal(errors.length, 0);
+  controller.stop();
 });
 
 test("Active sync validates options and required dependencies fail closed", () => {

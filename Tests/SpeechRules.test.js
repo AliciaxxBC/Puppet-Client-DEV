@@ -57,6 +57,52 @@ test("config validation rejects malformed input and keeps contradictory limits o
   assert.deepEqual(plain(sanitised.blockedWords), ["ok"]);
 });
 
+test("enabled:false stops runtime enforcement while preserving the complete configuration for re-enable", () => {
+  assert.equal(RULES.defaultConfig().enabled, true);
+  assert.equal(RULES.validateConfig({ enabled: "yes" }).ok, false);
+  assert.equal(RULES.sanitiseConfig({ enabled: "no", blockedWords: ["bad"] }).enabled, true,
+    "non-boolean saved activation values fail safe to enabled");
+  const disabled = RULES.validateConfig({
+    enabled: false,
+    blockedWords: ["forbidden"],
+    replacements: ["hate:like"],
+    shouting: { enabled: true, threshold: 70 },
+    maxWords: { enabled: true, value: 2 },
+    minWords: { enabled: false, value: 1 },
+    maxCharsPerWord: { enabled: true, value: 5 }
+  });
+  assert.equal(disabled.ok, true);
+  assert.equal(disabled.config.enabled, false);
+  assert.deepEqual(plain(disabled.config.blockedWords), ["forbidden"]);
+  assert.equal(disabled.config.replacements[0].from, "hate");
+  assert.equal(disabled.config.shouting.enabled, true);
+  assert.equal(disabled.config.shouting.threshold, 70);
+  assert.equal(disabled.config.maxWords.enabled, true);
+  assert.equal(disabled.config.maxWords.value, 2);
+  assert.equal(disabled.config.maxCharsPerWord.enabled, true);
+  assert.equal(disabled.config.maxCharsPerWord.value, 5);
+  assert.equal(RULES.sanitiseConfig(disabled.config).enabled, false);
+
+  const engine = RULES.createEngine(disabled.config);
+  assert.equal(engine.config.enabled, false);
+  assert.deepEqual(plain(engine.config.blockedWords), ["forbidden"],
+    "the engine keeps the disabled rules available for inspection");
+  assert.equal(engine.findBlocked("forbidden"), null, "blocked words do not run while disabled");
+  const allowed = engine.evaluate("forbidden hate FORBIDDEN SHOUTING NOW");
+  assert.equal(allowed.ok, true, "shouting and word limits do not run while disabled");
+  assert.equal(allowed.output, "forbidden hate FORBIDDEN SHOUTING NOW",
+    "replacements do not run while disabled");
+
+  const reenabled = RULES.createEngine({ ...disabled.config, enabled: true });
+  assert.equal(reenabled.findBlocked("forbidden")?.rule?.raw, "forbidden",
+    "re-enabling restores blocked word enforcement with the preserved rules");
+  assert.equal(reenabled.evaluate("hate").output, "like",
+    "re-enabling restores replacement rules");
+  assert.equal(reenabled.evaluate("forbidden").ok, false);
+  assert.equal(reenabled.evaluate("too many words here").ok, false,
+    "re-enabling restores preserved word limits");
+});
+
 test("blocked word matching handles case, separators, obfuscation, typos and false positives", () => {
   const engine = RULES.createEngine(configWith({ blockedWords: ["forbidden"] }));
   for (const text of [

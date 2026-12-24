@@ -1,6 +1,6 @@
 /* Puppet Client Active workspace quick-toggle actions.
- * Pure planning plus the synchronous adapter that turns an active control off
- * through the existing control-state save, command and mini-bus pathways.
+ * Pure planning plus adapters that send a disable through the existing control
+ * response channel and commit/publish the disabled state only on confirmation.
  * No DOM, timers, polling, observers, network reads or duplicated feature
  * state. Each control disables itself with the same command and payload shape
  * its own workspace or pinned mini already uses.
@@ -48,12 +48,14 @@
   }
 
   function clampInt(value, min, max, fallback) {
+    if (value === null || value === undefined || value === "") return fallback;
     const number = Number(value);
     if (!Number.isFinite(number)) return fallback;
     return Math.max(min, Math.min(max, Math.round(number)));
   }
 
   function clampNumber(value, min, max, fallback) {
+    if (value === null || value === undefined || value === "") return fallback;
     const number = Number(value);
     if (!Number.isFinite(number)) return fallback;
     return Math.max(min, Math.min(max, number));
@@ -62,12 +64,12 @@
   function collect(snapshot) {
     const source = isObject(snapshot) ? snapshot : {};
     const record = isObject(source.record) ? source.record : null;
-    const failed = !!(record && record.status === "failed");
+    const ignored = !!(record && (record.status === "failed" || record.status === "pending"));
     return {
       peer: isObject(source.peer) ? source.peer : null,
       record,
-      failed,
-      rawPayload: record && !failed && isObject(record.payload) ? record.payload : null,
+      ignored,
+      rawPayload: record && !ignored && isObject(record.payload) ? record.payload : null,
       state: isObject(source.state) ? source.state : null,
       confirmed: isObject(source.confirmedState) ? source.confirmedState : null,
       draft: isObject(source.draft) ? source.draft : null
@@ -164,57 +166,33 @@
     }
   }
 
-  function defaultSpeechConfig(current) {
+  // Disabling preserves all user rules and limit values; only the top-level
+  // activation flag changes. Group toggles remain exactly as saved.
+  function speechDisabledFallback(current) {
     const source = isObject(current) ? current : {};
+    const group = (key, field, min, max, fallback) => ({
+      enabled: isObject(source[key]) && source[key].enabled === true,
+      [field]: clampInt(isObject(source[key]) ? source[key][field] : null, min, max, fallback)
+    });
     return {
-      blockedWords: [],
-      replacements: [],
-      shouting: {
-        enabled: false,
-        threshold: clampInt(isObject(source.shouting) ? source.shouting.threshold : null, 50, 100, 60)
-      },
-      maxWords: {
-        enabled: false,
-        value: clampInt(isObject(source.maxWords) ? source.maxWords.value : null, 0, 10000, 10)
-      },
-      minWords: {
-        enabled: false,
-        value: clampInt(isObject(source.minWords) ? source.minWords.value : null, 0, 10000, 1)
-      },
-      maxCharsPerWord: {
-        enabled: false,
-        value: clampInt(isObject(source.maxCharsPerWord) ? source.maxCharsPerWord.value : null, 1, 200, 12)
-      }
+      enabled: false,
+      blockedWords: Array.isArray(source.blockedWords) ? clone(source.blockedWords) : [],
+      replacements: Array.isArray(source.replacements) ? clone(source.replacements) : [],
+      shouting: group("shouting", "threshold", 50, 100, 60),
+      maxWords: group("maxWords", "value", 0, 10000, 10),
+      minWords: group("minWords", "value", 0, 10000, 1),
+      maxCharsPerWord: group("maxCharsPerWord", "value", 1, 200, 12)
     };
   }
 
   function speechDisabledConfig(current) {
-    const rules = ROOT.PuppetClientSpeechRules;
-    if (rules && typeof rules.defaultConfig === "function") {
-      try {
-        const base = rules.defaultConfig();
-        if (isObject(base)) {
-          const source = isObject(current) ? current : {};
-          for (const key of ["shouting", "maxWords", "minWords", "maxCharsPerWord"]) {
-            if (!isObject(base[key])) continue;
-            base[key].enabled = false;
-            if (isObject(source[key])) {
-              if (key === "shouting" && Number.isFinite(Number(source[key].threshold))) {
-                base[key].threshold = clampInt(source[key].threshold, 50, 100, base[key].threshold);
-              } else if (Number.isFinite(Number(source[key].value))) {
-                const min = key === "maxCharsPerWord" ? 1 : 0;
-                const max = key === "maxCharsPerWord" ? 200 : 10000;
-                base[key].value = clampInt(source[key].value, min, max, base[key].value);
-              }
-            }
-          }
-          base.blockedWords = [];
-          base.replacements = [];
-          return base;
-        }
-      } catch {}
+    const sanitised = sanitiseWith("PuppetClientSpeechRules", "sanitiseConfig",
+      isObject(current) ? current : {});
+    if (sanitised) {
+      sanitised.enabled = false;
+      return sanitised;
     }
-    return defaultSpeechConfig(current);
+    return speechDisabledFallback(current);
   }
 
   function watermarkDefaults(current) {
@@ -259,11 +237,11 @@
           const current = configFrom(ctx, SPEECH_KEYS, null);
           const disabled = speechDisabledConfig(current);
           return {
-            command: "speech-controls.clear",
-            payload: {},
-            settingKey: null,
-            settingValue: null,
-            publishState: disabled
+            command: "speech-controls.set",
+            payload: clone(disabled),
+            settingKey: "state",
+            settingValue: clone(disabled),
+            publishState: clone(disabled)
           };
         }
 
@@ -534,17 +512,42 @@
     }
   }
 
-  function previousValueFor(snapshot, puppeteer, id, key, peerId) {
-    if (isObject(snapshot) && hasOwn(snapshot, key) &&
-        snapshot[key] !== null && snapshot[key] !== undefined) return snapshot[key];
-    if (puppeteer && typeof puppeteer.getControlSetting === "function") {
-      try {
-        const value = puppeteer.getControlSetting(id, key, null, peerId);
-        if (value !== null && value !== undefined) return value;
-      } catch {}
+  // Persists and publishes the disabled state only after the Puppet confirmed
+  // the command (or for the rare synchronous confirmed transport record).
+  function commitDisable(id, options) {
+    if (typeof id !== "string" || !VALID_ID.test(id)) {
+      return { ok: false, committed: false, error: "Unknown feature." };
     }
-    if (isObject(snapshot) && hasOwn(snapshot, key)) return snapshot[key];
-    return null;
+    if (!isObject(options)) {
+      return { ok: false, committed: false, error: "Quick controls are unavailable." };
+    }
+    const puppeteer = options.puppeteer;
+    const plan = isObject(options.plan) ? options.plan : null;
+    if (!plan) {
+      return { ok: false, committed: false, error: "Nothing to commit." };
+    }
+    const peerId = options.peerId != null ? String(options.peerId) : "";
+    if (!peerId || peerId === "undefined" || peerId === "null") {
+      return { ok: false, committed: false, error: "Select a verified Puppet tether first." };
+    }
+    const hasSetting = typeof plan.settingKey === "string" && plan.settingKey.length > 0;
+    if (hasSetting) {
+      if (!puppeteer || typeof puppeteer.setControlSetting !== "function") {
+        return { ok: false, committed: false, error: "Control settings are unavailable; the disabled settings were not saved." };
+      }
+      try {
+        puppeteer.setControlSetting(id, plan.settingKey, clone(plan.settingValue), peerId);
+      } catch (error) {
+        return {
+          ok: false,
+          committed: false,
+          error: "Could not save the disabled settings: " +
+            (error && error.message ? error.message : String(error))
+        };
+      }
+    }
+    if (plan.publishState !== undefined) publishState(id, peerId, plan.publishState);
+    return { ok: true, committed: true };
   }
 
   function applyDisable(id, options) {
@@ -582,43 +585,14 @@
       return { ok: false, error: "Control settings are unavailable; the feature was not changed." };
     }
 
-    let previous;
-    if (hasSetting) {
-      previous = previousValueFor(snapshot, puppeteer, id, plan.settingKey, peerId);
-      try {
-        puppeteer.setControlSetting(id, plan.settingKey, clone(plan.settingValue), peerId);
-      } catch (error) {
-        return {
-          ok: false,
-          error: "Could not save the disabled settings: " +
-            (error && error.message ? error.message : String(error))
-        };
-      }
-    }
-    if (plan.publishState !== undefined) publishState(id, peerId, plan.publishState);
-
+    let sent;
     try {
       // Send through the Control workspace's feature channel so every open
       // feature workspace receives the response through its existing
-      // context.onResponse listener (featureApi("control") filter).
-      puppeteer.sendCommand(plan.command, clone(plan.payload), peerId, "control");
+      // context.onResponse listener (featureApi("control") filter). Saved state
+      // and local surfaces are updated only after confirmation.
+      sent = puppeteer.sendCommand(plan.command, clone(plan.payload), peerId, "control");
     } catch (error) {
-      if (hasSetting) {
-        const restore = previous === undefined ? null : clone(previous);
-        try { puppeteer.setControlSetting(id, plan.settingKey, restore, peerId); } catch {}
-        if (plan.publishState !== undefined && restore !== null && restore !== undefined) {
-          publishState(id, peerId, restore);
-        }
-      } else if (plan.publishState !== undefined) {
-        const ctx = collect(snapshot);
-        const restore = effective(ctx) || ctx.confirmed;
-        if (restore !== null && restore !== undefined) {
-          publishState(id, peerId, restore);
-          if (id === "speech-controls" && typeof puppeteer.setControlSetting === "function") {
-            try { puppeteer.setControlSetting(id, "state", clone(restore), peerId); } catch {}
-          }
-        }
-      }
       return {
         ok: false,
         error: "Could not turn off this feature: " +
@@ -626,13 +600,27 @@
       };
     }
 
-    return { ok: true };
+    let requestId = typeof sent === "string" && sent ? sent : null;
+    if (isObject(sent)) {
+      if (typeof sent.requestId === "string" && sent.requestId) requestId = sent.requestId;
+      else if (typeof sent.id === "string" && sent.id) requestId = sent.id;
+      if (sent.status === "confirmed") {
+        const commit = commitDisable(id, { puppeteer, peerId, plan });
+        if (!commit.ok) {
+          return { ok: false, committed: false, requestId, error: commit.error };
+        }
+        return { ok: true, committed: true, requestId, plan };
+      }
+    }
+
+    return { ok: true, committed: false, requestId, plan };
   }
 
   ROOT.PuppetClientActiveActions = Object.freeze({
     VERSION,
     planDisable,
-    applyDisable
+    applyDisable,
+    commitDisable
   });
   console.info("[Puppet Client Active] Quick-toggle actions ready.");
 })();

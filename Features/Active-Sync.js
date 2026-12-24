@@ -113,12 +113,46 @@
     let lastSignature = null;
     let observedPeerId = null;
     let observedPeerKey = "";
+    let suppressMini = 0;
     const activeRows = new Map();
     const busy = new Set();
+    // In-memory pending quick-toggle operations only: { id, peerId, requestId,
+    // operationId, revision, plan, row, timedOut }. This is not a second state
+    // store; it tracks confirmation of the command already sent through Core.
+    const pendingOff = new Map();
 
     function notifyError(message) {
       try { onError(String(message)); }
       catch (error) { console.error("[Puppet Client Active] Error listener failed:", error); }
+    }
+
+    function pendingKey(peerId, controlId) {
+      return String(peerId) + "|" + String(controlId);
+    }
+
+    function pendingFor(controlId, peerId) {
+      return pendingOff.get(pendingKey(peerId, controlId)) || null;
+    }
+
+    function removePending(op) {
+      if (!op) return false;
+      const key = pendingKey(op.peerId, op.id);
+      if (pendingOff.get(key) !== op) return false;
+      pendingOff.delete(key);
+      return true;
+    }
+
+    function pendingBlocks(controlId, peerId) {
+      const op = pendingFor(controlId, peerId);
+      return !!(op && op.timedOut !== true);
+    }
+
+    function pendingOffHasPeer(peerId) {
+      const target = String(peerId);
+      for (const op of pendingOff.values()) {
+        if (String(op.peerId) === target) return true;
+      }
+      return false;
     }
 
     function readPeer() {
@@ -143,6 +177,16 @@
       }
     }
 
+    function readRecord(controlId, peerId) {
+      if (typeof puppeteer.getControlState !== "function") return null;
+      try {
+        const value = puppeteer.getControlState(controlId, peerId);
+        return value && typeof value === "object" ? value : null;
+      } catch {
+        return null;
+      }
+    }
+
     function readSnapshot(id, peer) {
       const snapshot = {
         peer: peer || null,
@@ -153,10 +197,8 @@
       };
       if (!peer || peer.id == null) return snapshot;
       const peerId = String(peer.id);
-      if (typeof puppeteer.getControlState === "function") {
-        try { snapshot.record = puppeteer.getControlState(id, peerId); }
-        catch { snapshot.record = null; }
-      }
+      snapshot.record = readRecord(id, peerId);
+      const pendingRecord = !!(snapshot.record && snapshot.record.status === "pending");
       if (typeof puppeteer.getControlSetting === "function") {
         const read = key => {
           try {
@@ -169,7 +211,11 @@
         // Predicates need only the keys they read: Type and Words use the
         // requested record or peer metadata (never state or draft); confirmed
         // state is used only by Speech Controls, Text Overlay and Watermark.
-        if (id !== "type" && id !== "words") snapshot.state = read("state");
+        // A pending requested payload is desired state only, so state-based
+        // predicates read the underlying saved state while the request waits.
+        if (id !== "type" && id !== "words") {
+          snapshot.state = read(pendingRecord ? "savedState" : "state");
+        }
         if (id === "speech-controls" || id === "text-overlay" ||
             id === "text-overlay-watermark") {
           snapshot.confirmedState = read("confirmedState");
@@ -179,15 +225,29 @@
     }
 
     function activeRowFor(descriptor, peer, previousRows) {
+      const pending = peer ? pendingFor(descriptor.id, peer.id) : null;
+      if (pending) {
+        // A disable is unconfirmed (including after a timeout). Keep showing
+        // the active feature until an authoritative confirmation or newer
+        // action settles it; never optimistically drop the row.
+        const row = pending.row || {
+          id: descriptor.id,
+          title: descriptor.title,
+          workspaceId: descriptor.workspaceId,
+          section: descriptor.section
+        };
+        return { ...row, canToggle: peer.bonded === true };
+      }
       const snapshot = readSnapshot(descriptor.id, peer);
       let active = false;
       try { active = MODEL.isActive(descriptor.id, snapshot) === true; }
       catch { active = false; }
-      // A failed requested record did not apply. State-based controls fall back
-      // to restored saved state in the model; Type/Words keep their previous
-      // active row for a failed clear instead of silently losing it.
-      const failed = !!(snapshot.record && snapshot.record.status === "failed");
-      if (!active && failed && previousRows && previousRows.has(descriptor.id)) {
+      // A failed or still-pending requested record is not confirmed runtime
+      // state. Type/Words keep their previous active row until the request
+      // settles instead of disappearing when a command is merely sent.
+      const record = snapshot.record;
+      const unsettled = !!(record && (record.status === "failed" || record.status === "pending"));
+      if (!active && unsettled && previousRows && previousRows.has(descriptor.id)) {
         const previous = previousRows.get(descriptor.id);
         return { ...previous, canToggle: peer.bonded === true };
       }
@@ -254,13 +314,180 @@
       return true;
     }
 
-    function refresh(force) {
+    function recordConfirmsPlan(record, plan) {
+      if (!record || record.status !== "confirmed" || record.enabled === true) return false;
+      if (!plan) return true;
+      if (!plan.payload || typeof plan.payload !== "object") return true;
+      try {
+        return JSON.stringify(record.payload || {}) === JSON.stringify(plan.payload);
+      } catch {
+        return false;
+      }
+    }
+
+    function recordMatchesPlan(record, plan, requestId) {
+      if (!record || record.status !== "confirmed" || record.enabled === true) return false;
+      if (requestId && record.operationId &&
+          String(record.operationId) === String(requestId)) return true;
+      return recordConfirmsPlan(record, plan);
+    }
+
+    // Resolves one pending quick-toggle against the latest requested record
+    // and optional response. Returns { changed, outcome, error }. Commits the
+    // deferred disabled state only when this exact request is confirmed; a
+    // newer record or user action supersedes it without overwriting anything.
+    function settlePendingForControl(controlId, peerId, message) {
+      const op = pendingFor(controlId, peerId);
+      if (!op) return { changed: false, outcome: "none" };
+      if (busy.has(controlId)) return { changed: false, outcome: "ignored" };
+      const record = readRecord(controlId, peerId);
+      const recordRevision = record && Number.isSafeInteger(Number(record.revision))
+        ? Number(record.revision) : null;
+      const opRevision = op.revision !== null && op.revision !== undefined &&
+        Number.isSafeInteger(Number(op.revision)) ? Number(op.revision) : null;
+
+      // A newer requested revision is a newer action (from this or another
+      // surface). Drop this operation without touching the newer state.
+      if (record && recordRevision !== null && opRevision !== null &&
+          recordRevision > opRevision) {
+        if (!removePending(op)) return { changed: false, outcome: "ignored" };
+        return { changed: true, outcome: "superseded" };
+      }
+
+      let messageMatches = false;
+      if (message) {
+        const requestMatches = message.requestId == null || op.requestId == null ||
+          String(message.requestId) === String(op.requestId);
+        const revisionMatches = message.controlRevision == null || opRevision === null ||
+          Number(message.controlRevision) === opRevision;
+        messageMatches = requestMatches && revisionMatches;
+      }
+
+      let outcome = null;
+      let errorText = null;
+      if (message && messageMatches) {
+        const status = typeof message.status === "string" ? message.status : "";
+        if (status === "queued" || status === "pending") {
+          return { changed: false, outcome: "pending" };
+        }
+        if (status === "timeout") {
+          if (op.timedOut === true) return { changed: false, outcome: "timeout" };
+          op.timedOut = true;
+          return { changed: true, outcome: "timeout" };
+        }
+        if (status === "ok") {
+          if (record && recordRevision !== null && opRevision !== null &&
+              recordRevision === opRevision && record.status === "confirmed" &&
+              record.enabled === true) {
+            if (!removePending(op)) return { changed: false, outcome: "ignored" };
+            return { changed: true, outcome: "superseded" };
+          }
+          outcome = "confirmed";
+        } else if (status) {
+          outcome = "failed";
+          errorText = (message.error && (message.error.message || message.error.code)) || status;
+        }
+      }
+
+      if (!outcome) {
+        if (!record) return { changed: false, outcome: "ignored" };
+        if (record.status === "pending") {
+          if (record.operationId && op.operationId &&
+              record.operationId !== op.operationId &&
+              (opRevision === null || recordRevision === null || recordRevision >= opRevision)) {
+            if (!removePending(op)) return { changed: false, outcome: "ignored" };
+            return { changed: true, outcome: "superseded" };
+          }
+          return { changed: false, outcome: "pending" };
+        }
+        if (record.status === "confirmed") {
+          if (opRevision !== null && recordRevision !== null && recordRevision < opRevision) {
+            return { changed: false, outcome: "ignored" };
+          }
+          if (record.enabled === true) {
+            if (opRevision === null || recordRevision === null || recordRevision >= opRevision) {
+              if (!removePending(op)) return { changed: false, outcome: "ignored" };
+              return { changed: true, outcome: "superseded" };
+            }
+            return { changed: false, outcome: "ignored" };
+          }
+          if (record.operationId && op.operationId &&
+              record.operationId !== op.operationId &&
+              !recordConfirmsPlan(record, op.plan)) {
+            if (!removePending(op)) return { changed: false, outcome: "ignored" };
+            return { changed: true, outcome: "superseded" };
+          }
+          outcome = "confirmed";
+        } else if (record.status === "failed") {
+          if (opRevision !== null && recordRevision !== null && recordRevision < opRevision) {
+            return { changed: false, outcome: "ignored" };
+          }
+          if (record.operationId && op.operationId && record.operationId !== op.operationId) {
+            if (recordRevision !== null && opRevision !== null && recordRevision >= opRevision) {
+              if (!removePending(op)) return { changed: false, outcome: "ignored" };
+              return { changed: true, outcome: "superseded" };
+            }
+            return { changed: false, outcome: "ignored" };
+          }
+          outcome = "failed";
+          errorText = record.lastError || "The Puppet rejected the change.";
+        } else {
+          return { changed: false, outcome: "ignored" };
+        }
+      }
+
+      if (outcome === "confirmed") {
+        if (!removePending(op)) return { changed: false, outcome: "ignored" };
+        const commitError = commitPlan(controlId, op.peerId, op.plan);
+        return { changed: true, outcome: "confirmed", error: commitError };
+      }
+      if (outcome === "failed") {
+        if (!removePending(op)) return { changed: false, outcome: "ignored" };
+        return {
+          changed: true,
+          outcome: "failed",
+          error: "Could not turn off this feature: " +
+            String(errorText || "The Puppet rejected the change.")
+        };
+      }
+      return { changed: false, outcome: "ignored" };
+    }
+
+    function reconcilePendingForPeer(peerId, directMessage) {
+      const target = String(peerId);
+      const results = [];
+      const directControl = directMessage ? responseControlId(directMessage) : null;
+      for (const op of [...pendingOff.values()]) {
+        if (String(op.peerId) !== target) continue;
+        if (busy.has(op.id)) continue;
+        if (directMessage && directControl !== op.id) continue;
+        const result = settlePendingForControl(op.id, op.peerId, directMessage || null);
+        if (result.changed) results.push({ ...result, id: op.id });
+      }
+      return results;
+    }
+
+    function reconcilePendingVisible() {
+      if (!pendingOff.size) return false;
+      const peer = readPeer();
+      if (!peer) return false;
+      const results = reconcilePendingForPeer(peer.id, null);
+      let changed = false;
+      for (const item of results) {
+        if (item.changed) changed = true;
+        if (item.error) notifyError(item.error);
+      }
+      return changed;
+    }
+
+    function refresh(force, skipReconcile) {
       if (!isVisible()) {
         dirty = true;
         return false;
       }
+      const pendingChanged = skipReconcile === true ? false : reconcilePendingVisible();
       dirty = false;
-      return emitIfChanged(computeRows(), force === true);
+      return emitIfChanged(computeRows(), force === true || pendingChanged);
     }
 
     function activate() {
@@ -268,11 +495,13 @@
       // example the activation hook right after first mount). Any relevant
       // event while hidden sets dirty, so reopening still reads fresh state.
       if (started && !dirty && lastSignature !== null) return false;
+      const pendingChanged = isVisible() ? reconcilePendingVisible() : false;
       dirty = false;
-      return emitIfChanged(computeRows(), false);
+      return emitIfChanged(computeRows(), pendingChanged);
     }
 
     function handleMiniEvent(event) {
+      if (suppressMini > 0) return;
       if (!event || event.peerId == null) return;
       const selectedId = readSelectedPeerId();
       if (!selectedId) return;
@@ -286,7 +515,12 @@
       // after the command, so skip the transient pre-command recompute.
       if (busy.has(controlId)) return;
       if (!descriptorById.has(controlId)) return;
-      updateOne(controlId, false);
+      // A local publish from another surface is a newer user action. Drop any
+      // older pending quick-toggle so its late acknowledgement/rollback can
+      // never overwrite the newer action.
+      const op = pendingFor(controlId, selectedId);
+      const dropped = op ? removePending(op) : false;
+      updateOne(controlId, dropped);
     }
 
     function handleSelectionChange() {
@@ -326,11 +560,51 @@
 
     function handleResponse(message) {
       if (!message || typeof message !== "object") return;
+      const fromId = message.from != null ? String(message.from) : "";
+      if (!fromId) return;
       const selectedId = readSelectedPeerId();
-      if (!selectedId || message.from == null) return;
-      if (String(message.from) !== selectedId) return;
+      const isControlSync = message.feature === "control-sync" ||
+        message.command === "controlState.get";
+      if (isControlSync) {
+        if (!isVisible()) {
+          if (selectedId === fromId || pendingOffHasPeer(fromId)) dirty = true;
+          return;
+        }
+        if (message.status !== "ok") return;
+        const results = reconcilePendingForPeer(fromId, null);
+        if (selectedId === fromId) {
+          for (const item of results) {
+            if (item.error) notifyError(item.error);
+          }
+          // A fresh snapshot may change any control (including reconnect state)
+          // and may settle pending operations; force a UI busy refresh when a
+          // pending operation changed.
+          refresh(results.length > 0, true);
+        }
+        return;
+      }
+      if (!selectedId) return;
+      if (fromId !== selectedId) {
+        if (!isVisible() || !pendingOffHasPeer(fromId)) return;
+        const otherControl = responseControlId(message);
+        if (!otherControl || !pendingFor(otherControl, fromId)) return;
+        settlePendingForControl(otherControl, fromId, message);
+        return;
+      }
+      if (!isVisible()) {
+        dirty = true;
+        return;
+      }
       const controlId = responseControlId(message);
       if (!controlId) return;
+      if (pendingFor(controlId, selectedId)) {
+        const result = settlePendingForControl(controlId, selectedId, message);
+        if (result.changed) {
+          if (result.error) notifyError(result.error);
+          updateOne(controlId, true);
+        }
+        return;
+      }
       updateOne(controlId, false);
     }
 
@@ -363,6 +637,8 @@
       unsubscribeAll = unsubs;
       started = true;
       activeRows.clear();
+      pendingOff.clear();
+      suppressMini = 0;
       observedPeerId = null;
       observedPeerKey = "";
       if (isVisible()) {
@@ -383,12 +659,41 @@
         catch (error) { console.warn("[Puppet Client Active] Listener cleanup failed:", error); }
       }
       busy.clear();
+      pendingOff.clear();
+      suppressMini = 0;
       activeRows.clear();
       lastRows = [];
       lastSignature = null;
       dirty = false;
       observedPeerId = null;
       observedPeerKey = "";
+    }
+
+    function commitPlan(controlId, peerId, plan) {
+      suppressMini += 1;
+      let commitError = null;
+      try {
+        const currentActions = ROOT.PuppetClientActiveActions;
+        const commit = currentActions && typeof currentActions.commitDisable === "function"
+          ? currentActions.commitDisable
+          : (ACTIONS && typeof ACTIONS.commitDisable === "function" ? ACTIONS.commitDisable : null);
+        let result;
+        if (!commit) {
+          result = { ok: false, error: "The Active actions module cannot save the disabled settings." };
+        } else {
+          result = commit(controlId, { puppeteer, peerId, plan });
+        }
+        if (!result || result.ok !== true) {
+          commitError = result && result.error
+            ? String(result.error) : "Could not save the disabled settings.";
+        }
+      } catch (error) {
+        commitError = "Could not save the disabled settings: " +
+          (error && error.message ? error.message : String(error));
+      } finally {
+        suppressMini = Math.max(0, suppressMini - 1);
+      }
+      return commitError;
     }
 
     function toggleOff(id) {
@@ -401,11 +706,17 @@
         notifyError(error);
         return { ok: false, error };
       }
+      if (pendingBlocks(controlId, peer.id)) return { ok: false, busy: true };
       const snapshot = readSnapshot(controlId, peer);
       let active = false;
       try { active = MODEL.isActive(controlId, snapshot) === true; }
       catch { active = false; }
-      if (!active) {
+      // A timed-out disable is still unconfirmed: for controls whose active
+      // state depends on the requested record (for example Type, which has no
+      // saved state), the pending record hides that state from the model. The
+      // stored pending row authorises a retry without dropping the operation.
+      const retryable = pendingFor(controlId, peer.id)?.timedOut === true;
+      if (!active && !retryable) {
         refresh(false);
         const error = "This feature is no longer active.";
         notifyError(error);
@@ -430,10 +741,52 @@
           refresh(false);
           return { ok: false, error };
         }
-        refresh(false);
+        const plan = result.plan || (typeof ACTIONS.planDisable === "function"
+          ? ACTIONS.planDisable(controlId, snapshot) : null);
+        if (result.committed === true) {
+          const old = pendingFor(controlId, peer.id);
+          if (old) removePending(old);
+          updateOne(controlId, true);
+          return { ok: true };
+        }
+        const record = readRecord(controlId, peer.id);
+        if (record && recordMatchesPlan(record, plan, result.requestId)) {
+          const old = pendingFor(controlId, peer.id);
+          if (old) removePending(old);
+          const commitError = commitPlan(controlId, peer.id, plan);
+          updateOne(controlId, true);
+          if (commitError) {
+            notifyError(commitError);
+            return { ok: false, error: commitError };
+          }
+          return { ok: true };
+        }
+        const descriptor = descriptorById.get(controlId);
+        const existingRow = activeRows.get(controlId);
+        const row = existingRow ? { ...existingRow } : {
+          id: descriptor ? descriptor.id : controlId,
+          title: descriptor ? descriptor.title : controlId,
+          workspaceId: descriptor ? descriptor.workspaceId : controlId,
+          section: descriptor ? descriptor.section : null,
+          canToggle: peer.bonded === true
+        };
+        const pendingRecord = record && record.status === "pending" ? record : null;
+        pendingOff.set(pendingKey(peer.id, controlId), {
+          id: controlId,
+          peerId: peer.id,
+          requestId: result.requestId || (pendingRecord && pendingRecord.operationId) || null,
+          operationId: (pendingRecord && pendingRecord.operationId) || result.requestId || null,
+          revision: pendingRecord && Number.isSafeInteger(Number(pendingRecord.revision))
+            ? Number(pendingRecord.revision) : null,
+          plan: plan || null,
+          row,
+          timedOut: false
+        });
+        updateOne(controlId, false);
         return { ok: true };
       } finally {
         busy.delete(controlId);
+        if (!pendingOff.size) suppressMini = 0;
       }
     }
 
@@ -442,7 +795,11 @@
     }
 
     function isBusy(id) {
-      return busy.has(String(id == null ? "" : id));
+      const controlId = String(id == null ? "" : id);
+      if (busy.has(controlId)) return true;
+      const peer = readPeer();
+      if (!peer) return false;
+      return pendingBlocks(controlId, peer.id);
     }
 
     const controller = Object.freeze({

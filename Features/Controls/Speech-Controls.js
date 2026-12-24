@@ -44,7 +44,9 @@
         return RULES.sanitiseConfig(state);
       },
       apply(api, nextState) {
-        const candidate = RULES.sanitiseConfig(nextState);
+        // Editing a rule from the pinned quick controls re-enables the feature
+        // with the preserved configuration instead of silently keeping it off.
+        const candidate = { ...RULES.sanitiseConfig(nextState), enabled: true };
         const checked = RULES.validateConfig(candidate);
         if (!checked.ok) throw new Error(checked.errors[0] || "Speech Controls settings are invalid.");
         const plain = JSON.parse(JSON.stringify(checked.config));
@@ -70,7 +72,9 @@
       let editingBlocked = -1;
       let editingReplacement = -1;
       let saveState = null;
-      const lastSent = new Map();
+      // Latest workspace send per peer: { requestId, json }. Only the matching
+      // confirmed response may persist or publish this exact configuration.
+      const pendingRequests = new Map();
       const forcedByPeer = new Map();
       const timers = new Set();
       const sectionRefs = new Map();
@@ -250,8 +254,13 @@
       saveStatus.setAttribute("aria-live", "polite");
       const applyButton = make("button", "pc-button pc-button--primary", "Apply to Puppet");
       applyButton.type = "button";
+      const enableSwitch = make("label", "pc-speech-enable");
+      const enableToggle = make("input", "pc-toggle");
+      enableToggle.type = "checkbox";
+      enableToggle.setAttribute("aria-label", "Enable Speech Controls");
+      enableSwitch.append(make("span", "", "Enabled"), enableToggle);
       const saveBar = make("div", "pc-speech-savebar");
-      saveBar.append(saveStatus, applyButton);
+      saveBar.append(enableSwitch, saveStatus, applyButton);
 
       const sectionsHost = make("div", "pc-speech-section-wrap");
 
@@ -524,8 +533,10 @@
         const validation = validate();
         const dirty = isDirty();
         const peer = selectedId;
+        const enabled = config.enabled !== false;
         const canApply = !!peer && selectedBonded && dirty && validation.ok && saveState !== "sending";
         applyButton.disabled = !canApply;
+        if (enableToggle.checked !== enabled) enableToggle.checked = enabled;
         saveStatus.classList.toggle("dirty", dirty && validation.ok && saveState !== "ok");
         saveStatus.classList.toggle("ok", saveState === "ok");
         if (saveState === "sending") {
@@ -539,7 +550,9 @@
         } else if (saveState === "pending") {
           saveStatus.textContent = "Saved locally — pending delivery to the Puppet.";
         } else if (saveState === "ok" && !dirty) {
-          saveStatus.textContent = "Saved and confirmed on Puppet.";
+          saveStatus.textContent = enabled
+            ? "Saved and confirmed on Puppet."
+            : "Speech Controls is disabled on Puppet. Saved rules are kept.";
         } else if (saveState === "error") {
           // Error text is set by the response handler until the next edit.
         } else if (dirty) {
@@ -548,10 +561,19 @@
           saveStatus.textContent = saveState;
         } else {
           const info = context.getControlStatus?.("speech-controls", selectedId);
-          if (!info || info.status === "none") saveStatus.textContent = "No saved speech rules yet.";
-          else if (info.status === "pending") saveStatus.textContent = "Saved locally — pending delivery to the Puppet.";
-          else if (info.status === "failed") saveStatus.textContent = "Last change failed: " + (info.error || "not applied") + ".";
-          else saveStatus.textContent = (info.label || "Saved") + " · revision " + info.revision + ".";
+          if (!info || info.status === "none") {
+            saveStatus.textContent = enabled
+              ? "No saved speech rules yet."
+              : "Speech Controls is disabled. Saved rules are kept.";
+          } else if (info.status === "pending") {
+            saveStatus.textContent = "Saved locally — pending delivery to the Puppet.";
+          } else if (info.status === "failed") {
+            saveStatus.textContent = "Last change failed: " + (info.error || "not applied") + ".";
+          } else {
+            saveStatus.textContent = (enabled ? (info.label || "Saved")
+              : "Speech Controls is disabled. Saved rules are kept") +
+              " · revision " + info.revision + ".";
+          }
         }
       }
 
@@ -884,6 +906,7 @@
       function updateForcedUi() {
         const peer = context.getSelectedParticipant();
         const bonded = !!(peer && peer.bonded);
+        const enabled = config.enabled !== false;
         const limit = chatLimit();
         const value = forcedInput.value;
         const trimmed = value.trim();
@@ -903,9 +926,11 @@
         const state = peer ? forcedByPeer.get(peer.id) : null;
         const pending = !!(state && state.pending);
         const validation = RULES.validateForcedMessage(value, limit);
-        forcedSend.disabled = !peer || !bonded || pending || !validation.ok;
+        forcedSend.disabled = !peer || !bonded || pending || !validation.ok || !enabled;
         if (state && state.text) {
           forcedStatus.textContent = state.text;
+        } else if (!enabled) {
+          forcedStatus.textContent = "Speech Controls is disabled. Enable it to use Forced Speech.";
         } else if (!peer) {
           forcedStatus.textContent = "Choose a verified Puppet tether to use Forced Speech.";
         } else if (!bonded) {
@@ -954,15 +979,17 @@
           return;
         }
         const plain = validation.config;
+        const sentJson = JSON.stringify(plain);
         saveState = "sending";
         updateSaveBar();
         try {
-          lastSent.set(peer.id, JSON.stringify(plain));
-          context.sendCommand("speech-controls.set", plain, peer.id);
-          try {
-            miniShared?.publish?.("speech-controls", String(peer.id), "workspace", JSON.parse(JSON.stringify(plain)));
-          } catch {}
+          const requestId = context.sendCommand("speech-controls.set", plain, peer.id);
+          pendingRequests.set(String(peer.id), {
+            requestId: requestId == null ? null : String(requestId),
+            json: sentJson
+          });
         } catch (error) {
+          pendingRequests.delete(String(peer.id));
           saveState = "error";
           saveStatus.textContent = "Could not send Speech Controls: " + (error.message || error);
         }
@@ -1032,6 +1059,10 @@
       blockedTestButton.addEventListener("click", testBlockedMessage);
       replaceTestButton.addEventListener("click", previewMessage);
       applyButton.addEventListener("click", applyConfig);
+      enableToggle.addEventListener("change", () => {
+        config.enabled = enableToggle.checked === true;
+        markChanged();
+      });
       forcedInput.addEventListener("input", updateForcedUi);
       forcedSend.addEventListener("click", sendForced);
       forcedClear.addEventListener("click", () => {
@@ -1055,19 +1086,54 @@
       const offResponse = context.onResponse(message => {
         if (String(message.from) !== String(selectedId)) return;
         if (message.command === "speech-controls.set" || message.command === "speech-controls.clear") {
+          const peerKey = String(selectedId);
+          const pending = pendingRequests.get(peerKey);
+          const requestId = message.requestId == null ? null : String(message.requestId);
+          // Ignore stale or unrelated acknowledgements: a newer send from this
+          // workspace, a pinned-mini change or an already settled request must
+          // never be overwritten by an older ok/failure.
+          const belongsToLatest = !!pending && pending.requestId === requestId;
+          if (!belongsToLatest) return;
           if (message.status === "ok") {
-            const sent = lastSent.get(selectedId);
-            if (sent) savedSnapshot = sent;
+            const sent = pending.json;
+            let applied;
+            try {
+              applied = JSON.parse(sent);
+            } catch {
+              pendingRequests.delete(peerKey);
+              saveState = "error";
+              saveStatus.textContent = "The confirmed Speech Controls configuration could not be read.";
+              updateSaveBar();
+              return;
+            }
+            // Commit the validated configuration (activation flag + all
+            // rules) only after the Puppet confirmed this exact request.
+            pendingRequests.delete(peerKey);
+            try {
+              context.setSetting("state", applied, selectedId);
+            } catch (error) {
+              saveState = "error";
+              saveStatus.textContent = "Confirmed by the Puppet, but could not be saved locally: " +
+                (error?.message || error);
+              updateSaveBar();
+              return;
+            }
+            savedSnapshot = sent;
+            try {
+              miniShared?.publish?.("speech-controls", peerKey,
+                "workspace", JSON.parse(JSON.stringify(applied)));
+            } catch (error) {
+              console.warn("[Puppet Client Speech Controls] Could not publish the confirmed configuration:", error);
+            }
             saveState = "ok";
           } else if (["queued", "pending", "timeout"].includes(message.status)) {
             saveState = "pending";
           } else {
+            pendingRequests.delete(peerKey);
             saveState = "error";
             saveStatus.textContent = "Puppet could not apply Speech Controls: " +
               (message.error?.message || message.status || "unknown error");
             updateSaveBar();
-            saveStatus.textContent = "Puppet could not apply Speech Controls: " +
-              (message.error?.message || message.status || "unknown error");
             return;
           }
           updateSaveBar();
@@ -1106,6 +1172,9 @@
         if (!event || event.source !== "mini") return;
         if (!selectedId || String(event.peerId) !== String(selectedId)) return;
         if (!event.state || typeof event.state !== "object") return;
+        // Another surface confirmed a newer action; invalidate any older
+        // workspace request so its late acknowledgement cannot overwrite it.
+        pendingRequests.delete(String(event.peerId));
         config = RULES.sanitiseConfig(event.state);
         savedSnapshot = JSON.stringify(config);
         saveState = null;

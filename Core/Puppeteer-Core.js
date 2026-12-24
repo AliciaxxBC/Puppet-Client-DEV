@@ -1239,6 +1239,10 @@
       if (!store || !participantId) return {};
       try {
         let settings = store.getControlSettings(featureId, participantId);
+        const hasSavedState = Object.prototype.hasOwnProperty.call(settings, "state");
+        const result = hasSavedState
+          ? { ...settings, savedState: cloneData(settings.state) }
+          : { ...settings };
         // The shared requested record is authoritative over legacy desired
         // form snapshots. All controls use their own id, never one shared key.
         const requested = typeof store.getRequestedControl === "function"
@@ -1248,18 +1252,34 @@
           // example after an Active quick-toggle rollback), keep showing that
           // saved state instead of the failed payload; status/error fields still
           // report the failure. Surfaces without saved state keep legacy payload.
-          const hasSavedState = Object.prototype.hasOwnProperty.call(settings, "state");
-          settings = {
-            ...settings,
-            state: requested.status === "failed" && hasSavedState
-              ? settings.state : cloneData(requested.payload),
+          const requestedEmpty = requested.payload && typeof requested.payload === "object" &&
+            !Array.isArray(requested.payload) && Object.keys(requested.payload).length === 0;
+          // Legacy Speech Controls disables used the clear command with an
+          // empty payload. Keep the saved rule configuration visible (with the
+          // activation flag off) instead of shadowing it with {}. The confirmed
+          // clear record still identifies the feature as inactive.
+          const legacySpeechClear = featureId === "speech-controls" && hasSavedState &&
+            requested.enabled === false && requestedEmpty;
+          let nextState;
+          if (requested.status === "failed" && hasSavedState) {
+            nextState = cloneData(settings.state);
+          } else if (legacySpeechClear) {
+            const saved = cloneData(settings.state);
+            nextState = saved && typeof saved === "object" && !Array.isArray(saved)
+              ? { ...saved, enabled: false } : saved;
+          } else {
+            nextState = cloneData(requested.payload);
+          }
+          return {
+            ...result,
+            state: nextState,
             controlStatus: requested.status,
             controlRevision: requested.revision,
             controlApplied: requested.applied === true,
             controlError: requested.lastError || null
           };
         }
-        return settings;
+        return result;
       } catch (error) {
         console.warn("[Puppet Client] Could not read saved control settings.", error);
         return {};

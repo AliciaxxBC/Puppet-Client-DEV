@@ -243,6 +243,142 @@ test("blocked words block chat, keep the draft, send room feedback once, and per
   restarted.stop();
 });
 
+test("disabling Speech Controls stops runtime enforcement and preserves every saved configuration field", async () => {
+  const env = createEnv();
+  const initial = baseConfig({
+    blockedWords: ["forbidden"],
+    replacements: [{ from: "hate", to: "like", mode: "chance", chance: 100 }],
+    shouting: { enabled: true, threshold: 60 },
+    maxWords: { enabled: true, value: 4 },
+    minWords: { enabled: false, value: 2 },
+    maxCharsPerWord: { enabled: true, value: 20 }
+  });
+  const on = await setConfig(env, initial, 1, "op-on");
+  assert.equal(on.status, "ok", JSON.stringify(on.error));
+  assert.equal(env.submitChat("forbidden").blocked, true, "rules are enforced before disabling");
+  assert.equal(env.submitChat("I hate this").submitted, "I like this");
+
+  const activeConfig = env.window.PuppetClientSpeechControlsIntegration.getConfig();
+  assert.equal(activeConfig.enabled, true);
+  const disabledConfig = { ...activeConfig, enabled: false };
+  const off = await setConfig(env, disabledConfig, 2, "op-off");
+  assert.equal(off.status, "ok", JSON.stringify(off.error));
+  assert.equal(off.controlId, "speech-controls");
+  const imposed = env.store.getImposedControl("2", "speech-controls");
+  assert.equal(imposed.enabled, false, "the imposed control is recorded as disabled");
+  assert.equal(imposed.status, "disabled");
+  assert.deepEqual(plain(imposed.payload), plain(disabledConfig),
+    "the disabled record retains the full configuration");
+
+  const runtime = env.window.PuppetClientSpeechControlsIntegration.getConfig();
+  assert.equal(runtime.enabled, false);
+  assert.deepEqual(plain(runtime.blockedWords), ["forbidden"]);
+  assert.deepEqual(plain(runtime.replacements), plain(activeConfig.replacements));
+  assert.deepEqual(plain(runtime.shouting), plain(activeConfig.shouting));
+  assert.deepEqual(plain(runtime.maxWords), plain(activeConfig.maxWords));
+  assert.deepEqual(plain(runtime.minWords), plain(activeConfig.minWords));
+  assert.deepEqual(plain(runtime.maxCharsPerWord), plain(activeConfig.maxCharsPerWord));
+
+  // Runtime behaviour stops completely while disabled.
+  assert.equal(env.submitChat("forbidden").blocked, false, "blocked words stop blocking");
+  assert.equal(env.submitChat("I hate this").submitted, "I hate this",
+    "replacements stop rewriting messages");
+  assert.equal(env.submitChat("one two three four five").blocked, false,
+    "word limits stop rejecting messages");
+  assert.equal(env.submitChat("FORBIDDEN SHOUTING NOW").blocked, false,
+    "shouting detection stops rejecting messages");
+  const sayDisabled = await env.send({
+    requestId: "req-say-disabled",
+    command: "speech-controls.say",
+    payload: { message: "hello", operationId: "op-say-disabled" }
+  });
+  assert.equal(sayDisabled.status, "error");
+  assert.equal(sayDisabled.error.code, "DISABLED");
+  assert.equal(env.window.sentChats.some(text => text === "hello"), false,
+    "Forced Speech is part of the disabled runtime");
+
+  // Re-enabling restores the exact preserved configuration and enforcement.
+  const reenabled = await setConfig(env, { ...runtime, enabled: true }, 3, "op-reenable");
+  assert.equal(reenabled.status, "ok", JSON.stringify(reenabled.error));
+  const restored = env.window.PuppetClientSpeechControlsIntegration.getConfig();
+  assert.equal(restored.enabled, true);
+  assert.deepEqual(plain(restored.blockedWords), ["forbidden"]);
+  assert.deepEqual(plain(restored.replacements), plain(activeConfig.replacements));
+  assert.deepEqual(plain(restored.shouting), plain(activeConfig.shouting));
+  assert.deepEqual(plain(restored.maxWords), plain(activeConfig.maxWords));
+  assert.deepEqual(plain(restored.minWords), plain(activeConfig.minWords));
+  assert.deepEqual(plain(restored.maxCharsPerWord), plain(activeConfig.maxCharsPerWord));
+  assert.equal(env.submitChat("forbidden").blocked, true, "blocked words work again after re-enable");
+  assert.equal(env.submitChat("I hate this").submitted, "I like this",
+    "replacement rules work again after re-enable");
+  assert.equal(env.submitChat("one two three four five").blocked, true,
+    "preserved word limits work again after re-enable");
+  env.stop();
+});
+
+test("Speech Controls quick controls preserve rules and re-enable while the workspace exposes the activation toggle", () => {
+  const controlSource = fs.readFileSync(path.join(root, "Features/Controls/Speech-Controls.js"), "utf8");
+  assert.match(controlSource, /aria-label", "Enable Speech Controls"/);
+  assert.match(controlSource, /context\.setSetting\("state", applied, selectedId\)/);
+  assert.match(controlSource, /const candidate = \{ \.\.\.RULES\.sanitiseConfig\(nextState\), enabled: true \}/);
+  assert.match(controlSource, /const pendingRequests = new Map\(\)/);
+  assert.match(controlSource, /pendingRequests\.set\(String\(peer\.id\), \{/);
+  assert.match(controlSource, /const belongsToLatest = !!pending && pending\.requestId === requestId;/);
+  assert.match(controlSource, /pendingRequests\.delete\(String\(event\.peerId\)\)/,
+    "a pinned-mini confirmation invalidates an older workspace request");
+  assert.match(controlSource, /Confirmed by the Puppet, but could not be saved locally/,
+    "a local persistence failure after confirmation is reported instead of ok");
+  assert.equal(/lastSent/.test(controlSource), false,
+    "unassociated or stale acknowledgements cannot persist an uncorrelated config");
+  assert.equal(envHasWorkspaceToggle(), true);
+  function envHasWorkspaceToggle() {
+    const window = { console: { info() {}, warn() {}, error() {}, log() {} } };
+    window.window = window;
+    let definition = null;
+    window.PuppetClientControlPanel = { registerControl(registered) { definition = registered; return () => {}; } };
+    const context = vm.createContext({ window, console: window.console, Intl });
+    vm.runInContext(sources.rules, context, { filename: "Features/Speech-Rules.js" });
+    vm.runInContext(readControlSource(), context, { filename: "Features/Controls/Speech-Controls.js" });
+    const rules = window.PuppetClientSpeechRules;
+    assert.ok(definition && definition.mini, "control definition registers its mini");
+    const disabled = {
+      ...rules.defaultConfig(),
+      enabled: false,
+      blockedWords: ["forbidden"],
+      replacements: [{ from: "hate", to: "like", mode: "chance", chance: 100, everyN: 2 }],
+      shouting: { enabled: true, threshold: 70 },
+      maxWords: { enabled: true, value: 10 }
+    };
+    const api = {
+      getControlState() { return { payload: disabled }; },
+      get() { return null; },
+      set(key, value) { api.calls.push(["set", key, plain(value)]); },
+      send(command, payload) { api.calls.push(["send", command, plain(payload)]); },
+      calls: []
+    };
+    const read = definition.mini.read(api);
+    assert.equal(read.enabled, false, "mini displays the preserved disabled config");
+    assert.deepEqual(plain(read.blockedWords), ["forbidden"]);
+    const applied = definition.mini.apply(api, {
+      ...disabled,
+      maxCharsPerWord: { enabled: true, value: 9 }
+    });
+    assert.equal(applied.enabled, true, "editing from the mini re-enables the feature");
+    assert.deepEqual(plain(applied.blockedWords), ["forbidden"]);
+    assert.deepEqual(plain(applied.replacements), disabled.replacements);
+    assert.deepEqual(plain(applied.shouting), disabled.shouting);
+    assert.deepEqual(plain(applied.maxCharsPerWord), { enabled: true, value: 9 });
+    assert.deepEqual(api.calls, [
+      ["set", "state", plain(applied)],
+      ["send", "speech-controls.set", plain(applied)]
+    ]);
+    return true;
+  }
+  function readControlSource() {
+    return fs.readFileSync(path.join(root, "Features/Controls/Speech-Controls.js"), "utf8");
+  }
+});
+
 test("replacement transforms the sent message and then blocked words/limits are checked", async () => {
   const env = createEnv();
   await setConfig(env, baseConfig({

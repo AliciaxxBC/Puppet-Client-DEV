@@ -40,12 +40,14 @@
     return isObject(object) && Object.keys(object).length > 0;
   }
 
-  function failedRecord(record) {
-    return !!(record && record.status === "failed");
+  // Pending requests are desired state, not confirmed runtime state; failed
+  // requests never applied. Neither may replace saved/confirmed state.
+  function ignoredRecord(record) {
+    return !!(record && (record.status === "failed" || record.status === "pending"));
   }
 
   function usableRecordPayload(ctx) {
-    return ctx.record && !failedRecord(ctx.record) && isObject(ctx.record.payload)
+    return ctx.record && !ignoredRecord(ctx.record) && isObject(ctx.record.payload)
       ? ctx.record.payload : null;
   }
 
@@ -78,10 +80,9 @@
       left.title.localeCompare(right.title) || left.id.localeCompare(right.id));
   }
 
-  // Effective payload for simple controls: the requested record payload is
-  // authoritative when present (Puppeteer-Core merges it over saved state);
-  // saved state is the fallback. An explicit clear record with an empty payload
-  // wins over stale local data.
+  // Effective payload for simple controls: a confirmed requested record payload
+  // is authoritative when present; saved state is the fallback. An explicit
+  // clear record with an empty payload wins over stale local data.
   function effectivePayload(ctx) {
     const rawPayload = usableRecordPayload(ctx);
     if (rawPayload && Object.keys(rawPayload).length === 0 &&
@@ -115,6 +116,7 @@
 
   function speechConfigActive(config) {
     if (!isObject(config)) return false;
+    if (config.enabled === false) return false;
     if (Array.isArray(config.blockedWords) &&
         config.blockedWords.some(entry => typeof entry === "string" && entry.trim().length > 0)) {
       return true;
@@ -144,7 +146,7 @@
     if (isObject(payload) && typeof payload.enabled === "boolean") {
       return payload.enabled === true;
     }
-    return !!(ctx.record && !failedRecord(ctx.record) && ctx.record.enabled === true);
+    return !!(ctx.record && !ignoredRecord(ctx.record) && ctx.record.enabled === true);
   }
 
   function looksLikeOverlayState(value) {
@@ -184,7 +186,7 @@
   }
 
   function unknownActive(ctx) {
-    const record = ctx.record && !failedRecord(ctx.record) ? ctx.record : null;
+    const record = ctx.record && !ignoredRecord(ctx.record) ? ctx.record : null;
     const payload = record && isObject(record.payload)
       ? record.payload
       : (isObject(ctx.state) ? ctx.state : null);
@@ -240,9 +242,9 @@
           return isObject(payload) && payload.enabled === true;
         }
         case "type":
-          return !!(ctx.record && !failedRecord(ctx.record) && ctx.record.enabled === true);
+          return !!(ctx.record && !ignoredRecord(ctx.record) && ctx.record.enabled === true);
         case "words":
-          if (ctx.record && !failedRecord(ctx.record)) return ctx.record.enabled === true;
+          if (ctx.record && !ignoredRecord(ctx.record)) return ctx.record.enabled === true;
           return !!(metadataConfig(ctx, "words") && metadataConfig(ctx, "words").enabled === true);
         case "text-overlay":
           return overlayActive(pickOverlayState(ctx));

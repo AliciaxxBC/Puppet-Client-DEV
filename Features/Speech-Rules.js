@@ -43,6 +43,7 @@
 
   function defaultConfig() {
     return {
+      enabled: true,
       blockedWords: [],
       replacements: [],
       shouting: { enabled: false, threshold: DEFAULT_SHOUTING_THRESHOLD },
@@ -70,6 +71,14 @@
       return { ok: false, errors: ["Speech Controls settings must be an object."], config: null };
     }
     const config = defaultConfig();
+
+    if (input.enabled !== undefined) {
+      if (typeof input.enabled !== "boolean") {
+        errors.push("Speech Controls enabled must be true or false.");
+      } else {
+        config.enabled = input.enabled;
+      }
+    }
 
     if (input.blockedWords !== undefined) {
       if (!Array.isArray(input.blockedWords)) {
@@ -242,6 +251,7 @@
   function sanitiseConfig(input) {
     const base = defaultConfig();
     if (!isObject(input)) return base;
+    if (typeof input.enabled === "boolean") base.enabled = input.enabled;
     if (Array.isArray(input.blockedWords)) {
       const seen = new Set();
       for (const raw of input.blockedWords) {
@@ -1042,8 +1052,11 @@
 
   function createEngine(rawConfig) {
     const config = sanitiseConfig(rawConfig);
-    const blocked = compileRules(config.blockedWords);
-    const replacements = compileReplacements(config.replacements);
+    // Disabling Speech Controls stops enforcement but preserves every saved
+    // rule in config; re-enabling recompiles the unchanged config.
+    const active = config.enabled !== false;
+    const blocked = active ? compileRules(config.blockedWords) : [];
+    const replacements = active ? compileReplacements(config.replacements) : [];
     // Every-N counters are only touched when at least one replacement uses
     // that mode; other configs skip the per-message Map snapshots entirely.
     const tracksCounters = replacements.some(rule => rule.mode === "every");
@@ -1128,20 +1141,20 @@
           value: blockedMatch.rule.raw, rule: blockedMatch.rule.raw
         };
       }
-      if (config.shouting.enabled &&
+      if (active && config.shouting.enabled &&
           isShouting(transformed, config.shouting.threshold)) {
         restoreCounters();
         return { ...base, ok: false, reason: "shouting", value: config.shouting.threshold };
       }
-      if (config.maxWords.enabled && counts.words > config.maxWords.value) {
+      if (active && config.maxWords.enabled && counts.words > config.maxWords.value) {
         restoreCounters();
         return { ...base, ok: false, reason: "maxWords", value: config.maxWords.value };
       }
-      if (config.minWords.enabled && counts.words < config.minWords.value) {
+      if (active && config.minWords.enabled && counts.words < config.minWords.value) {
         restoreCounters();
         return { ...base, ok: false, reason: "minWords", value: config.minWords.value };
       }
-      if (config.maxCharsPerWord.enabled &&
+      if (active && config.maxCharsPerWord.enabled &&
           counts.maxWordLength > config.maxCharsPerWord.value) {
         restoreCounters();
         return { ...base, ok: false, reason: "maxCharsPerWord", value: config.maxCharsPerWord.value };

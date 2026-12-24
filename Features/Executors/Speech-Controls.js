@@ -214,6 +214,13 @@
             respond("error", null, { code: "UNAVAILABLE", message: "Speech Controls is not running." });
             return;
           }
+          if (config.enabled === false) {
+            respond("error", null, {
+              code: "DISABLED",
+              message: "Speech Controls is disabled."
+            });
+            return;
+          }
           const store = ROOT.PuppetClientAccountStore;
           const Controls = ROOT.PuppetClientControls;
           if (!store || !Controls ||

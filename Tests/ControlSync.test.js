@@ -377,6 +377,70 @@ test("failed requested records keep saved control state in readSettings while re
   env.stop();
 });
 
+test("legacy empty Speech Controls clear records keep saved rules visible while full disabled configs are honoured", () => {
+  const env = createPuppeteerHarness();
+  const saved = {
+    enabled: true,
+    blockedWords: ["forbidden"],
+    replacements: [{ from: "hate", to: "like", mode: "chance", chance: 100, everyN: 2 }],
+    shouting: { enabled: true, threshold: 70 },
+    maxWords: { enabled: true, value: 12 },
+    minWords: { enabled: false, value: 1 },
+    maxCharsPerWord: { enabled: true, value: 20 }
+  };
+  env.store.setControlSetting("speech-controls", "2", "state", saved);
+  assert.deepEqual(plain(env.puppeteer.getControlSetting("speech-controls", "state", null, "2")), saved,
+    "saved configuration is returned with its raw savedState copy");
+  assert.deepEqual(plain(env.puppeteer.getControlSetting("speech-controls", "savedState", null, "2")), saved);
+
+  function saveRecord(overrides) {
+    env.store.saveRequestedControl({
+      schemaVersion: 1,
+      controlId: "speech-controls",
+      enabled: false,
+      puppetAccountId: "2",
+      puppeteerAccountId: "1",
+      relationshipId: "bond:out",
+      revision: 2,
+      updatedAt: Date.now(),
+      updatedBy: "1",
+      source: "puppeteer",
+      status: "confirmed",
+      payload: {},
+      applied: true,
+      operationId: "legacy-clear-2",
+      ...overrides
+    });
+  }
+
+  // Older clients / legacy restore records cleared Speech Controls with an
+  // empty payload. That empty object must not shadow the saved rules.
+  saveRecord({});
+  const legacy = plain(env.puppeteer.getControlSetting("speech-controls", "state", null, "2"));
+  assert.deepEqual(legacy, { ...saved, enabled: false },
+    "the workspace sees the saved rules with activation off, never an empty config");
+  assert.equal(env.puppeteer.getControlSetting("speech-controls", "controlStatus", null, "2"), "confirmed");
+  assert.equal(env.puppeteer.getControlSetting("speech-controls", "controlApplied", null, "2"), true);
+  assert.deepEqual(plain(env.puppeteer.getControlSetting("speech-controls", "savedState", null, "2")), saved,
+    "persistent saved rules remain untouched by the shadowing record");
+  assert.deepEqual(plain(env.store.getControlSettings("speech-controls", "2").state), saved);
+
+  // A failed legacy clear does not even disable the runtime view.
+  saveRecord({ revision: 3, status: "failed", applied: false, lastError: "Failed.", operationId: "legacy-failed-3" });
+  assert.deepEqual(plain(env.puppeteer.getControlSetting("speech-controls", "state", null, "2")), saved,
+    "failed legacy clear falls back to the saved enabled configuration");
+  assert.equal(env.puppeteer.getControlSetting("speech-controls", "controlStatus", null, "2"), "failed");
+  assert.equal(env.puppeteer.getControlSetting("speech-controls", "controlError", null, "2"), "Failed.");
+
+  // Current clients send the complete disabled configuration.
+  const disabled = { ...saved, enabled: false };
+  saveRecord({ revision: 4, payload: disabled, status: "confirmed", applied: true, operationId: "full-disabled-4" });
+  assert.deepEqual(plain(env.puppeteer.getControlSetting("speech-controls", "state", null, "2")), disabled,
+    "a full disabled payload is authoritative on the workspace surface");
+  assert.equal(env.puppeteer.getControlSetting("speech-controls", "controlStatus", null, "2"), "confirmed");
+  env.stop();
+});
+
 function createUiHarness() {
   function matchesSelector(node, selector) {
     if (selector === "button[data-feature]") {
