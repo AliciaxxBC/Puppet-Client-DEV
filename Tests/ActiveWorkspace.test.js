@@ -1501,7 +1501,7 @@ test("Active runtime modules are lightweight: no polling, timers, observers, sca
   assert.equal(/\bactive\b[^\n]*\.map\([^\n]*querySelector/.test(ui), false);
 });
 
-test("Active workspace is wired into runtime-2 between Control and Logs and has Active navigation styling", () => {
+test("Active workspace is wired into runtime-2 between Control and Logs and uses shared navigation styling", () => {
   const runtime2 = config.BUNDLES["dist/Puppet-Client.runtime-2.js"];
   const runtime1 = config.BUNDLES["dist/Puppet-Client.runtime-1.js"];
   assert.ok(Array.isArray(runtime2));
@@ -1520,9 +1520,14 @@ test("Active workspace is wired into runtime-2 between Control and Logs and has 
   assert.ok(positions[3] < logsIndex, "Active loads before Logs so the nav order is Dashboard, Tethering, Control, Active, Logs");
 
   const core = read("Core/Puppeteer-Core.js");
-  assert.match(core, /\.pc-nav-button\[data-feature="active"\]\{display:flex/);
-  assert.match(core, /\.pc-nav-button\[data-feature="active"\]::after\{/);
-  assert.match(core, /\.pc-nav-button\[data-feature="active"\]\.active::after\{/);
+  assert.equal(core.includes('.pc-nav-button[data-feature="active"]'), false,
+    "Active uses the shared navigation styling with no special selector, dot, glow or pseudo-element");
+  assert.equal(/\.pc-nav-button[^{}]*data-feature[^{}]*active/.test(core), false,
+    "Active has no special .pc-nav-button selector under any quoting or spelling variant");
+  assert.match(core, /\.pc-nav-button\{/);
+  assert.match(core, /\.pc-nav-button:hover\{/);
+  assert.match(core, /\.pc-nav-button\.active\{/);
+  assert.match(core, /\.pc-nav-button:focus-visible\{/);
   const panel = read("UI/Active-Panel.js");
   assert.match(panel, /id:\s*"active"/);
   assert.match(panel, /title:\s*"Active"/);
