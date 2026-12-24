@@ -141,8 +141,12 @@ test("Perception hook priorities, lazy lifecycle and height-field safety remain 
 
   assert.match(presentation, /DRAW_PRIORITY\s*=\s*10\b/, "DrawCharacter hook stays at priority 10");
   assert.match(presentation, /REFRESH_PRIORITY\s*=\s*0\b/, "CharacterRefresh hook stays at priority 0");
-  assert.match(presentation, /VIEW_PRIORITY\s*=\s*0\b/, "ChatRoomCharacterViewDraw meter context stays at priority 0");
-  assert.match(presentation, /MAP_VIEW_PRIORITY\s*=\s*0\b/, "ChatRoomMapViewDrawGrid meter context stays at priority 0");
+  assert.match(presentation, /METER_PRIORITY\s*=\s*Number\.MAX_SAFE_INTEGER\b/,
+    "DrawArousalMeter redirect runs before addon and BCX meter hooks");
+  assert.match(presentation, /add\("DrawArousalMeter",\s*METER_PRIORITY,\s*meterHook\)/,
+    "the narrow DrawArousalMeter hook is installed at the highest priority");
+  assert.equal(/\b(?:ChatRoomCharacterViewDraw|ChatRoomMapViewDrawGrid|HIDE_NO_AROUSAL_BAR|withForcedArousalMeter|drawLegacyMeter)\b/.test(presentation), false,
+    "presentation does not install view hooks or override BC/BCX meter visibility");
   const lentBlock = /const LENT_FIELDS\s*=\s*Object\.freeze\(\[([\s\S]*?)\]\);/.exec(presentation);
   assert.ok(lentBlock, "LENT_FIELDS declaration exists");
   assert.equal(/\bHeightRatio\b|\bHeightModifier\b|\bHeightRatioProportion\b/.test(lentBlock[1]), false,

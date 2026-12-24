@@ -17,32 +17,32 @@
  *   and notify the executor (env.onRealRefresh). Rebuilding the shadow calls
  *   CharacterRefresh(shadow, false, false) with Push=false, so no server
  *   appearance sync or dialog refresh is triggered.
- * - ChatRoomCharacterViewDraw (and ChatRoomMapViewDrawGrid's meter/status
- *   pass) is hooked at priority 0 only while active to set a short-lived
- *   inside-view context. While BCX Force-hide (or BC's own eye toggle) sets
- *   ChatRoomHideIconState >= NO_AROUSAL_BAR inside those views, DrawCharacter
- *   is called with a shallow-cloned options object forcing only
- *   drawArousalMeter=true; names, icons, overlays, status bubbles and emoticon
- *   hiding remain governed by BC/BCX. BC's own DrawArousalMeter still applies
- *   every privacy/permission/BCX-rule check. For the legacy positional API the
- *   meter is drawn through BC's DrawArousalMeter after the original draw under
- *   the same narrow ChatRoom + hide-state condition.
- * - Draw-time identity lending includes the live arousal/status fields needed
- *   by current BC's DrawArousalMeter and DrawStatus (ArousalSettings,
- *   ArousalZoom, AllowItem, ID, MemberNumber, Status, StatusTimer) so the
- *   shadow shows the Player's legitimate meter and status bubble. Lending
- *   Player.ID (0) keeps BCX's alt_secret_orgasms rule effective and lending
- *   the live ArousalSettings reference keeps BCX's setting_arousal_meter rule
- *   and live meter values effective. All lent fields are restored exactly in
- *   finally. Height/pose/appearance fields are never lent.
- * - Meter-preservation hooks (DrawCharacter + optional view context hooks) are
- *   installed lazily while either Perception option is active (SHARED.isActive),
- *   so legitimate meters stay visible even when a room transition, reconnect or
- *   pre-load window has no snapshots yet. Shadow substitution and the
- *   CharacterRefresh hook remain snapshot-gated (SHARED.hasActiveIllusion). All
- *   hooks are removed immediately when Perception is disabled or destroyed.
- *   While inactive there is zero draw interception and zero idle overhead. No
- *   timers, polling, observers, DOM scans, storage or network calls exist.
+ * - DrawArousalMeter(C, X, Y, Zoom, canvas) in Scripts/Drawing.js is the
+ *   meter funnel. It is hooked at the highest priority (METER_PRIORITY) while
+ *   Perception is active. When DrawCharacter calls it for the local shadow,
+ *   the hook replaces only args[0] with the real Player object and chains all
+ *   other hooks and BC's stock DrawArousalMeter unchanged. BC's own privacy
+ *   and permission checks and every chained addon/BCX/BC+ meter hook
+ *   therefore see the real Player (strict C === Player, live
+ *   Player.ArousalSettings, Player.ID === 0) at the original call site inside
+ *   DrawCharacter. The shadow never draws its own meter, no duplicate meter
+ *   is created, and caller options are never cloned or forced. BC/BCX
+ *   visibility rules (Force-hide/eye-toggle, Secret orgasm, Arousal meter
+ *   settings, room permissions) stay authoritative with Perception on or off.
+ * - Draw-time identity lending still provides the live status/name fields
+ *   needed by DrawStatus and DrawCharacter paths (ArousalSettings,
+ *   ArousalZoom, AllowItem, ID, MemberNumber, Status, StatusTimer, Name,
+ *   Nickname, LabelColor, BlinkFactor, FixedImage, AssetFamily and
+ *   IsPlayer = () => true). All lent fields are restored exactly in finally.
+ *   Height/pose/appearance fields are never lent.
+ * - Presentation hooks (DrawCharacter priority 10 and DrawArousalMeter highest
+ *   priority) are installed lazily while either Perception option is active
+ *   (SHARED.isActive). Shadow substitution and the CharacterRefresh hook remain
+ *   snapshot-gated (SHARED.hasActiveIllusion). Without an active shadow the
+ *   hooks pass every call through untouched. All hooks are removed immediately
+ *   when Perception is disabled or destroyed. While inactive there is zero
+ *   draw interception and zero idle overhead. No timers, polling, observers,
+ *   DOM scans, storage or network calls exist.
  * - Shadow rebuilds happen lazily on the next draw, only when dirty after an
  *   apply()/CharacterRefresh(Player), or when Player.Appearance reference
  *   changed. No deep cloning or serialization occurs per render.
@@ -85,17 +85,15 @@
   const SHADOW_ID = "PuppetClientPerceptionShadow";
   const DRAW_PRIORITY = 10;
   const REFRESH_PRIORITY = 0;
-  const VIEW_PRIORITY = 0;
-  const MAP_VIEW_PRIORITY = 0;
-  // ChatRoomHideIconStateType.NO_AROUSAL_BAR in current BC: at or above this
-  // value the normal room view hides the arousal meter (and DrawStatus).
-  const HIDE_NO_AROUSAL_BAR = 2;
+  // Run before every other DrawArousalMeter hook so addon self-meter hooks and
+  // BC's own checks receive the real Player object instead of the shadow.
+  const METER_PRIORITY = Number.MAX_SAFE_INTEGER;
   // Never lend HeightRatio or HeightModifier/RatioProportion from the live
   // Player: DrawCharacter uses them for vertical positioning, so lending the
   // real forced-pose values would move the frozen-pose shadow down. The
   // shadow keeps its own values computed from its frozen pose and visible
-  // appearance snapshot. Arousal/status fields below are draw-time identity
-  // only; they are restored in finally after every draw.
+  // appearance snapshot. Status/identity fields below are draw-time only;
+  // they are restored in finally after every draw.
   const LENT_FIELDS = Object.freeze([
     "Name",
     "Nickname",
@@ -126,16 +124,6 @@
         return typeof CharacterRefresh !== "undefined" ? CharacterRefresh : undefined;
       case "DrawCharacter":
         return typeof DrawCharacter !== "undefined" ? DrawCharacter : undefined;
-      case "ChatRoomCharacterViewDraw":
-        return typeof ChatRoomCharacterViewDraw !== "undefined" ? ChatRoomCharacterViewDraw : undefined;
-      case "ChatRoomMapViewDrawGrid":
-        return typeof ChatRoomMapViewDrawGrid !== "undefined" ? ChatRoomMapViewDrawGrid : undefined;
-      case "DrawArousalMeter":
-        return typeof DrawArousalMeter !== "undefined" ? DrawArousalMeter : undefined;
-      case "ChatRoomHideIconState":
-        return typeof ChatRoomHideIconState !== "undefined" ? ChatRoomHideIconState : undefined;
-      case "CurrentScreen":
-        return typeof CurrentScreen !== "undefined" ? CurrentScreen : undefined;
       case "AnimationPurge":
         return typeof AnimationPurge !== "undefined" ? AnimationPurge : undefined;
       default: return undefined;
@@ -210,62 +198,17 @@
       let cachedAppearance = null;
       let meterHookRemovers = [];
       let refreshHookRemover = null;
-      let roomViewDepth = 0;
-      let mapViewDepth = 0;
       let drawErrorReported = false;
       let callbackErrorReported = false;
-      let viewHookWarningReported = false;
 
       function gamePlayer() {
         const player = readGame(root, "Player");
         return player && typeof player === "object" ? player : null;
       }
 
-      function isPlainOptions(value) {
-        return !!value && typeof value === "object" && !Array.isArray(value);
-      }
-
-      function readHideState() {
-        try {
-          const value = readGame(root, "ChatRoomHideIconState");
-          return typeof value === "number" && Number.isFinite(value) ? value : 0;
-        } catch (_) {
-          return 0;
-        }
-      }
-
-      function readScreen() {
-        try {
-          return readGame(root, "CurrentScreen");
-        } catch (_) {
-          return undefined;
-        }
-      }
-
       function canDrawMeter(character) {
         return !!character && typeof character.IsPlayer === "function" &&
           !!character.ArousalSettings && typeof character.ArousalSettings === "object";
-      }
-
-      function withForcedArousalMeter(args, target) {
-        const forced = Object.assign({}, args[4], { drawArousalMeter: true });
-        return [target, ...args.slice(1, 4), forced, ...args.slice(5)];
-      }
-
-      function drawLegacyMeter(target, args) {
-        if (!canDrawMeter(target) || readScreen() !== "ChatRoom") return;
-        try {
-          const drawMeter = readGame(root, "DrawArousalMeter");
-          if (typeof drawMeter !== "function") return;
-          const canvas = args.length > 5 ? args[5] : undefined;
-          if (canvas !== undefined && canvas !== null) {
-            drawMeter(target, args[1], args[2], args[3], canvas);
-          } else {
-            drawMeter(target, args[1], args[2], args[3]);
-          }
-        } catch (error) {
-          reportDrawError(error);
-        }
       }
 
       function reportDrawError(error) {
@@ -380,40 +323,8 @@
 
       function drawHook(args, next) {
         if (destroyed || !meterActive || !Array.isArray(args)) return next(args);
-        const target = args[0];
         const player = gamePlayer();
-        const optionsArg = args[4];
-        const modernOptions = isPlainOptions(optionsArg);
-        // In the room map view, only the second (non-avatar) character pass
-        // draws meters/status; never force the under-tile avatar pass or the
-        // separate leash redraw pass.
-        const mapMeterPass = mapViewDepth > 0 && modernOptions &&
-          optionsArg.drawAvatar === false && optionsArg.drawStatusBubble === true;
-        const forcing = (roomViewDepth > 0 || mapMeterPass) &&
-          readHideState() >= HIDE_NO_AROUSAL_BAR;
-        const playerDraw = !!player && target === player;
-
-        if (!playerDraw) {
-          if (!forcing) return next(args);
-          if (modernOptions) {
-            if (optionsArg.drawArousalMeter === true || !canDrawMeter(target)) return next(args);
-            return next(withForcedArousalMeter(args, target));
-          }
-          const result = next(args);
-          drawLegacyMeter(target, args);
-          return result;
-        }
-
-        if (!active || !shadow) {
-          if (!forcing) return next(args);
-          if (modernOptions) {
-            if (optionsArg.drawArousalMeter === true || !canDrawMeter(player)) return next(args);
-            return next(withForcedArousalMeter(args, player));
-          }
-          const result = next(args);
-          drawLegacyMeter(player, args);
-          return result;
-        }
+        if (!player || args[0] !== player || !active || !shadow) return next(args);
         let lent = null;
         try {
           if (!ensureFreshShadow(player)) return next(args);
@@ -422,15 +333,8 @@
           reportDrawError(error);
           return next(args);
         }
-        let nextArgs = [shadow, ...args.slice(1)];
-        if (forcing && modernOptions && optionsArg.drawArousalMeter !== true && canDrawMeter(shadow)) {
-          nextArgs = withForcedArousalMeter(args, shadow);
-        }
-        const forceLegacy = forcing && !modernOptions;
         try {
-          const result = next(nextArgs);
-          if (forceLegacy) drawLegacyMeter(shadow, args);
-          return result;
+          return next([shadow, ...args.slice(1)]);
         } catch (error) {
           // A shadow-specific draw failure falls back to the real Player once.
           reportDrawError(error);
@@ -442,24 +346,19 @@
         }
       }
 
-      function viewHook(args, next) {
-        if (!meterActive || destroyed) return next(args);
-        roomViewDepth += 1;
-        try {
+      // BC's DrawCharacter calls DrawArousalMeter(C, X, Y, Zoom, destCanvas)
+      // for the local shadow. Present the real Player object there so BC's own
+      // checks and every chained meter hook see genuine Player identity and
+      // live state, exactly as with Perception off. Only the shadow is
+      // redirected; all other calls pass through unchanged.
+      function meterHook(args, next) {
+        if (destroyed || !meterActive || !active || !shadow || !Array.isArray(args)) {
           return next(args);
-        } finally {
-          if (roomViewDepth > 0) roomViewDepth -= 1;
         }
-      }
-
-      function mapViewHook(args, next) {
-        if (!meterActive || destroyed) return next(args);
-        mapViewDepth += 1;
-        try {
-          return next(args);
-        } finally {
-          if (mapViewDepth > 0) mapViewDepth -= 1;
-        }
+        if (args[0] !== shadow) return next(args);
+        const player = gamePlayer();
+        if (!player || !canDrawMeter(player)) return next(args);
+        return next([player, ...args.slice(1)]);
       }
 
       function refreshHook(args, next) {
@@ -490,6 +389,7 @@
         };
         try {
           add("DrawCharacter", DRAW_PRIORITY, drawHook);
+          add("DrawArousalMeter", METER_PRIORITY, meterHook);
         } catch (error) {
           while (installed.length) {
             const remove = installed.pop();
@@ -497,28 +397,10 @@
           }
           throw error;
         }
-        // View hooks are optional enhancements for BCX Force-hide / eye-toggle
-        // meter preservation. If an older environment cannot hook one, keep the
-        // rest of the presentation working.
-        try {
-          add("ChatRoomCharacterViewDraw", VIEW_PRIORITY, viewHook);
-        } catch (viewError) {
-          if (!viewHookWarningReported) {
-            viewHookWarningReported = true;
-            try {
-              console.warn("[Puppet Client Perception] ChatRoomCharacterViewDraw hook unavailable; meters follow normal visibility:", viewError);
-            } catch (_) {}
-          }
-        }
-        try {
-          add("ChatRoomMapViewDrawGrid", MAP_VIEW_PRIORITY, mapViewHook);
-        } catch (_) {}
         meterHookRemovers = installed;
       }
 
       function removeMeterHooks() {
-        roomViewDepth = 0;
-        mapViewDepth = 0;
         while (meterHookRemovers.length) {
           const remove = meterHookRemovers.pop();
           try { remove(); } catch (error) {
@@ -568,8 +450,6 @@
         active = false;
         meterActive = false;
         dirty = false;
-        roomViewDepth = 0;
-        mapViewDepth = 0;
         state = SHARED.defaults();
         snapshots = normaliseSnapshots(null);
         cachedAppearance = null;
@@ -617,7 +497,6 @@
         deactivate();
         disposeShadow();
         callbackErrorReported = false;
-        viewHookWarningReported = false;
       }
 
       return Object.freeze({ apply, destroy });

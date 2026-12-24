@@ -1,11 +1,12 @@
 "use strict";
 
-// Focused coverage for Perception arousal-meter visibility preservation.
-// Simulates the current Bondage Club DrawCharacter options API, DrawArousalMeter
-// privacy rules, DrawStatus orgasm/status behaviour, legacy positional drawing
-// and the BCX hooks that interact with them (Force-hide UI elements,
-// alt_secret_orgasms and setting_arousal_meter). Node VM only; live Bondage
-// Club / BCX verification remains NOT TESTED.
+// Focused coverage for Perception arousal-meter visibility, including the
+// Player-specific pink self meter that disappeared when Perception substituted
+// its local shadow. Models the current Bondage Club DrawCharacter options API
+// and legacy positional API, DrawArousalMeter privacy rules, DrawStatus
+// orgasm/status behaviour, BCX Arousal Meter / Secret orgasm / Force-hide
+// hooks, and an addon-style Player-only meter hook. Node VM only; live
+// Bondage Club / BCX verification remains NOT TESTED.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -59,7 +60,9 @@ function makeHookHarness() {
     };
     return run(0, args);
   }
-  const count = name => (map.get(name) || []).length;
+  const count = name => name === undefined
+    ? Array.from(map.values()).reduce((total, list) => total + list.length, 0)
+    : (map.get(name) || []).length;
   const list = name => (map.get(name) || []).map(entry => ({ priority: entry.priority }));
   return { hookFunction, dispatch, count, list, map };
 }
@@ -84,22 +87,25 @@ function createEnv(options = {}) {
     forceHide: null,
     secretEnforced: false,
     throwShadowOnce: false,
-    failViewHook: options.failViewHook === true,
-    failViewHookAttempts: 0
+    failHookName: options.failHookName || null
   };
   const records = {
     draws: [],
     meters: [],
+    selfMeters: [],
+    addonSeen: [],
     statuses: [],
     names: [],
     overlays: [],
     refreshes: [],
-    viewOptions: []
+    viewOptions: [],
+    viewOptionObjects: []
   };
 
   const window = {
     console: logs,
     Character: [],
+    DrawLastCharacters: [],
     ChatRoomHideIconState: 0,
     CurrentScreen: "ChatRoom",
     MainCanvas: { id: "MainCanvas" },
@@ -122,6 +128,7 @@ function createEnv(options = {}) {
   function makeCharacter(props) {
     const character = {
       CharacterID: "Character",
+      Type: "Online",
       ID: 1,
       MemberNumber: OTHER_MEMBER,
       Name: "Observer",
@@ -148,6 +155,7 @@ function createEnv(options = {}) {
 
   const player = makeCharacter({
     CharacterID: "PuppetPlayer",
+    Type: "Player",
     ID: 0,
     MemberNumber: PLAYER_MEMBER,
     Name: "Puppet",
@@ -202,6 +210,7 @@ function createEnv(options = {}) {
     if (existing) return existing;
     shadow = {
       CharacterID: id,
+      Type: "Simple",
       ID: 9001,
       Name: "",
       Nickname: "",
@@ -225,6 +234,28 @@ function createEnv(options = {}) {
     window.__shadow = shadow;
     return shadow;
   };
+
+  let extraSeq = 0;
+  function addOther(props = {}) {
+    extraSeq += 1;
+    const created = makeCharacter(Object.assign({
+      CharacterID: "GuestPlayer" + extraSeq,
+      ID: 10 + extraSeq,
+      MemberNumber: 6000 + extraSeq,
+      Name: "Guest" + extraSeq,
+      Nickname: "Guest" + extraSeq,
+      ArousalSettings: defaultArousal({ Progress: 40 })
+    }, props));
+    window.Character.push(created);
+    roomCharacters.push(created);
+    return created;
+  }
+  function removeOther(character) {
+    const roomIndex = roomCharacters.indexOf(character);
+    if (roomIndex >= 0) roomCharacters.splice(roomIndex, 1);
+    const charIndex = window.Character.indexOf(character);
+    if (charIndex >= 0) window.Character.splice(charIndex, 1);
+  }
 
   window.ActivityAllowed = () => activity.allowed;
   window.PreferenceArousalAtLeast = (character, level) => {
@@ -317,16 +348,15 @@ function createEnv(options = {}) {
       ? options
       : { respectHeightRatio: options, destCanvas: legacyCanvas };
     const {
-      respectHeightRatio = true,
       destCanvas = window.MainCanvas,
       drawAvatar = true,
       drawName = true,
       drawArousalMeter = false,
       drawStatusBubble = false,
-      drawZones = false,
       drawOverlay = true
     } = opts;
     if (drawAvatar) {
+      if (Array.isArray(window.DrawLastCharacters)) window.DrawLastCharacters.push(C);
       records.draws.push(drawRecord(C, opts, false));
       if (C.FixedImage != null) return;
     }
@@ -345,6 +375,7 @@ function createEnv(options = {}) {
       state.throwShadowOnce = false;
       throw new Error("simulated shadow draw failure");
     }
+    if (Array.isArray(window.DrawLastCharacters)) window.DrawLastCharacters.push(C);
     records.draws.push(drawRecord(C, null, true));
     if (window.CurrentScreen != "ChatRoom" || window.ChatRoomHideIconState <= 1) {
       window.DrawArousalMeter(C, X, Y, Zoom);
@@ -358,8 +389,8 @@ function createEnv(options = {}) {
 
   // Model latest ChatRoomCharacterView.js room loop.
   function originalModernView() {
-    const listed = [window.Player, other, restricted, accessDenied];
-    listed.forEach((C, index) => {
+    if (Array.isArray(window.DrawLastCharacters)) window.DrawLastCharacters.length = 0;
+    roomCharacters.forEach((C, index) => {
       const X = 100 + index * 120;
       const Y = 100;
       const Zoom = 1;
@@ -370,8 +401,8 @@ function createEnv(options = {}) {
         drawArousalMeter: showArousalMeter,
         drawOverlay: showArousalMeter
       };
-      records.viewOptions.push(viewOptions);
-      window.ChatRoomCharacterViewDrawOptions = viewOptions;
+      records.viewOptions.push(Object.assign({}, viewOptions));
+      records.viewOptionObjects.push(viewOptions);
       window.DrawCharacter(C, X, Y, Zoom, viewOptions);
     });
     return "modern-view";
@@ -379,8 +410,8 @@ function createEnv(options = {}) {
 
   // Model current ChatRoomMapView.js: avatar pass then meter/status pass.
   function originalModernMapViewGrid() {
-    const listed = [window.Player, other, restricted, accessDenied];
-    listed.forEach((C, index) => {
+    if (Array.isArray(window.DrawLastCharacters)) window.DrawLastCharacters.length = 0;
+    roomCharacters.forEach((C, index) => {
       window.DrawCharacter(C, 100 + index * 120, 100, 1, {
         drawName: false,
         drawStatusBubble: false,
@@ -389,7 +420,7 @@ function createEnv(options = {}) {
       });
     });
     const showArousalMeter = window.ChatRoomHideIconState <= 1;
-    listed.forEach((C, index) => {
+    roomCharacters.forEach((C, index) => {
       window.DrawCharacter(C, 100 + index * 120, 100, 1, {
         drawAvatar: false,
         drawName: false,
@@ -403,11 +434,11 @@ function createEnv(options = {}) {
 
   // Model pre-options ChatRoomCharacterView.js room loop.
   function originalLegacyView() {
-    const listed = [window.Player, other, restricted, accessDenied];
-    listed.forEach((C, index) => {
+    if (Array.isArray(window.DrawLastCharacters)) window.DrawLastCharacters.length = 0;
+    roomCharacters.forEach((C, index) => {
       window.DrawCharacter(C, 100 + index * 120, 100, 1);
     });
-    listed.forEach((C, index) => {
+    roomCharacters.forEach((C, index) => {
       if (C.MemberNumber != null) window.DrawStatus(C, 100 + index * 120, 100, 1);
     });
     return "legacy-view";
@@ -429,13 +460,11 @@ function createEnv(options = {}) {
     hooks.dispatch("ChatRoomMapViewDrawGrid", args, legacy ? () => "legacy-map-grid" : originalModernMapViewGrid);
   window.CharacterRefresh = (...args) => hooks.dispatch("CharacterRefresh", args, originalRefresh);
 
-  // Wrap hookFunction so the optional ChatRoomCharacterViewDraw hook can be
-  // made unavailable without affecting the other hooks.
+  // Wrap hookFunction so a required presentation hook can be made unavailable.
   const modApi = {
     hookFunction(name, priority, callback) {
-      if (name === "ChatRoomCharacterViewDraw" && state.failViewHook) {
-        state.failViewHookAttempts += 1;
-        throw new Error("ChatRoomCharacterViewDraw is not hookable in this environment");
+      if (state.failHookName === name) {
+        throw new Error("simulated " + name + " hook failure");
       }
       return hooks.hookFunction(name, priority, callback);
     }
@@ -468,6 +497,18 @@ function createEnv(options = {}) {
       snapshots: { clothing: [], restraints: null, pose: null }
     });
   }
+  function enableBoth() {
+    controller.apply({
+      state: { clothing: true, restraints: true },
+      snapshots: { clothing: [], restraints: [], pose: poseSnapshot }
+    });
+  }
+  function releaseSnapshots() {
+    controller.apply({
+      state: { clothing: false, restraints: true },
+      snapshots: { clothing: null, restraints: null, pose: null }
+    });
+  }
   function disable() {
     controller.apply({
       state: { clothing: false, restraints: false },
@@ -477,13 +518,17 @@ function createEnv(options = {}) {
   function view() {
     return window.ChatRoomCharacterViewDraw();
   }
+  function mapView() {
+    return window.ChatRoomMapViewDrawGrid();
+  }
   function resetRecords() {
     for (const key of Object.keys(records)) records[key].length = 0;
   }
 
-  // Simulated BCX v1.1.26 hooks. Force-hide wraps ChatRoomCharacterViewDraw at
-  // priority 1 and temporarily sets ChatRoomHideIconState; alt_secret_orgasms
-  // wraps DrawArousalMeter at priority 5 and hides only C.ID === 0.
+  // Model BCX v1.1.26 rules that interact with the meter: Force-hide wraps
+  // ChatRoomCharacterViewDraw at priority 1 and sets ChatRoomHideIconState;
+  // alt_secret_orgasms wraps DrawArousalMeter at priority 5 and hides only
+  // C.ID === 0. setting_arousal_meter mutates live Player.ArousalSettings.
   function installBcx() {
     const offs = [];
     offs.push(hooks.hookFunction("ChatRoomCharacterViewDraw", 1, (args, next) => {
@@ -512,49 +557,134 @@ function createEnv(options = {}) {
     };
   }
 
+  // Model a self-meter addon hook (priority 0) that draws a second pink
+  // thermometer beneath the stock red meter only for the real Player object
+  // and only while the stock meter would normally be permitted.
+  const selfChecks = {
+    strict: C => C === player,
+    type: C => C.Type === player.Type,
+    charId: C => C.CharacterID === player.CharacterID,
+    arousalRef: C => C.ArousalSettings === player.ArousalSettings
+  };
+  function installPinkAddon(checkName = "strict") {
+    let check = checkName;
+    const off = hooks.hookFunction("DrawArousalMeter", 0, (args, next) => {
+      const [C, X, Y, Zoom, canvas] = args;
+      if (C) {
+        records.addonSeen.push({
+          character: C,
+          isPlayerObject: C === player,
+          isShadow: !!window.__shadow && C === window.__shadow
+        });
+      }
+      const predicate = selfChecks[check] || selfChecks.strict;
+      if (C && predicate(C) && C.ArousalSettings &&
+          window.ActivityAllowed() && window.PreferenceArousalAtLeast(C, "Manual")) {
+        records.selfMeters.push({
+          character: C,
+          x: X + 90 * Zoom,
+          y: Y + 520 * Zoom,
+          zoom: Zoom * 0.2,
+          canvas: canvas === undefined ? window.MainCanvas : canvas,
+          progress: C.ArousalSettings.Progress,
+          strictPlayer: C === player,
+          isPlayer: C.IsPlayer(),
+          id: C.ID,
+          memberNumber: C.MemberNumber
+        });
+      }
+      return next(args);
+    });
+    return {
+      setCheck(name) { check = name; },
+      remove() {
+        try { off(); } catch (_) {}
+      }
+    };
+  }
+
   return {
-    window, context, hooks, logs, records,
+    window, context, hooks, logs, records, roomCharacters,
     player, other, restricted, accessDenied,
+    makeCharacter, addOther, removeOther,
     get shadow() { return window.__shadow || null; },
     controller,
-    enableRestraints, enableClothing, disable, view, resetRecords,
-    installBcx,
+    enableRestraints, enableClothing, enableBoth, releaseSnapshots, disable,
+    view, mapView, resetRecords, installBcx, installPinkAddon,
     setActivityAllowed(value) { activity.allowed = value === true; },
     setThrowShadowOnce(value) { state.throwShadowOnce = value === true; },
-    get failViewHookAttempts() { return state.failViewHookAttempts; },
     findShadow() { return window.Character.find(character => character.CharacterID === SHADOW_ID) || null; }
   };
 }
 
-test("own and other legitimate arousal meters stay visible with lent live fields and exact restore", () => {
+test("Player-only pink self meter and stock red meter render identically with Perception off and on", () => {
   const env = createEnv();
   const { player, other, restricted, accessDenied } = env;
-  env.enableRestraints();
+  const pink = env.installPinkAddon("strict");
 
-  assert.equal(env.hooks.count("CharacterRefresh"), 1);
-  assert.equal(env.hooks.count("DrawCharacter"), 1);
-  assert.equal(env.hooks.count("ChatRoomCharacterViewDraw"), 1);
-
+  // OFF: stock red meter + Player-only pink meter + public other's red meter.
+  env.resetRecords();
   assert.equal(env.view(), "modern-view");
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.meters.some(meter => meter.character === restricted || meter.character === accessDenied), false);
+  assert.equal(env.records.selfMeters.length, 1, "pink self meter draws with Perception off");
+  assert.equal(env.records.selfMeters[0].character, player);
+  assert.equal(env.records.selfMeters[0].strictPlayer, true);
+  assert.equal(env.records.selfMeters[0].isPlayer, true);
+  assert.equal(env.records.selfMeters[0].progress, 55);
+  assert.equal(env.records.selfMeters[0].y, 620, "pink meter sits below the stock red meter");
+  const offStock = env.records.meters.find(meter => meter.character === player);
+  const offPink = env.records.selfMeters[0];
+
+  // ON: the shadow is drawn, but its DrawArousalMeter call is redirected to the
+  // real Player before addon hooks and BC's stock function.
+  env.resetRecords();
+  env.enableRestraints();
   const shadow = env.shadow;
   assert.ok(shadow, "shadow exists");
+  assert.equal(env.hooks.count("DrawCharacter"), 1, "one DrawCharacter hook");
+  assert.equal(env.hooks.count("DrawArousalMeter"), 2, "presentation meter hook plus addon hook");
+  assert.equal(env.hooks.count("CharacterRefresh"), 1, "one refresh hook while an illusion exists");
+  assert.equal(env.hooks.count("ChatRoomCharacterViewDraw"), 0, "presentation adds no room view hook");
+  assert.equal(env.hooks.count("ChatRoomMapViewDrawGrid"), 0, "presentation adds no map view hook");
+  assert.deepEqual(env.hooks.list("DrawArousalMeter").map(entry => entry.priority),
+    [Number.MAX_SAFE_INTEGER, 0], "presentation meter hook runs before the addon hook");
+
+  env.resetRecords();
+  assert.equal(env.view(), "modern-view");
   const shadowDraw = env.records.draws.find(record => record.character === shadow);
   assert.ok(shadowDraw, "Player is drawn through the shadow");
   assert.equal(env.records.draws.some(record => record.character === player), false,
     "real Player is not drawn while the shadow is active");
-  assert.equal(shadowDraw.id, 0, "Player.ID is lent so BCX alt_secret_orgasms sees the own character");
-  assert.equal(shadowDraw.memberNumber, PLAYER_MEMBER);
-  assert.equal(shadowDraw.arousalSettingsIsPlayer, true, "live Player.ArousalSettings reference is lent");
-  assert.equal(shadowDraw.progress, 55);
-  assert.equal(shadowDraw.status, "Talk", "live Status is lent for the status bubble");
-  assert.equal(shadowDraw.arousalZoom, true);
-  assert.equal(shadowDraw.allowItem, true);
-  assert.equal(shadowDraw.heightRatio, 1, "Player.HeightRatio is never lent");
-  assert.equal(shadowDraw.heightModifier, 0, "Player.HeightModifier is never lent");
-  assert.equal(shadowDraw.heightRatioProportion, 1, "Player.HeightRatioProportion is never lent");
-  assert.equal(shadowDraw.isPlayer, true, "shadow still reports IsPlayer while drawing");
+  assert.equal(shadowDraw.options.drawArousalMeter, true, "caller options pass through unchanged");
+  assert.equal(env.records.viewOptionObjects.length, 4);
+  assert.equal(env.records.viewOptionObjects.every(option => option.drawArousalMeter === true), true,
+    "caller view option objects are never mutated");
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1,
+    "stock red meter is drawn once with the real Player");
+  assert.equal(env.records.meters.filter(meter => meter.character === shadow).length, 0,
+    "shadow never draws its own meter");
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.meters.length, 2, "no duplicate red meter");
+  assert.equal(env.records.selfMeters.length, 1, "pink self meter draws once with Perception on");
+  assert.equal(env.records.selfMeters[0].character, player);
+  assert.equal(env.records.selfMeters[0].strictPlayer, true, "addon receives the real Player identity");
+  assert.equal(env.records.selfMeters[0].isPlayer, true);
+  assert.equal(env.records.addonSeen.some(entry => entry.isShadow), false,
+    "meter hooks never receive the shadow");
+  assert.equal(env.records.addonSeen.some(entry => entry.character === shadow), false);
 
-  // Exact restore after the draw.
+  const onStock = env.records.meters.find(meter => meter.character === player);
+  const onPink = env.records.selfMeters[0];
+  for (const key of ["x", "y", "zoom", "canvas", "progress", "id", "memberNumber", "arousalZoom", "isPlayer", "character"]) {
+    assert.equal(onStock[key], offStock[key], "stock self meter " + key + " matches Perception off");
+  }
+  for (const key of ["x", "y", "zoom", "canvas", "progress", "character", "strictPlayer", "isPlayer"]) {
+    assert.equal(onPink[key], offPink[key], "pink self meter " + key + " matches Perception off");
+  }
+
+  // Shadow lent fields are restored exactly after the draw.
   assert.equal(shadow.ID, 9001);
   assert.equal(Object.prototype.hasOwnProperty.call(shadow, "MemberNumber"), false);
   assert.equal(shadow.ArousalZoom, undefined);
@@ -563,583 +693,915 @@ test("own and other legitimate arousal meters stay visible with lent live fields
   assert.notEqual(shadow.ArousalSettings, player.ArousalSettings);
   assert.deepEqual(plain(shadow.ArousalSettings), {});
   assert.equal(shadow.IsPlayer(), false);
-  assert.equal(shadow.HeightRatio, 1);
-  assert.equal(shadow.HeightModifier, 0);
-  assert.equal(player.HeightRatio, 0.5, "real Player height state untouched");
+  assert.equal(shadow.HeightRatio, 1, "Player.HeightRatio is never lent");
+  assert.equal(shadow.HeightModifier, 0, "Player.HeightModifier is never lent");
+  assert.equal(shadow.HeightRatioProportion, 1, "Player.HeightRatioProportion is never lent");
+  assert.equal(player.HeightRatio, 0.5);
   assert.equal(player.HeightModifier, -300);
-  assert.equal(player.Status, "Talk", "real Player status untouched");
   assert.equal(player.ID, 0);
+  assert.equal(player.ArousalSettings.Progress, 55);
 
-  // Legacy status field was not present on the shadow before; lending it must
-  // not leave an own StatusTimer property behind either.
-  shadow.ArousalSettings.StatusProbe = "keep";
-  env.resetRecords();
-  env.view();
-  assert.equal(shadow.ArousalSettings.StatusProbe, "keep", "shadow's own ArousalSettings object is restored");
-  delete shadow.ArousalSettings.StatusProbe;
-
-  // Legitimate meters: own shadow + public other; privacy-restricted
-  // characters (Visible Self, Visible Access without AllowItem) stay hidden.
-  let meterChars = env.records.meters.map(meter => meter.character);
-  assert.equal(meterChars.length, 2);
-  assert.equal(meterChars.includes(shadow), true);
-  assert.equal(meterChars.includes(other), true);
-  assert.equal(meterChars.includes(restricted), false, "Visible: Self meter stays hidden");
-  assert.equal(meterChars.includes(accessDenied), false, "Visible: Access without AllowItem stays hidden");
-  const ownMeter = env.records.meters.find(meter => meter.character === shadow);
-  assert.equal(ownMeter.isPlayer, true);
-  assert.equal(ownMeter.progress, 55);
-  assert.equal(ownMeter.arousalZoom, true);
-  assert.equal(ownMeter.canvas, env.window.MainCanvas);
-
-  // Status bubbles follow Player statuses (latest DrawStatus runs inside the
-  // substituted DrawCharacter call and uses the shadow's lent identity).
+  // Status/name/overlay behaviour is untouched and the Player status is live.
   const shadowStatus = env.records.statuses.find(item => item.character === shadow);
   assert.ok(shadowStatus);
   assert.equal(shadowStatus.status, "Talk");
   assert.equal(env.records.statuses.find(item => item.character === other).status, "Wardrobe");
   assert.equal(env.records.names.some(item => item.character === shadow && item.name === "Puppet"), true);
+  assert.equal(env.records.overlays.length, 4);
 
-  // Other-player visibility preference and ActivityAllowed are respected by
-  // BC's own DrawArousalMeter rules, not overridden by Perception.
-  player.ArousalSettings.ShowOtherMeter = false;
-  env.resetRecords();
-  env.view();
-  meterChars = env.records.meters.map(meter => meter.character);
-  assert.deepEqual(plain(meterChars.map(C => C.CharacterID)), ["PuppetClientPerceptionShadow"],
-    "own meter stays while ShowOtherMeter is off");
-  player.ArousalSettings.ShowOtherMeter = true;
-
-  env.setActivityAllowed(false);
-  env.resetRecords();
-  env.view();
-  assert.equal(env.records.meters.length, 0, "ActivityAllowed false hides every meter");
-  env.setActivityAllowed(true);
-
-  player.ArousalSettings.Active = "NoMeter";
-  env.resetRecords();
-  env.view();
-  assert.equal(env.records.meters.some(meter => meter.character === shadow), false,
-    "own meter respects the Player ArousalSettings.Active setting");
-  assert.equal(env.records.meters.some(meter => meter.character === other), true,
-    "other characters use their own Active setting");
-  player.ArousalSettings.Active = "Hybrid";
-
-  // Disable removes every hook; normal BC drawing and real Player meters return.
-  env.resetRecords();
-  env.disable();
-  assert.equal(env.hooks.count(), 0, "all presentation hooks including the view hook are removed");
-  env.view();
-  assert.equal(env.records.draws.some(record => record.character === env.player), true,
-    "real Player is drawn after disabling");
-  assert.equal(env.records.draws.some(record => record.character === shadow), false);
-  assert.equal(env.records.meters.some(meter => meter.character === env.player), true,
-    "normal BC meter visibility is restored immediately");
-  assert.equal(env.records.meters.some(meter => meter.character === shadow), false);
-  env.controller.destroy();
-});
-
-test("BCX secret orgasms and arousal-meter settings are respected without hiding other characters", () => {
-  const env = createEnv();
-  const { player, other } = env;
-  const bcx = env.installBcx();
-  env.enableRestraints();
-
-  // BCX setting_arousal_meter enforces Active/Visible on the live Player object;
-  // the shadow borrows the same live object, so the rule stays effective.
-  bcx.setForceHide(null);
-  bcx.setSecretOrgasm(true);
-  env.resetRecords();
-  env.view();
-  const shadow = env.shadow;
-  assert.equal(env.records.meters.some(meter => meter.character === shadow), false,
-    "BCX alt_secret_orgasms hides the puppet's own meter when enforced");
-  assert.equal(env.records.meters.some(meter => meter.character === other), true,
-    "other characters' legitimate meters remain visible");
-  assert.equal(env.records.draws.find(record => record.character === shadow).id, 0,
-    "shadow still carries Player.ID so BCX's rule can recognise it");
-
-  bcx.setSecretOrgasm(false);
-  env.resetRecords();
-  env.view();
-  assert.equal(env.records.meters.some(meter => meter.character === shadow), true,
-    "own meter returns when BCX secret orgasm is not enforced");
-
-  // Live mutation through the lent reference is observed by the draw.
+  // Genuine live arousal updates reach both meters on the next draw.
   player.ArousalSettings.Progress = 88;
   env.resetRecords();
   env.view();
-  const ownMeter = env.records.meters.find(meter => meter.character === shadow);
-  assert.equal(ownMeter.progress, 88, "shadow uses live Player.ArousalSettings values");
-  assert.equal(env.records.draws.find(record => record.character === shadow).progress, 88);
-  assert.equal(player.ArousalSettings.Progress, 88, "the shared reference is not cloned or overwritten");
-
-  // BCX setting_arousal_meter Inactive/NoMeter on the Player.
-  player.ArousalSettings.Active = "NoMeter";
-  env.resetRecords();
-  env.view();
-  assert.equal(env.records.meters.some(meter => meter.character === shadow), false);
-  assert.equal(env.records.meters.some(meter => meter.character === other), true);
-  player.ArousalSettings.Active = "Hybrid";
-
-  player.ArousalSettings.Visible = "Self";
-  env.resetRecords();
-  env.view();
-  assert.equal(env.records.meters.some(meter => meter.character === shadow), true,
-    "own meter remains visible when the Player's own Visible setting is Self");
-  assert.equal(env.records.meters.some(meter => meter.character === other), true,
-    "another character's meter depends on that character's own Visible setting");
-  player.ArousalSettings.Visible = "All";
+  assert.equal(env.records.meters.find(meter => meter.character === player).progress, 88);
+  assert.equal(env.records.meters.find(meter => meter.character === other).progress, 70);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.selfMeters[0].progress, 88);
+  assert.notEqual(shadow.ArousalSettings, player.ArousalSettings);
+  assert.deepEqual(plain(shadow.ArousalSettings), {});
   player.ArousalSettings.Progress = 55;
 
-  bcx.remove();
-  env.controller.destroy();
-});
-
-test("other characters' meters stay visible under BCX Force-hide while names, overlays and status hiding are preserved", () => {
-  const env = createEnv();
-  const bcx = env.installBcx();
-  env.enableRestraints();
-  const shadow = env.shadow;
-
-  // hidingStrength "arousal" = ChatRoomHideIconState 2.
-  bcx.setForceHide(2);
-  env.resetRecords();
-  env.view();
-  assert.equal(env.window.ChatRoomHideIconState, 0, "BCX restores the hide state after the view");
-  let meterChars = env.records.meters.map(meter => meter.character);
-  assert.equal(meterChars.includes(shadow), true, "own meter preserved through Force-hide");
-  assert.equal(meterChars.includes(env.other), true, "other public character's meter preserved through Force-hide");
-  assert.equal(meterChars.includes(env.restricted), false, "genuine privacy restriction remains enforced");
-  assert.equal(meterChars.includes(env.accessDenied), false, "AllowItem permission remains enforced");
-  assert.equal(env.records.statuses.length, 0, "DrawStatus gate still hides status bubbles at state 2");
-  assert.equal(env.records.overlays.length, 0, "drawOverlay remains hidden at state 2");
-  assert.deepEqual(plain(env.records.names.map(item => item.name)),
-    ["Puppet", "Observer", "Private", "Denied"], "names remain visible at state 2 as BC/BCX intend");
-  for (const viewOptions of env.records.viewOptions) {
-    assert.equal(viewOptions.drawArousalMeter, false, "caller's options object is never mutated");
+  // Player-only identity variants (Type, CharacterID, live ArousalSettings
+  // reference) also see the real Player object.
+  for (const check of ["type", "charId", "arousalRef"]) {
+    pink.setCheck(check);
+    env.resetRecords();
+    env.view();
+    assert.equal(env.records.selfMeters.length, 1, check + " self-meter check draws once");
+    assert.equal(env.records.selfMeters[0].character, player, check + " receives the real Player");
+    assert.equal(env.records.selfMeters[0].strictPlayer, true);
   }
-  const shadowDraw = env.records.draws.find(record => record.character === shadow);
-  assert.equal(shadowDraw.options.drawArousalMeter, true, "only the cloned draw options force the meter");
-  assert.equal(shadowDraw.options.drawOverlay, false, "other options are preserved");
-  assert.equal(shadowDraw.options.drawStatusBubble, true, "view option preserved unchanged");
-  assert.equal(shadowDraw.options.drawName, true);
+  pink.setCheck("strict");
 
-  // ShowOtherMeter still governs other characters under Force-hide.
-  env.player.ArousalSettings.ShowOtherMeter = false;
+  // Repeated apply/view never duplicates hooks or meters.
   env.resetRecords();
+  env.enableBoth();
   env.view();
-  meterChars = env.records.meters.map(meter => meter.character);
-  assert.deepEqual(plain(meterChars.map(C => C.CharacterID)), ["PuppetClientPerceptionShadow"]);
-  env.player.ArousalSettings.ShowOtherMeter = true;
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.meters.some(meter => meter.character === shadow), false);
+  assert.equal(env.hooks.count("DrawCharacter"), 1);
+  assert.equal(env.hooks.count("DrawArousalMeter"), 2);
+  assert.equal(env.hooks.count("CharacterRefresh"), 1);
+  assert.deepEqual(env.hooks.list("DrawArousalMeter").map(entry => entry.priority),
+    [Number.MAX_SAFE_INTEGER, 0]);
 
-  // hidingStrength "names" = ChatRoomHideIconState 3: names stay hidden too.
-  bcx.setForceHide(3);
-  env.resetRecords();
-  env.view();
-  assert.equal(env.window.ChatRoomHideIconState, 0);
-  assert.equal(env.records.names.length, 0, "names remain hidden at state 3");
-  assert.equal(env.records.overlays.length, 0);
-  assert.equal(env.records.statuses.length, 0);
-  meterChars = env.records.meters.map(meter => meter.character);
-  assert.equal(meterChars.includes(shadow), true);
-  assert.equal(meterChars.includes(env.other), true);
-  assert.equal(env.records.draws.find(record => record.character === shadow).options.drawName, false);
-
-  // hidingStrength "icons" = ChatRoomHideIconState 1: BC already requests meters.
-  bcx.setForceHide(1);
-  env.resetRecords();
-  env.view();
-  assert.equal(env.records.meters.filter(meter => meter.character === shadow).length, 1);
-  assert.equal(env.records.meters.filter(meter => meter.character === env.other).length, 1);
-  assert.equal(env.records.statuses.some(item => item.character === shadow), true);
-  assert.equal(env.records.names.length, 4);
-  assert.equal(env.window.ChatRoomHideIconState, 0);
-
-  // Force-hide override is scoped to ChatRoomCharacterViewDraw; direct
-  // DrawCharacter calls with drawArousalMeter false outside the view are not
-  // modified even if ChatRoomHideIconState is set.
-  bcx.setForceHide(null);
-  env.window.ChatRoomHideIconState = 2;
-  env.resetRecords();
-  env.window.DrawCharacter(env.other, 50, 50, 1, {
-    drawName: false,
-    drawStatusBubble: false,
-    drawArousalMeter: false,
-    drawOverlay: false
-  });
-  assert.equal(env.records.meters.length, 0, "outside the room view no meter is forced");
-  assert.equal(env.records.draws[0].options.drawArousalMeter, false);
-  env.window.ChatRoomHideIconState = 0;
-
-  // Disabling Perception while BCX Force-hide is enforced restores BCX's own
-  // meter/status/name hiding immediately (real Player is drawn, no override).
-  bcx.setForceHide(2);
+  // Disabling restores normal drawing without requiring a refresh.
   env.resetRecords();
   env.disable();
-  env.view();
-  assert.equal(env.window.ChatRoomHideIconState, 0);
-  assert.equal(env.records.meters.length, 0, "BCX Force-hide hides meters again once Perception is off");
-  assert.equal(env.records.statuses.length, 0);
-  assert.equal(env.records.overlays.length, 0);
-  assert.equal(env.records.names.length, 4);
-  assert.equal(env.records.draws.some(record => record.character === env.player), true);
+  assert.equal(env.hooks.count("DrawCharacter"), 0, "draw hook removed");
+  assert.equal(env.hooks.count("CharacterRefresh"), 0, "refresh hook removed");
+  assert.equal(env.hooks.count("DrawArousalMeter"), 1, "only the addon meter hook remains");
+  assert.equal(env.hooks.count("ChatRoomCharacterViewDraw"), 0);
+  assert.equal(env.hooks.count("ChatRoomMapViewDrawGrid"), 0);
+  assert.equal(env.view(), "modern-view");
+  assert.equal(env.records.draws.some(record => record.character === player), true,
+    "real Player is drawn after disabling");
   assert.equal(env.records.draws.some(record => record.character === shadow), false);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.selfMeters[0].strictPlayer, true);
 
-  bcx.remove();
+  pink.remove();
+  assert.equal(env.hooks.count(), 0, "all hooks removed");
   env.controller.destroy();
 });
 
-test("status bubble follows live Player status, orgasm precedence and expiry without mutating real status", () => {
+test("BCX Secret orgasm, Arousal meter settings and activity rules remain authoritative", () => {
   const env = createEnv();
-  const { player, other } = env;
-  env.enableRestraints();
-  const shadow = env.shadow;
-
-  env.resetRecords();
-  env.view();
-  let shadowStatus = env.records.statuses.find(item => item.character === shadow);
-  assert.equal(shadowStatus.status, "Talk");
-  assert.equal(player.Status, "Talk");
-
-  player.Status = "Wardrobe";
-  env.resetRecords();
-  env.view();
-  shadowStatus = env.records.statuses.find(item => item.character === shadow);
-  assert.equal(shadowStatus.status, "Wardrobe");
-  assert.equal(player.Status, "Wardrobe");
-
-  // Orgasm icon takes precedence in BC's DrawStatus when OrgasmTimer > 0.
-  player.ArousalSettings.OrgasmTimer = 5000;
-  env.resetRecords();
-  env.view();
-  const shadowStatuses = env.records.statuses.filter(item => item.character === shadow);
-  assert.equal(shadowStatuses.length, 1);
-  assert.equal(shadowStatuses[0].icon, "Orgasm");
-  assert.equal(shadowStatuses[0].status, undefined);
-  player.ArousalSettings.OrgasmTimer = 0;
-
-  // Expired status: BC clears the shadow copy's timer/status and draws nothing;
-  // the real Player object is not altered by Perception.
-  player.Status = "Talk";
-  player.StatusTimer = 500;
-  env.resetRecords();
-  env.view();
-  assert.equal(env.records.statuses.some(item => item.character === shadow), false,
-    "expired status is not drawn");
-  assert.equal(player.Status, "Talk", "real Player status is not mutated");
-  assert.equal(player.StatusTimer, 500, "real Player status timer is not mutated");
-  assert.equal(shadow.Status, undefined, "shadow lent status is restored");
-  assert.equal(shadow.StatusTimer, undefined, "shadow lent timer is restored");
-
-  player.StatusTimer = 5000;
-  env.resetRecords();
-  env.view();
-  shadowStatus = env.records.statuses.find(item => item.character === shadow);
-  assert.equal(shadowStatus.status, "Talk", "valid timer still draws the status");
-  assert.equal(shadow.Status, undefined);
-
-  // Player.OnlineSettings.ShowStatus false hides status bubbles (BC rule).
-  player.StatusTimer = undefined;
-  player.OnlineSettings.ShowStatus = false;
-  env.resetRecords();
-  env.view();
-  assert.equal(env.records.statuses.length, 0);
-  assert.equal(env.records.statuses.length, 0, "other characters' status bubbles also respect ShowStatus");
-  player.OnlineSettings.ShowStatus = true;
-
-  // Other characters keep their own real status while the shadow uses Player's.
-  other.Status = "Crawl";
-  env.resetRecords();
-  env.view();
-  assert.equal(env.records.statuses.find(item => item.character === other).status, "Crawl");
-  assert.equal(env.records.statuses.find(item => item.character === shadow).status, "Talk");
-
-  env.controller.destroy();
-});
-
-test("legacy positional DrawCharacter and legacy room view preserve meters without double drawing", () => {
-  const env = createEnv({ legacy: true });
+  const { player, other, restricted, accessDenied } = env;
   const bcx = env.installBcx();
+  const pink = env.installPinkAddon("strict");
   env.enableRestraints();
-  assert.equal(env.hooks.count("DrawCharacter"), 1);
-  assert.equal(env.hooks.count("ChatRoomCharacterViewDraw"), 2, "BCX force-hide hook plus one Perception view hook");
-  assert.equal(env.hooks.count("DrawArousalMeter"), 1, "only BCX's hook; presentation adds no DrawArousalMeter hook");
-
-  // Normal legacy view: BC draws the meter inside DrawCharacter; Perception
-  // must not draw it a second time.
-  env.resetRecords();
-  assert.equal(env.view(), "legacy-view");
   const shadow = env.shadow;
-  assert.equal(env.records.draws.some(record => record.character === shadow), true);
-  assert.equal(env.records.meters.filter(meter => meter.character === shadow).length, 1);
-  assert.equal(env.records.meters.filter(meter => meter.character === env.other).length, 1);
-  assert.equal(env.records.meters.some(meter => meter.character === env.restricted), false);
-  assert.equal(env.records.meters.some(meter => meter.character === env.accessDenied), false);
-  assert.equal(env.window.ChatRoomHideIconState, 0);
 
-  // Force-hide state 2 in the legacy view: BC skips the meter inside
-  // DrawCharacter; Perception calls BC's own DrawArousalMeter once after the
-  // original draw for all legitimately visible room characters.
-  bcx.setForceHide(2);
   env.resetRecords();
   env.view();
-  assert.equal(env.window.ChatRoomHideIconState, 0);
-  assert.equal(env.records.meters.filter(meter => meter.character === shadow).length, 1,
-    "legacy shadow meter drawn once under Force-hide");
-  assert.equal(env.records.meters.filter(meter => meter.character === env.other).length, 1,
-    "legacy other character meter drawn once under Force-hide");
-  assert.equal(env.records.meters.some(meter => meter.character === env.restricted), false,
-    "legacy Force-hide override still respects privacy");
-  assert.equal(env.records.meters.some(meter => meter.character === env.accessDenied), false);
-  assert.equal(env.records.names.length, 4, "legacy names stay visible at state 2");
-  assert.equal(env.records.statuses.length, 0, "legacy DrawStatus gate stays active at state 2");
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.deepEqual(env.hooks.list("DrawArousalMeter").map(entry => entry.priority),
+    [Number.MAX_SAFE_INTEGER, 5, 0], "presentation hook runs before BCX and addon meter hooks");
 
-  bcx.setForceHide(3);
-  env.resetRecords();
-  env.view();
-  assert.equal(env.records.names.length, 0, "legacy names stay hidden at state 3");
-  assert.equal(env.records.meters.filter(meter => meter.character === shadow).length, 1);
-  assert.equal(env.records.meters.filter(meter => meter.character === env.other).length, 1);
-
-  // Secret orgasm BCX rule still applies to the legacy post-call meter.
-  bcx.setForceHide(2);
+  // BCX alt_secret_orgasms (priority 5, C.ID === 0) hides both own meters.
   bcx.setSecretOrgasm(true);
   env.resetRecords();
   env.view();
-  assert.equal(env.records.meters.some(meter => meter.character === shadow), false);
-  assert.equal(env.records.meters.filter(meter => meter.character === env.other).length, 1);
+  assert.equal(env.records.meters.some(meter => meter.character === player), false,
+    "BCX Secret orgasm hides the own stock meter");
+  assert.equal(env.records.selfMeters.length, 0,
+    "BCX Secret orgasm stops the own pink meter before the addon hook runs");
+  assert.equal(env.records.addonSeen.some(entry => entry.character === player), false);
+  assert.equal(env.records.addonSeen.some(entry => entry.isShadow), false);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1,
+    "other characters' legitimate meters remain visible");
   bcx.setSecretOrgasm(false);
 
-  // A direct legacy DrawCharacter call outside the view is not modified.
-  bcx.setForceHide(null);
-  env.window.ChatRoomHideIconState = 2;
   env.resetRecords();
-  env.window.DrawCharacter(env.other, 10, 10, 1);
-  assert.equal(env.records.meters.length, 0, "direct legacy draw outside the view is not forced");
-  env.window.ChatRoomHideIconState = 0;
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1, "own meters return when Secret orgasm is off");
 
-  // Disabling removes all hooks; BC's legacy Force-hide hides meters again.
-  bcx.setForceHide(2);
-  env.disable();
+  // BCX setting_arousal_meter changes live Player.ArousalSettings.Active.
+  for (const active of ["Inactive", "NoMeter"]) {
+    player.ArousalSettings.Active = active;
+    env.resetRecords();
+    env.view();
+    assert.equal(env.records.meters.some(meter => meter.character === player), false,
+      active + " hides the own stock meter");
+    assert.equal(env.records.selfMeters.length, 0, active + " hides the own pink meter");
+    assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1,
+      "other characters keep their own Active setting");
+  }
+  player.ArousalSettings.Active = "Automatic";
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  player.ArousalSettings.Active = "Hybrid";
+
+  // ActivityAllowed false hides every legitimate meter (addon mirrors the rule).
+  env.setActivityAllowed(false);
   env.resetRecords();
   env.view();
   assert.equal(env.records.meters.length, 0);
-  assert.equal(env.records.draws.some(record => record.character === env.player), true);
+  assert.equal(env.records.selfMeters.length, 0);
+  env.setActivityAllowed(true);
+
+  // BCX setting_arousal_meter Visible = Self keeps the own meter visible.
+  player.ArousalSettings.Visible = "Self";
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1,
+    "another character's visibility depends on that character's own setting");
+  player.ArousalSettings.Visible = "All";
+
+  // Visible Access requires AllowItem on the viewed character.
+  other.ArousalSettings.Visible = "Access";
+  other.AllowItem = true;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1,
+    "Visible Access with AllowItem stays visible");
+  other.AllowItem = false;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.some(meter => meter.character === other), false,
+    "Visible Access without AllowItem stays hidden");
+  other.ArousalSettings.Visible = "All";
+  other.AllowItem = true;
+  assert.equal(env.records.meters.some(meter => meter.character === restricted || meter.character === accessDenied), false);
+
+  // ShowOtherMeter off leaves own pink/red meters only.
+  player.ArousalSettings.ShowOtherMeter = false;
+  env.resetRecords();
+  env.view();
+  assert.deepEqual(plain(env.records.meters.map(meter => meter.character.CharacterID)), ["PuppetPlayer"]);
+  assert.equal(env.records.selfMeters.length, 1);
+  player.ArousalSettings.ShowOtherMeter = true;
+
+  // Secret orgasm still hides the own meters once Perception is off; other
+  // characters keep their legitimate meter.
+  bcx.setSecretOrgasm(true);
+  env.resetRecords();
+  env.disable();
+  assert.equal(env.hooks.count("DrawArousalMeter"), 2, "only BCX and addon hooks remain");
+  assert.equal(env.hooks.count("DrawCharacter"), 0);
+  assert.equal(env.view(), "modern-view");
+  assert.equal(env.records.meters.some(meter => meter.character === player), false);
+  assert.equal(env.records.selfMeters.length, 0);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
   assert.equal(env.records.draws.some(record => record.character === shadow), false);
 
+  bcx.setSecretOrgasm(false);
+  pink.remove();
+  bcx.remove();
+  assert.equal(env.hooks.count(), 0);
+  env.controller.destroy();
+});
+
+test("other characters keep existing BC permissions and never receive the self-only pink meter", () => {
+  const env = createEnv();
+  const { player, other, restricted, accessDenied } = env;
+  const pink = env.installPinkAddon("strict");
+  env.enableRestraints();
+  const shadow = env.shadow;
+
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.meters.some(meter => meter.character === restricted || meter.character === accessDenied), false);
+  assert.equal(env.records.meters.some(meter => meter.character === shadow), false);
+  assert.equal(env.records.meters.length, 2);
+  assert.equal(env.records.selfMeters.length, 1, "only the Player receives the pink self meter");
+  assert.equal(env.records.selfMeters[0].character, player);
+  assert.equal(env.records.addonSeen.some(entry => entry.isShadow), false);
+  const otherSeen = env.records.addonSeen.filter(entry => entry.character === other);
+  assert.ok(otherSeen.length >= 1);
+  assert.equal(otherSeen.every(entry => entry.isPlayerObject === false), true);
+
+  // Other characters' arousal updates stay live and do not touch the puppet.
+  other.ArousalSettings.Progress = 77;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.find(meter => meter.character === other).progress, 77);
+  assert.equal(env.records.meters.find(meter => meter.character === player).progress, 55);
+  assert.equal(env.records.selfMeters[0].progress, 55);
+  assert.equal(player.ArousalSettings.Progress, 55);
+  other.ArousalSettings.Progress = 70;
+
+  // ShowOtherMeter off leaves the puppet's red + pink meters only.
+  player.ArousalSettings.ShowOtherMeter = false;
+  env.resetRecords();
+  env.view();
+  assert.deepEqual(plain(env.records.meters.map(meter => meter.character.CharacterID)), ["PuppetPlayer"]);
+  assert.equal(env.records.selfMeters.length, 1);
+  player.ArousalSettings.ShowOtherMeter = true;
+
+  // Per-character Visible/Access and Active settings remain authoritative.
+  other.ArousalSettings.Visible = "Access";
+  other.AllowItem = true;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  other.AllowItem = false;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.some(meter => meter.character === other), false);
+  other.ArousalSettings.Visible = "All";
+  other.AllowItem = true;
+
+  other.ArousalSettings.Active = "NoMeter";
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.some(meter => meter.character === other), false);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  other.ArousalSettings.Active = "Hybrid";
+
+  restricted.ArousalSettings.Visible = "All";
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === restricted).length, 1,
+    "a character who switches to Visible All becomes visible");
+  assert.equal(env.records.selfMeters.length, 1);
+  restricted.ArousalSettings.Visible = "Self";
+
+  accessDenied.AllowItem = true;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === accessDenied).length, 1,
+    "Visible Access becomes visible when AllowItem is granted");
+  assert.equal(env.records.selfMeters.length, 1);
+  accessDenied.AllowItem = false;
+
+  // Room enter/leave changes keep the meter attached to each character.
+  const newcomer = env.addOther({});
+  newcomer.ArousalSettings.Progress = 44;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === newcomer).length, 1);
+  assert.equal(env.records.meters.find(meter => meter.character === newcomer).progress, 44);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  env.removeOther(newcomer);
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.some(meter => meter.character === newcomer), false);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+
+  // Disabling restores real-Player meters and leaves other permissions intact.
+  env.resetRecords();
+  env.disable();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.meters.some(meter => meter.character === restricted || meter.character === accessDenied), false);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.draws.some(record => record.character === shadow), false);
+
+  pink.remove();
+  env.controller.destroy();
+});
+
+test("BCX Force-hide UI elements and the room eye toggle hide meters with Perception on and off alike", () => {
+  const env = createEnv();
+  const { player, other, restricted, accessDenied } = env;
+  const bcx = env.installBcx();
+  const pink = env.installPinkAddon("strict");
+  env.enableRestraints();
+  const shadow = env.shadow;
+
+  // Force-hide level 1 (Icons): meters, names, overlays and status stay visible.
+  bcx.setForceHide(1);
+  env.resetRecords();
+  assert.equal(env.view(), "modern-view");
+  assert.equal(env.window.ChatRoomHideIconState, 0, "BCX restores the hide state after the view");
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.meters.length, 2);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.statuses.length, 3);
+  assert.equal(env.records.names.length, 4);
+  assert.equal(env.records.overlays.length, 4);
+  assert.equal(env.hooks.count("ChatRoomCharacterViewDraw"), 1, "only BCX's view hook is present");
+  assert.equal(env.hooks.count("ChatRoomMapViewDrawGrid"), 0);
+  assert.deepEqual(env.hooks.list("DrawArousalMeter").map(entry => entry.priority),
+    [Number.MAX_SAFE_INTEGER, 5, 0]);
+
+  // Force-hide level 2 (Icons/Bar): BC/BCX hide the bar; Perception does not
+  // bypass it. Names remain visible at this level.
+  bcx.setForceHide(2);
+  env.resetRecords();
+  env.view();
+  assert.equal(env.window.ChatRoomHideIconState, 0);
+  assert.equal(env.records.meters.length, 0, "Force-hide level 2 hides every meter");
+  assert.equal(env.records.selfMeters.length, 0, "Force-hide level 2 hides the pink self meter");
+  assert.equal(env.records.addonSeen.length, 0, "meter hooks are not called when BC requests no meter");
+  assert.equal(env.records.statuses.length, 0, "DrawStatus gate stays active at level 2");
+  assert.equal(env.records.overlays.length, 0, "drawOverlay stays hidden at level 2");
+  assert.equal(env.records.names.length, 4, "names stay visible at level 2 as BC/BCX intend");
+  assert.equal(env.records.viewOptionObjects.every(option => option.drawArousalMeter === false), true);
+  const shadowDraw = env.records.draws.find(record => record.character === shadow);
+  assert.ok(shadowDraw, "Player shadow still draws its avatar under Force-hide");
+  assert.equal(shadowDraw.options.drawArousalMeter, false, "caller options are preserved unchanged");
+
+  // Force-hide level 3 (Icons/Bar/Names): names join the hidden elements.
+  bcx.setForceHide(3);
+  env.resetRecords();
+  env.view();
+  assert.equal(env.window.ChatRoomHideIconState, 0);
+  assert.equal(env.records.meters.length, 0);
+  assert.equal(env.records.selfMeters.length, 0);
+  assert.equal(env.records.statuses.length, 0);
+  assert.equal(env.records.overlays.length, 0);
+  assert.equal(env.records.names.length, 0, "names stay hidden at level 3");
+
+  // Direct room eye toggle (no BCX hook) behaves identically.
+  bcx.setForceHide(null);
+  env.window.ChatRoomHideIconState = 2;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.length, 0);
+  assert.equal(env.records.selfMeters.length, 0);
+  assert.equal(env.records.names.length, 4);
+  assert.equal(env.records.overlays.length, 0);
+  env.window.ChatRoomHideIconState = 1;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.names.length, 4);
+  assert.equal(env.records.overlays.length, 4);
+  env.window.ChatRoomHideIconState = 0;
+
+  // Perception off has the same Force-hide behaviour (no override). The view
+  // options are already false at hide level 2, so no meter is drawn at all.
+  env.resetRecords();
+  env.disable();
+  bcx.setForceHide(2);
+  env.resetRecords();
+  env.view();
+  assert.equal(env.window.ChatRoomHideIconState, 0);
+  assert.equal(env.records.meters.length, 0);
+  assert.equal(env.records.selfMeters.length, 0);
+  assert.equal(env.records.names.length, 4);
+  assert.equal(env.records.overlays.length, 0);
+  assert.equal(env.records.draws.some(record => record.character === player), true);
+  bcx.setForceHide(1);
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.statuses.length, 3);
+  bcx.setForceHide(null);
+  assert.equal(env.records.meters.some(meter => meter.character === restricted || meter.character === accessDenied), false);
+
+  pink.remove();
   bcx.remove();
   env.controller.destroy();
 });
 
-test("disable, re-enable cycles, optional view hook failure and error fallback restore fields and hooks", () => {
+test("room transitions, snapshot release, CharacterRefresh and map view keep the pink meter without duplicates", () => {
   const env = createEnv();
+  const { player, other } = env;
+  const pink = env.installPinkAddon("strict");
   env.enableRestraints();
+  const shadow = env.shadow;
+
+  env.resetRecords();
   env.view();
-  env.enableRestraints();
-  assert.equal(env.hooks.count("DrawCharacter"), 1, "repeated apply never duplicates draw hooks");
-  assert.equal(env.hooks.count("CharacterRefresh"), 1);
-  assert.equal(env.hooks.count("ChatRoomCharacterViewDraw"), 1);
-  env.enableClothing();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+
+  // Snapshot-less window (room transition/reload): the real Player draws
+  // directly and both meters remain visible.
+  env.releaseSnapshots();
   assert.equal(env.hooks.count("DrawCharacter"), 1);
-  assert.equal(env.hooks.count("ChatRoomCharacterViewDraw"), 1);
+  assert.equal(env.hooks.count("DrawArousalMeter"), 2);
+  assert.equal(env.hooks.count("CharacterRefresh"), 0);
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.draws.some(record => record.character === player), true,
+    "real Player is drawn while snapshots are released");
+  assert.equal(env.records.draws.some(record => record.character === shadow), false);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.selfMeters.length, 1, "pink meter remains visible without snapshots");
+  assert.equal(env.records.selfMeters[0].strictPlayer, true);
+  assert.equal(env.records.addonSeen.some(entry => entry.isShadow), false);
+
+  // Fresh snapshots return to the shadow without a duplicate meter.
+  env.enableRestraints();
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.draws.some(record => record.character === shadow), true);
+  assert.equal(env.records.draws.some(record => record.character === player), false);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.meters.some(meter => meter.character === shadow), false);
+
+  // Character UI refresh marks the shadow dirty and rebuilds it once.
+  env.resetRecords();
+  env.window.CharacterRefresh(env.player, true, true);
+  env.view();
+  assert.equal(env.records.refreshes.some(entry => entry.character === env.player), true);
+  assert.equal(env.records.refreshes.some(entry => entry.character === shadow), true,
+    "shadow rebuilt after a real Player refresh");
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+
+  player.ArousalSettings.Progress = 64;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.find(meter => meter.character === player).progress, 64);
+  assert.equal(env.records.selfMeters[0].progress, 64);
+  player.ArousalSettings.Progress = 55;
+
+  // Map view meter/status pass draws the real Player's stock + pink meter once
+  // while the avatar pass stays non-metered and non-forced.
+  env.resetRecords();
+  assert.equal(env.mapView(), "map-grid");
+  assert.equal(env.records.draws.length, 4, "only the avatar pass records avatar draws");
+  assert.equal(env.records.draws.every(record => record.options.drawArousalMeter === false), true);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.meters.some(meter => meter.character === shadow), false);
+
+  // Map view obeys the room eye toggle: hide level 2 draws no meters/status.
+  env.window.ChatRoomHideIconState = 2;
+  env.resetRecords();
+  env.mapView();
+  assert.equal(env.records.draws.length, 4, "map avatars still draw");
+  assert.equal(env.records.meters.length, 0, "map view does not force meters under hide level 2");
+  assert.equal(env.records.selfMeters.length, 0);
+  assert.equal(env.records.statuses.length, 0);
+  assert.equal(env.records.overlays.length, 0);
+  env.window.ChatRoomHideIconState = 0;
+
   env.disable();
-  assert.equal(env.hooks.count(), 0);
-  env.enableRestraints();
-  assert.equal(env.hooks.count("DrawCharacter"), 1);
+  env.resetRecords();
   env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+
+  pink.remove();
   env.controller.destroy();
-  assert.equal(env.hooks.count(), 0, "destroy removes every hook");
+});
+
+test("disable, re-enable, hook install rollback and destroy restore normal rendering and remove every presentation hook", () => {
+  const env = createEnv();
+  const pink = env.installPinkAddon("strict");
+  env.enableRestraints();
+  env.view();
+  assert.equal(env.hooks.count("DrawCharacter"), 1);
+  assert.equal(env.hooks.count("DrawArousalMeter"), 2);
+  assert.equal(env.hooks.count("CharacterRefresh"), 1);
+  assert.equal(env.hooks.count("ChatRoomCharacterViewDraw"), 0);
+  assert.equal(env.hooks.count("ChatRoomMapViewDrawGrid"), 0);
+  assert.equal(env.hooks.count(), 4, "presentation installs exactly three hooks plus the addon hook");
+
+  env.resetRecords();
+  env.enableClothing();
+  assert.equal(env.hooks.count("DrawCharacter"), 1, "switching option keeps one draw hook");
+  assert.equal(env.hooks.count("DrawArousalMeter"), 2, "switching option keeps one meter hook");
+  assert.equal(env.hooks.count("CharacterRefresh"), 1);
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === env.player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+
+  env.resetRecords();
+  env.disable();
+  assert.equal(env.hooks.count(), 1, "disable removes every presentation hook and keeps the addon hook");
+  assert.equal(env.hooks.count("DrawArousalMeter"), 1);
+  assert.equal(env.view(), "modern-view");
+  assert.equal(env.records.draws.some(record => record.character === env.player), true);
+  assert.equal(env.records.meters.filter(meter => meter.character === env.player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+
+  env.enableRestraints();
+  assert.equal(env.hooks.count(), 4, "re-enable installs each presentation hook once");
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === env.player).length, 1);
+  assert.equal(env.records.meters.some(meter => meter.character === env.shadow), false);
+  assert.equal(env.records.selfMeters.length, 1);
+
+  env.controller.destroy();
+  assert.equal(env.hooks.count(), 1, "destroy removes every presentation hook");
   assert.equal(env.findShadow(), null, "destroy removes the shadow character");
   assert.throws(() => env.controller.apply({
     state: { clothing: false, restraints: true },
     snapshots: { clothing: null, restraints: [], pose: null }
   }), "apply after destroy is rejected");
   assert.doesNotThrow(() => env.controller.destroy(), "destroy is idempotent");
+  pink.remove();
+  assert.equal(env.hooks.count(), 0);
 
-  // Shadow draw failure falls back to the real Player once, restores every lent
-  // field and draws the shadow again on the next frame.
+  // A DrawArousalMeter hook installation failure rolls back DrawCharacter and
+  // leaves no partial presentation state.
+  const meterFailure = createEnv({ failHookName: "DrawArousalMeter" });
+  assert.throws(() => meterFailure.enableRestraints(), /simulated DrawArousalMeter hook failure/);
+  assert.equal(meterFailure.hooks.count(), 0, "DrawCharacter hook rolled back after meter hook failure");
+  assert.equal(meterFailure.hooks.count("DrawCharacter"), 0);
+  assert.equal(meterFailure.hooks.count("DrawArousalMeter"), 0);
+  meterFailure.controller.destroy();
+  assert.equal(meterFailure.findShadow(), null);
+  assert.equal(meterFailure.hooks.count(), 0);
+
+  // A CharacterRefresh hook failure also rolls back both meter hooks and the
+  // refresh hook cleanly.
+  const refreshFailure = createEnv({ failHookName: "CharacterRefresh" });
+  assert.throws(() => refreshFailure.enableRestraints(), /simulated CharacterRefresh hook failure/);
+  assert.equal(refreshFailure.hooks.count(), 0, "meter hooks rolled back after refresh hook failure");
+  refreshFailure.controller.destroy();
+  assert.equal(refreshFailure.hooks.count(), 0);
+});
+
+test("status bubbles, names and overlays keep BC behaviour and shadow fields restore after every meter draw", () => {
+  const env = createEnv();
+  const { player, other, restricted, accessDenied } = env;
+  const pink = env.installPinkAddon("strict");
+  env.enableRestraints();
+  const shadow = env.shadow;
+
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.statuses.find(item => item.character === shadow).status, "Talk");
+  assert.equal(env.records.statuses.find(item => item.character === other).status, "Wardrobe");
+  assert.equal(env.records.statuses.find(item => item.character === restricted).status, "Crawl");
+  assert.equal(env.records.statuses.some(item => item.character === accessDenied), false);
+  assert.deepEqual(plain(env.records.names.map(item => item.name)),
+    ["Puppet", "Observer", "Private", "Denied"]);
+  assert.equal(env.records.overlays.length, 4);
+
+  assert.equal(shadow.ID, 9001);
+  assert.equal(Object.prototype.hasOwnProperty.call(shadow, "MemberNumber"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(shadow, "Status"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(shadow, "StatusTimer"), false);
+  assert.equal(shadow.ArousalZoom, undefined);
+  assert.notEqual(shadow.ArousalSettings, player.ArousalSettings);
+  assert.deepEqual(plain(shadow.ArousalSettings), {});
+  assert.equal(shadow.IsPlayer(), false);
+  assert.equal(shadow.HeightRatio, 1);
+  assert.equal(shadow.HeightModifier, 0);
+  assert.equal(shadow.HeightRatioProportion, 1);
+  assert.equal(player.Status, "Talk", "real Player status untouched");
+  assert.equal(player.HeightRatio, 0.5);
+  assert.equal(player.HeightModifier, -300);
+  assert.equal(player.HeightRatioProportion, 0.5);
+
+  // Orgasm icon precedence in DrawStatus is unaffected by the meter redirect.
+  player.ArousalSettings.OrgasmTimer = 5000;
+  env.resetRecords();
+  env.view();
+  const orgasmStatus = env.records.statuses.find(item => item.character === shadow);
+  assert.equal(orgasmStatus.icon, "Orgasm");
+  assert.equal(orgasmStatus.status, undefined);
+  assert.equal(env.records.meters.find(meter => meter.character === player).orgasm, true,
+    "orgasm state reaches the stock meter through the real Player");
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  player.ArousalSettings.OrgasmTimer = 0;
+
+  // Expired status: BC clears only the shadow's lent copy; the real Player is
+  // never mutated and the meters still draw.
+  player.Status = "Talk";
+  player.StatusTimer = 500;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.statuses.some(item => item.character === shadow), false);
+  assert.equal(player.Status, "Talk");
+  assert.equal(player.StatusTimer, 500);
+  assert.equal(shadow.Status, undefined);
+  assert.equal(shadow.StatusTimer, undefined);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+
+  player.StatusTimer = 5000;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.statuses.find(item => item.character === shadow).status, "Talk");
+  assert.equal(player.StatusTimer, 5000);
+
+  player.OnlineSettings.ShowStatus = false;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.statuses.length, 0, "ShowStatus false hides all status bubbles");
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1,
+    "status preference does not affect arousal meters");
+  assert.equal(env.records.selfMeters.length, 1);
+  player.OnlineSettings.ShowStatus = true;
+  player.StatusTimer = undefined;
+  player.Status = "Talk";
+
+  env.resetRecords();
+  env.disable();
+  env.view();
+  assert.equal(env.records.statuses.find(item => item.character === player).status, "Talk");
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+
+  pink.remove();
+  env.controller.destroy();
+});
+
+test("FixedImage, inner DrawCharacter suppression and metering errors keep parity without stray or duplicate meters", () => {
+  const env = createEnv();
+  const { player, other } = env;
+  const pink = env.installPinkAddon("strict");
+  env.enableRestraints();
+  const shadow = env.shadow;
+
+  // FixedImage early return: the avatar pass returns before any meter both on
+  // and off; other characters keep their own meter.
+  player.FixedImage = "Screens/Character/Player/Fixed.png";
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.draws.some(record => record.character === shadow), true);
+  assert.equal(env.records.draws.find(record => record.character === shadow).options.drawArousalMeter, true);
+  assert.equal(env.records.meters.some(meter => meter.character === player), false,
+    "no own stock meter when the avatar pass returns on FixedImage");
+  assert.equal(env.records.selfMeters.length, 0,
+    "no own pink meter when the avatar pass returns on FixedImage");
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+
+  env.resetRecords();
+  env.disable();
+  env.view();
+  assert.equal(env.records.draws.some(record => record.character === player), true);
+  assert.equal(env.records.meters.some(meter => meter.character === player), false,
+    "stock BC also skips the meter on FixedImage");
+  assert.equal(env.records.selfMeters.length, 0);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+
+  env.enableRestraints();
+  player.FixedImage = undefined;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+
+  // An inner DrawCharacter hook (priority 0) that suppresses the shadow draw
+  // also suppresses the own meter; no stray post-draw meter is created.
+  const suppress = env.hooks.hookFunction("DrawCharacter", 0, (args, next) => {
+    if (args[0] === shadow) return "suppressed";
+    return next(args);
+  });
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.draws.some(record => record.character === shadow), false);
+  assert.equal(env.records.meters.some(meter => meter.character === player), false);
+  assert.equal(env.records.selfMeters.length, 0);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  suppress();
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+
+  // A throwing Player meter hook is reported once and the next frame draws
+  // normally; the shadow avatar draw still completes via the real-Player fallback.
+  let throwOnce = true;
+  const throwing = env.hooks.hookFunction("DrawArousalMeter", 1, (args, next) => {
+    if (throwOnce && args[0] === player) {
+      throwOnce = false;
+      throw new Error("simulated self meter failure");
+    }
+    return next(args);
+  });
+  env.resetRecords();
+  assert.doesNotThrow(() => env.view(), "meter hook failure never breaks the room view");
+  assert.equal(env.logs.errors.some(line => line.includes("simulated self meter failure")), true,
+    "meter failure is reported through the one-time error report");
+  assert.equal(env.records.draws.some(record => record.character === shadow), true);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.draws.some(record => record.character === shadow), true);
+  assert.equal(env.records.draws.some(record => record.character === player), false);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  throwing();
+  pink.remove();
+  env.controller.destroy();
+
+  // A shadow-specific draw failure falls back to the real Player once, restores
+  // every lent field and still renders the Player-only pink meter.
   const failing = createEnv();
+  const failingPink = failing.installPinkAddon("strict");
   failing.enableRestraints();
-  const shadow = failing.shadow;
-  failing.player.Status = "Talk";
+  const failingShadow = failing.shadow;
+  failing.view();
   failing.setThrowShadowOnce(true);
   failing.resetRecords();
   assert.equal(failing.view(), "modern-view");
   assert.equal(failing.records.draws.some(record => record.character === failing.player), true,
     "real Player fallback draw happened");
-  assert.equal(shadow.ID, 9001, "ID restored after draw failure");
-  assert.equal(shadow.Status, undefined, "Status restored after draw failure");
-  assert.notEqual(shadow.ArousalSettings, failing.player.ArousalSettings,
+  assert.equal(failing.records.draws.some(record => record.character === failingShadow), false);
+  assert.equal(failing.records.meters.filter(meter => meter.character === failing.player).length, 1);
+  assert.equal(failing.records.selfMeters.length, 1);
+  assert.equal(failing.logs.errors.some(line => line.includes("simulated shadow draw failure")), true,
+    "shadow draw failure is reported once");
+  assert.equal(failingShadow.ID, 9001, "ID restored after draw failure");
+  assert.equal(failingShadow.Status, undefined, "Status restored after draw failure");
+  assert.equal(Object.prototype.hasOwnProperty.call(failingShadow, "MemberNumber"), false);
+  assert.notEqual(failingShadow.ArousalSettings, failing.player.ArousalSettings,
     "ArousalSettings restored after draw failure");
-  assert.equal(shadow.IsPlayer(), false, "IsPlayer restored after draw failure");
-  assert.equal(failing.player.Status, "Talk");
-  assert.equal(failing.logs.errors.length > 0, true, "draw failure is reported once");
-
+  assert.equal(failingShadow.IsPlayer(), false, "IsPlayer restored after draw failure");
   failing.resetRecords();
   failing.view();
-  const recovered = failing.records.draws.find(record => record.character === shadow);
-  assert.ok(recovered, "shadow draw succeeds on the next frame");
-  assert.equal(recovered.id, 0);
-  assert.equal(recovered.status, "Talk");
-  assert.equal(failing.records.meters.some(meter => meter.character === shadow), true);
+  assert.equal(failing.records.draws.some(record => record.character === failingShadow), true);
+  assert.equal(failing.records.draws.some(record => record.character === failing.player), false);
+  assert.equal(failing.records.meters.filter(meter => meter.character === failing.player).length, 1);
+  assert.equal(failing.records.selfMeters.length, 1);
+  failingPink.remove();
   failing.controller.destroy();
-
-  // Optional view hook failure keeps the presentation working (meters follow
-  // normal BC visibility) and leaves no stale hook.
-  const limited = createEnv({ failViewHook: true });
-  assert.doesNotThrow(() => limited.enableRestraints());
-  assert.equal(limited.failViewHookAttempts, 1);
-  assert.equal(limited.hooks.count("CharacterRefresh"), 1);
-  assert.equal(limited.hooks.count("DrawCharacter"), 1);
-  assert.equal(limited.hooks.count("ChatRoomCharacterViewDraw"), 0);
-  assert.equal(limited.logs.warnings.some(line => line.includes("ChatRoomCharacterViewDraw")), true);
-  limited.resetRecords();
-  limited.view();
-  assert.equal(limited.records.draws.some(record => record.character === limited.shadow), true);
-  assert.equal(limited.records.meters.some(meter => meter.character === limited.shadow), true,
-    "normal room meter visibility still works with the shadow");
-  // Without the view hook, Force-hide state 2 still hides meters normally.
-  limited.window.ChatRoomHideIconState = 2;
-  limited.resetRecords();
-  limited.view();
-  assert.equal(limited.records.meters.length, 0);
-  limited.window.ChatRoomHideIconState = 0;
-  limited.disable();
-  assert.equal(limited.hooks.count(), 0);
-  limited.controller.destroy();
 });
 
-test("room map view keeps legitimate meters visible under local hide state without forcing avatars", () => {
-  const env = createEnv();
+test("legacy positional DrawCharacter and legacy room view keep the Player pink meter through the same redirect", () => {
+  const env = createEnv({ legacy: true });
+  const { player, other } = env;
+  const pink = env.installPinkAddon("strict");
+
+  env.resetRecords();
+  assert.equal(env.view(), "legacy-view");
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.selfMeters[0].strictPlayer, true);
+  assert.equal(env.records.names.length, 4);
+  assert.equal(env.records.statuses.length, 3);
+  const offStock = env.records.meters.find(meter => meter.character === player);
+  const offPink = env.records.selfMeters[0];
+
   env.enableRestraints();
-  assert.equal(env.hooks.count("ChatRoomMapViewDrawGrid"), 1,
-    "room map view context hook installs while active");
+  const shadow = env.shadow;
+  assert.equal(env.hooks.count("DrawCharacter"), 1);
+  assert.equal(env.hooks.count("DrawArousalMeter"), 2);
+  assert.equal(env.hooks.count("CharacterRefresh"), 1);
+  assert.equal(env.hooks.count("ChatRoomCharacterViewDraw"), 0);
+  assert.equal(env.hooks.count("ChatRoomMapViewDrawGrid"), 0);
+
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.draws.some(record => record.character === shadow), true);
+  assert.equal(env.records.draws.find(record => record.character === shadow).legacy, true);
+  assert.equal(env.records.draws.some(record => record.character === player), false);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1,
+    "legacy shadow meter redirects to the real Player");
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.meters.some(meter => meter.character === shadow), false);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.selfMeters[0].strictPlayer, true);
+  assert.equal(env.records.addonSeen.some(entry => entry.isShadow), false);
+  const onStock = env.records.meters.find(meter => meter.character === player);
+  const onPink = env.records.selfMeters[0];
+  for (const key of ["x", "y", "zoom", "canvas", "progress", "character", "isPlayer"]) {
+    assert.equal(onStock[key], offStock[key], "legacy stock meter " + key + " matches Perception off");
+  }
+  for (const key of ["x", "y", "zoom", "canvas", "progress", "character", "strictPlayer", "isPlayer"]) {
+    assert.equal(onPink[key], offPink[key], "legacy pink meter " + key + " matches Perception off");
+  }
+  assert.equal(env.records.names.length, 4);
+  assert.equal(env.records.statuses.length, 3);
+
+  // Legacy chat-room hide levels apply the same BC/BCX visibility rules.
+  env.window.ChatRoomHideIconState = 1;
+  env.resetRecords();
+  env.view();
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.names.length, 4);
+  assert.equal(env.records.statuses.length, 3);
+
   env.window.ChatRoomHideIconState = 2;
   env.resetRecords();
-  assert.equal(env.window.ChatRoomMapViewDrawGrid(), "map-grid");
-  const shadow = env.shadow;
-  assert.equal(env.records.meters.filter(meter => meter.character === shadow).length, 1,
-    "map view draws the shadow meter once");
-  assert.equal(env.records.meters.filter(meter => meter.character === env.other).length, 1,
-    "map view keeps other legitimate meters visible");
-  assert.equal(env.records.meters.some(meter =>
-    meter.character === env.restricted || meter.character === env.accessDenied), false,
-  "map view privacy and permission gates remain respected");
-  assert.equal(env.records.draws.length, 4,
-    "only the map avatar pass reaches avatar drawing; meter/status pass stays non-avatar");
-  assert.equal(env.records.statuses.length, 0, "map status bubble gate remains at hide state 2");
-  assert.equal(env.records.names.length, 0, "map names remain hidden");
-  assert.equal(env.records.overlays.length, 0, "map overlays remain hidden");
+  env.view();
+  assert.equal(env.records.meters.length, 0, "legacy Force-hide level 2 hides meters");
+  assert.equal(env.records.selfMeters.length, 0);
+  assert.equal(env.records.names.length, 4, "legacy names stay visible at level 2");
+  assert.equal(env.records.statuses.length, 0);
 
   env.window.ChatRoomHideIconState = 3;
   env.resetRecords();
-  env.window.ChatRoomMapViewDrawGrid();
-  assert.equal(env.records.meters.filter(meter => meter.character === shadow).length, 1);
-  assert.equal(env.records.meters.filter(meter => meter.character === env.other).length, 1);
-  assert.equal(env.records.names.length, 0, "hide state 3 still hides map names");
-
-  // A direct DrawCharacter call outside both room views stays untouched.
-  env.resetRecords();
-  env.window.DrawCharacter(env.other, 10, 10, 1, {
-    drawAvatar: false,
-    drawName: false,
-    drawStatusBubble: true,
-    drawArousalMeter: false,
-    drawOverlay: false
-  });
-  assert.equal(env.records.meters.length, 0,
-    "direct DrawCharacter outside room/map views is not forced");
-
+  env.view();
+  assert.equal(env.records.meters.length, 0);
+  assert.equal(env.records.selfMeters.length, 0);
+  assert.equal(env.records.names.length, 0, "legacy names stay hidden at level 3");
   env.window.ChatRoomHideIconState = 0;
-  env.disable();
-  assert.equal(env.hooks.count("ChatRoomMapViewDrawGrid"), 0,
-    "disabling Perception removes the map view hook");
+
+  // Legacy map view is untouched by Perception (no hook, no meter forcing).
+  env.resetRecords();
   env.window.ChatRoomHideIconState = 2;
-  env.resetRecords();
-  env.window.ChatRoomMapViewDrawGrid();
-  assert.equal(env.records.meters.length, 0,
-    "disabling Perception restores normal map-view hide behavior");
-  assert.equal(env.records.draws.some(record => record.character === env.player), true);
+  assert.equal(env.mapView(), "legacy-map-grid");
+  assert.equal(env.records.meters.length, 0);
   env.window.ChatRoomHideIconState = 0;
+
+  env.resetRecords();
+  env.disable();
+  assert.equal(env.hooks.count("DrawArousalMeter"), 1, "only the addon hook remains after disable");
+  env.view();
+  assert.equal(env.records.draws.some(record => record.character === player), true);
+  assert.equal(env.records.draws.some(record => record.character === shadow), false);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.selfMeters[0].strictPlayer, true);
+
+  pink.remove();
   env.controller.destroy();
 });
 
-test("meters stay preserved under Force-hide while an option is active without snapshots", () => {
-  // Covers room-transition/reconnect/pre-load gaps where the option remains
-  // enabled but snapshots are absent or released: the shadow stays inactive
-  // (real Player drawn), while room and map meter preservation stay active.
+test("the highest-priority meter hook redirects only the local shadow and leaves direct calls and other characters untouched", () => {
   const env = createEnv();
-  const { player, other, restricted, accessDenied } = env;
-  env.controller.apply({
-    state: { clothing: false, restraints: true },
-    snapshots: { clothing: null, restraints: null, pose: null }
+  const { player, other } = env;
+  const pink = env.installPinkAddon("strict");
+  env.enableRestraints();
+  const shadow = env.shadow;
+
+  assert.deepEqual(env.hooks.list("DrawCharacter").map(entry => entry.priority), [10],
+    "DrawCharacter hook stays at priority 10");
+  assert.deepEqual(env.hooks.list("DrawArousalMeter").map(entry => entry.priority),
+    [Number.MAX_SAFE_INTEGER, 0], "meter redirect runs at highest priority");
+  assert.equal(env.hooks.count("ChatRoomCharacterViewDraw"), 0);
+  assert.equal(env.hooks.count("ChatRoomMapViewDrawGrid"), 0);
+
+  // Direct DrawCharacter for another character is not substituted.
+  env.resetRecords();
+  env.window.DrawCharacter(other, 5, 5, 1, {
+    drawArousalMeter: true,
+    drawName: false,
+    drawStatusBubble: false,
+    drawOverlay: false
   });
-  assert.equal(env.hooks.count("DrawCharacter"), 1, "meter draw hook active without snapshots");
-  assert.equal(env.hooks.count("CharacterRefresh"), 0, "no shadow refresh hook without snapshots");
-  assert.equal(env.hooks.count("ChatRoomCharacterViewDraw"), 1, "room view context active without snapshots");
-  assert.equal(env.hooks.count("ChatRoomMapViewDrawGrid"), 1, "map view context active without snapshots");
-  assert.equal(env.findShadow(), null, "no shadow created before a snapshot exists");
-  const bcx = env.installBcx();
-  bcx.setForceHide(2);
+  assert.equal(env.records.draws.some(record => record.character === other), true);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.meters.some(meter => meter.character === shadow), false);
+  assert.equal(env.records.selfMeters.length, 0, "other characters never receive the self-only pink meter");
 
   env.resetRecords();
-  assert.equal(env.view(), "modern-view");
-  assert.equal(env.records.draws.some(record => record.character === player), true,
-    "real Player is drawn while no snapshot exists");
-  assert.equal(env.records.draws.some(record => record.character === env.shadow), false,
-    "no shadow draw before a snapshot exists");
-  assert.equal(env.records.meters.some(meter => meter.character === player), true,
-    "own legitimate meter stays visible under Force-hide");
-  assert.equal(env.records.meters.some(meter => meter.character === other), true,
-    "other legitimate meter stays visible under Force-hide");
-  assert.equal(env.records.meters.some(meter =>
-    meter.character === restricted || meter.character === accessDenied), false,
-  "privacy and permission gates stay enforced without snapshots");
-  assert.equal(env.records.names.length, 4, "names follow normal BC/BCX behavior (shown at level 2)");
-  bcx.setForceHide(3);
-  env.resetRecords();
-  env.view();
-  assert.equal(env.records.names.length, 0, "names stay hidden at Force-hide level 3");
-  assert.equal(env.records.meters.some(meter => meter.character === player), true,
-    "own meter stays visible at Force-hide level 3");
-  assert.equal(env.records.meters.some(meter => meter.character === other), true,
-    "other meter stays visible at Force-hide level 3");
-  bcx.setForceHide(2);
+  env.window.DrawArousalMeter(other, 10, 20, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === other).length, 1);
+  assert.equal(env.records.selfMeters.length, 0);
+  assert.equal(env.records.addonSeen.some(entry => entry.isShadow), false);
 
-  // BCX Secret orgasm still hides only the own meter while other meters remain.
-  bcx.setSecretOrgasm(true);
+  // Direct DrawArousalMeter for the real Player is left unchanged.
   env.resetRecords();
-  env.view();
-  assert.equal(env.records.meters.some(meter => meter.character === player), false,
-    "BCX secret orgasm still hides the real Player's own meter");
-  assert.equal(env.records.meters.some(meter => meter.character === other), true,
-    "other legitimate meters remain visible with secret orgasm");
-  bcx.setSecretOrgasm(false);
+  env.window.DrawArousalMeter(player, 10, 20, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.selfMeters[0].strictPlayer, true);
 
-  // Map view meter/status pass preserves meters without forcing map avatars.
-  env.window.ChatRoomHideIconState = 2;
+  // Only the local shadow is redirected, at the same coordinates and canvas.
   env.resetRecords();
-  assert.equal(env.window.ChatRoomMapViewDrawGrid(), "map-grid");
-  assert.equal(env.records.meters.some(meter => meter.character === player), true,
-    "map view preserves own legitimate meter");
-  assert.equal(env.records.meters.some(meter => meter.character === other), true,
-    "map view preserves other legitimate meter");
-  assert.equal(env.records.draws.length, 4,
-    "only the map avatar pass reaches avatar drawing; meter/status pass stays non-avatar");
-  assert.equal(env.records.statuses.length, 0, "map status gate stays at hide state 2");
-  env.window.ChatRoomHideIconState = 0;
+  env.window.DrawArousalMeter(shadow, 10, 20, 1);
+  assert.equal(env.records.meters.filter(meter => meter.character === player).length, 1);
+  assert.equal(env.records.meters.find(meter => meter.character === player).x, 10);
+  assert.equal(env.records.meters.find(meter => meter.character === player).y, 20);
+  assert.equal(env.records.meters.some(meter => meter.character === shadow), false);
+  assert.equal(env.records.selfMeters.length, 1);
+  assert.equal(env.records.selfMeters[0].strictPlayer, true);
+  assert.equal(env.records.addonSeen.every(entry => !entry.isShadow), true);
 
-  // Disabling removes every hook and normal Force-hide hides meters again.
-  env.controller.apply({
-    state: { clothing: false, restraints: false },
-    snapshots: { clothing: null, restraints: null, pose: null }
-  });
-  assert.equal(env.hooks.count(), 0, "disable removes all hooks");
-  bcx.setForceHide(2);
-  env.resetRecords();
-  env.view();
-  assert.equal(env.records.meters.length, 0, "normal Force-hide hides meters after disable");
-  bcx.remove();
+  // After disabling, the shadow is no longer redirected and only the addon
+  // hook remains installed.
+  env.disable();
+  assert.deepEqual(env.hooks.list("DrawArousalMeter").map(entry => entry.priority), [0]);
+  assert.equal(env.hooks.count("DrawCharacter"), 0);
+
+  pink.remove();
   env.controller.destroy();
 });

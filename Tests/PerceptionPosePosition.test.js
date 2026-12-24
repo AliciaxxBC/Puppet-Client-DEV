@@ -775,7 +775,7 @@ test("disable, room release/recapture, re-enable and reconnect capture the corre
     state: { clothing: false, restraints: true },
     snapshots: { clothing: null, restraints: null, pose: null }
   });
-  assert.equal(env.hooks.count("DrawCharacter"), 1, "released snapshots keep only the meter-preservation draw hook");
+  assert.equal(env.hooks.count("DrawCharacter"), 1, "released snapshots keep only the DrawCharacter shadow draw hook");
   assert.equal(env.hooks.count("CharacterRefresh"), 0, "released snapshots remove the shadow refresh hook");
   env.draw(env.player);
   let drawn = env.lastDraw();
@@ -857,7 +857,7 @@ test("missing pose snapshot keeps the real character; height-less pose snapshots
     state: { clothing: false, restraints: true },
     snapshots: { clothing: null, restraints: null, pose: null }
   });
-  assert.equal(env.hooks.count("DrawCharacter"), 1, "meter-preservation draw hook remains without snapshots");
+  assert.equal(env.hooks.count("DrawCharacter"), 1, "DrawCharacter shadow draw hook remains installed without snapshots");
   assert.equal(env.hooks.count("CharacterRefresh"), 0, "no shadow refresh hook without snapshots");
   env.draw(env.player);
   assert.equal(env.lastDraw().character, env.player, "real Player drawn before snapshot");
