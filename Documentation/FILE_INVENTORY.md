@@ -2,9 +2,9 @@
 
 ## Installer and generated delivery
 
-- `Puppet-Client-DEV.user.js` — Development userscript loader v0.23.0 (`Puppet Client DEV`, `@version` 0.32.0), loads only from `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/`. Resolves the `main` commit with a cache-busted ref lookup, reuses cached validated manifests for unchanged commits, validates manifest v2 (three fixed required startup bundles first, safe optional branding/control paths, required branding bundle, one PNG asset, sizes, SHA-256) and derives the optional bundle list and control-id map from the validated manifest, caches verified bundles/assets by content hash, verifies cached content again before use, provides `PuppetClientRuntime` on-demand branding/control loading, retries bounded network failures and embeds the shared account runtime.
+- `Puppet-Client-DEV.user.js` — Development userscript loader v0.23.0 (`Puppet Client DEV`, `@version` 0.33.0), loads only from `https://raw.githubusercontent.com/AliciaxxBC/Puppet-Client-DEV/main/`. Resolves the `main` commit with a cache-busted ref lookup, reuses cached validated manifests for unchanged commits, validates manifest v2 (three fixed required startup bundles first, safe optional branding/control paths, required branding bundle, one PNG asset, sizes, SHA-256) and derives the optional bundle list and control-id map from the validated manifest, caches verified bundles/assets by content hash, verifies cached content again before use, provides `PuppetClientRuntime` on-demand branding/control loading, retries bounded network failures and embeds the shared account runtime.
 - `Puppet-Client.user.js` — Stable loader mirror kept untouched by DEV work (loader 0.18.0, Stable repository target).
-- `dist/manifest.json` — generated manifest v2: manifest version, channel, application version (0.32.0), build ID, minimum loader version (0.22.0), runtime contract, protocol version, 20 ordered bundle entries and the `dist/puppetlogo.png` asset with bytes and SHA-256.
+- `dist/manifest.json` — generated manifest v2: manifest version, channel, application version (0.33.0), build ID, minimum loader version (0.22.0), runtime contract, protocol version, 20 ordered bundle entries and the `dist/puppetlogo.png` asset with bytes and SHA-256.
 - `dist/Puppet-Client.bootstrap.js` — Mod SDK vendor and Puppet Client registration (minified).
 - `dist/Puppet-Client.runtime-1.js`, `runtime-2.js` — required startup bundles (minified, generated; never hand edit).
 - `dist/Puppet-Client.branding.js` — optional small branding bundle that installs the verified asset URL.
@@ -29,8 +29,8 @@
 - `Core/Control-State.js` — shared versioned control records, command classification, relationship ownership checks and control status facade.
 - `Core/Storage.js` — account-owned ExtensionSettings store (schema 3), additive migration from schema 1/2, unknown-field preservation, write verification/rollback, durable journal, bounded activity log, permissions/block lists, last-controlled peer, per-account control libraries and additive `miniWindows` pin/position map (negative/off-screen positions preserved with ±100000 clamp); legacy Safemode/Forced Speech permission fields stripped safely.
 - `Core/Transport.js` — versioned `PUPPET/1` room/account-beep transport, supported protocol/version policy, accepted/rejected/malformed counters and server-envelope sender identity.
-- `Core/Session.js` — relationship protocol/session, peer verification, journal retry, remembered-peer reconciliation, Safeword propagation and automatic reconciliation; no Safemode expiry or permission actions.
-- `Core/Mod-SDK.js`, `Core/Vendor-Mod-SDK.js` — one SDK registration and bundled SDK dependency.
+- `Core/Session.js` — relationship protocol/session, peer verification, journal retry, remembered-peer reconciliation, Safeword propagation and automatic reconciliation; owns one Mod SDK `ChatRoomCharacterUpdate` hook at priority 0 (30 ms debounce, remover on stop, 2 s fallback without direct overwrite); no Safemode expiry or permission actions.
+- `Core/Mod-SDK.js`, `Core/Vendor-Mod-SDK.js` — one SDK registration (`PuppetClient` identity 1.31.0, frozen `window.PuppetClientModSDK.api`) and unmodified vendored official SDK v1.2.0 bundled once in bootstrap.
 - `Core/Puppeteer-Core.js`, `Core/Puppet-Core.js` — shared local runtime roles, panel, dashboard confirmation controls, remembered selection restoration, atomic `selectParticipantAndOpen`, shared design tokens (including `#pc-mini-layer`) and logo rendering; Puppeteer-Core exposes `openFeature`/control-setting/state APIs and calls the pinned-mini attach, detach and suppression hooks.
 - `Core/Puppeteer-Features.js`, `Core/Puppet-Features.js` — feature composers with error isolation, status reporting and cleanup.
 
@@ -91,7 +91,10 @@
 
 ## Build, tests and documentation
 
-- `package.json` — package metadata (0.32.0), build and test commands (87 test files, 833 tests; loader 0.23.0).
+- `package.json` — package metadata (0.33.0), build and test commands (88 test files, 843 tests; loader 0.23.0).
+- `Tests/ModSDK-Integration.test.js` — Task 49 real vendored Mod SDK integration coverage: single registration/metadata/duplicate refusal, exact priority/args/`this`/return/cleanup chain semantics, Session + OtherMod coexistence and remover-only cleanup, missing SDK/target/API/remover fallback without direct overwrite, debounce scheduling on throw, restart without duplicate hooks, later non-SDK router-overwrite fallback without stop restoring over it, cleanup failure reporting and static no-direct-assignment guard (10 tests).
+- `mindmap.md` — root source-linked architecture map (sections A–K, Mermaid diagrams, complete feature directory, full 58-hook ModSDK reference, state/lifecycle/build, Critical Engineering Constraints and How Future AI Agents Should Use This Map).
+- `Documentation/MODSDK-INTEGRATION.md` — official Mod SDK v1.2.0 integration reference: vendoring/hash, bootstrap/registration, hook semantics, Session migration/BCX root cause, full hook inventory, compatibility caveats, tests, performance and future-hook checklist.
 - `Tests/Loader.test.js` — loader contract, manifest/bundle integrity, mocked-browser startup, auto-update and adversarial failure tests.
 - `Tests/Build.test.js` — loader/build-config drift, invalid build definitions and manifest validation.
 - `Tests/Compatibility.test.js` — capability probes, safe calls, hook lifecycle/error isolation, feature states, DOM waits and transport integration.

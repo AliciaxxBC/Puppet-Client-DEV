@@ -9,6 +9,8 @@ const Bond = require("../Core/Bond-Engine.js");
 
 const root = path.resolve(__dirname, "..");
 const sessionSource = fs.readFileSync(path.join(root, "Core/Session.js"), "utf8");
+const vendorSdkSource = fs.readFileSync(path.join(root, "Core/Vendor-Mod-SDK.js"), "utf8");
+const modSdkSource = fs.readFileSync(path.join(root, "Core/Mod-SDK.js"), "utf8");
 
 function plain(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -149,14 +151,25 @@ function createSessionHarness(options = {}) {
     set(value) { roomCharacters = value; }
   });
   if (typeof options.roomHook === "function") window.ChatRoomCharacterUpdate = options.roomHook;
+  window.window = window;
   const context = vm.createContext({
     window,
     console,
+    TextEncoder,
+    alert() {},
     setTimeout: setTimeoutFn,
     clearTimeout: clearTimeoutFn,
     Date: { now: () => clock.now },
     Math
   });
+  // Load the real vendored Mod SDK and the single PuppetClient registration by
+  // default so room-hook tests exercise the same SDK router as production.
+  // Tests that need the missing-SDK fallback pass sdk: false.
+  if (options.sdk !== false) {
+    vm.runInContext(vendorSdkSource, context, { filename: "Core/Vendor-Mod-SDK.js" });
+    vm.runInContext(modSdkSource, context, { filename: "Core/Mod-SDK.js" });
+  }
+  if (typeof options.beforeSession === "function") options.beforeSession(window, context);
   vm.runInContext(sessionSource, context, { filename: "Core/Session.js" });
 
   const session = window.PuppetClientSession.create({
@@ -169,11 +182,18 @@ function createSessionHarness(options = {}) {
   });
 
   return {
-    session, window, store, sent, clock, advance,
+    session, window, context, store, sent, clock, advance,
     handler: () => handler,
     journal: () => journal,
     records,
     roomReads: () => roomReads,
+    sdk: window.bcModSdk || null,
+    hookInfo(name = "ChatRoomCharacterUpdate") {
+      const sdk = window.bcModSdk;
+      if (!sdk || typeof sdk.getPatchingInfo !== "function") return null;
+      const info = sdk.getPatchingInfo();
+      return info && typeof info.get === "function" ? info.get(name) || null : null;
+    },
     emitWindow: type => emitListeners(windowListeners, type),
     emitDocument: type => emitListeners(documentListeners, type)
   };
@@ -294,24 +314,38 @@ test("known peers reconcile automatically when they enter the room, avoid duplic
   env.session.stop();
 });
 
-test("optional game room hook forwards calls, debounces duplicate events, reconciles promptly, and restores on stop", () => {
+test("optional game room hook is an owned Mod SDK hook that forwards calls, debounces events, reconciles promptly, and removes its hook on stop", () => {
   let world = Bond.createWorld(["1", "2"]);
   world = makeBond(world, "1", "2", "hook-room", 0);
   const own = Bond.snapshot(world, "1");
   const peer = Bond.snapshot(world, "2");
   let originalCalls = 0;
-  const original = function (value) { originalCalls += 1; return value * 2; };
+  const receivers = [];
+  const original = function (value) {
+    originalCalls += 1;
+    receivers.push(this);
+    return this.base + value * 2;
+  };
   const env = createSessionHarness({ records: [own, peer], start: 1_000_000, roomHook: original });
-  const wrapped = env.window.ChatRoomCharacterUpdate;
-  assert.equal(typeof wrapped, "function");
-  assert.notEqual(wrapped, original, "session wraps the optional game room hook");
+  assert.ok(env.sdk, "real vendored Mod SDK loaded in the session harness");
+  assert.equal(env.sdk.version, "1.2.0");
+  const info = env.hookInfo();
+  assert.ok(info, "ChatRoomCharacterUpdate is tracked by the Mod SDK");
+  assert.equal(info.original, original, "SDK captured the real game function");
+  assert.equal(info.currentEntrypoint, info.sdkEntrypoint, "SDK router owns the global entrypoint");
+  assert.deepEqual([...info.hookedByMods], ["PuppetClient"], "session registers one owned SDK hook");
+  const routed = env.window.ChatRoomCharacterUpdate;
+  assert.equal(typeof routed, "function");
+  assert.notEqual(routed, original, "the SDK router replaces the direct global wrapper");
+  const receiver = { base: 100 };
   env.window.ChatRoomCharacter = [{ MemberNumber: 2, Name: "Alice", Nickname: "Alice" }];
   const before = env.sent.length;
-  assert.equal(wrapped(4), 8, "hook forwards arguments and return value");
+  assert.equal(routed.call(receiver, 4), 108, "hook forwards this context, arguments and return value");
   assert.equal(originalCalls, 1);
   // Bursts of duplicate game notifications share one debounced scan.
-  wrapped(1); wrapped(2); wrapped(3);
+  routed.call(receiver, 1); routed.call(receiver, 2); routed.call(receiver, 3);
   assert.equal(originalCalls, 4);
+  assert.equal(receivers.every(item => item === receiver), true, "original this context is preserved");
   env.advance(29);
   assert.equal(env.sent.slice(before).filter(item => item.packet.kind === "record-request" && item.target === "2").length, 0);
   env.advance(1);
@@ -324,9 +358,14 @@ test("optional game room hook forwards calls, debounces duplicate events, reconc
   assert.equal(env.session.getVerifiedPeers().includes("2"), true);
   const sentBeforeStop = env.sent.length;
   env.session.stop();
-  assert.equal(env.window.ChatRoomCharacterUpdate, original, "stop restores the original game hook");
+  const afterStop = env.hookInfo();
+  assert.ok(afterStop, "SDK router stays installed after the mod hook is removed");
+  assert.equal(afterStop.currentEntrypoint, afterStop.sdkEntrypoint, "SDK still owns the global entrypoint");
+  assert.equal(afterStop.hookedByMods.includes("PuppetClient"), false, "stop removes only the PuppetClient SDK hook");
   env.window.ChatRoomCharacter = [{ MemberNumber: 2, Name: "Alice", Nickname: "Alice" }];
-  wrapped(5);
+  const callsBefore = originalCalls;
+  assert.equal(routed.call(receiver, 5), 110, "original function still works through the SDK router after hook removal");
+  assert.equal(originalCalls, callsBefore + 1);
   env.advance(10000);
   assert.equal(env.sent.length, sentBeforeStop, "stopped sessions never scan or send after cleanup");
 });

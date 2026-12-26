@@ -106,6 +106,12 @@ function createTimerHarness(start) {
 
 function runSessionScenario(options = {}) {
   const sessionSource = fs.readFileSync(path.join(root, "Core/Session.js"), "utf8");
+  const vendorSdkSource = options.withHook
+    ? fs.readFileSync(path.join(root, "Core/Vendor-Mod-SDK.js"), "utf8")
+    : null;
+  const modSdkSource = options.withHook
+    ? fs.readFileSync(path.join(root, "Core/Mod-SDK.js"), "utf8")
+    : null;
   const Bond = require("../Core/Bond-Engine.js");
   const timer = createTimerHarness(1_000_000);
   let roomReads = 0;
@@ -162,14 +168,24 @@ function runSessionScenario(options = {}) {
     get() { roomReads += 1; return room; },
     set(value) { room = value; }
   });
-  const context = vm.createContext({
+  const contextSandbox = {
     window,
     console: window.console,
     setTimeout: timer.setTimeoutFn,
     clearTimeout: timer.clearTimeoutFn,
     Date: { now: () => timer.clock.now },
     Math
-  });
+  };
+  if (options.withHook) {
+    window.window = window;
+    contextSandbox.TextEncoder = TextEncoder;
+    contextSandbox.alert = () => {};
+  }
+  const context = vm.createContext(contextSandbox);
+  if (options.withHook) {
+    vm.runInContext(vendorSdkSource, context, { filename: "Core/Vendor-Mod-SDK.js" });
+    vm.runInContext(modSdkSource, context, { filename: "Core/Mod-SDK.js" });
+  }
   vm.runInContext(sessionSource, context, { filename: "Core/Session.js" });
   const session = window.PuppetClientSession.create({
     memberNumber: "1",
