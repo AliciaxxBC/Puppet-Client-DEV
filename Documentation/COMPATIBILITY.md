@@ -74,10 +74,17 @@ Prefer adding modules to an existing bundle unless a separate load boundary is t
 
 - Use `PuppetClientCompat.probe()` to inspect required and optional capabilities.
 - Use `PuppetClientCompat.safeCall()` for checked calls to external functions.
-- Use `PuppetClientCompat.registerHook(owner, functionName, priority, handler)` for SDK hooks. It rejects duplicate owner/function registrations, wraps callback failures so the game's `next(args)` still runs, and exposes `dispose()`.
+- Use `PuppetClientCompat.registerHook(owner, functionName, priority, handler)` for SDK hooks. It rejects duplicate owner/function registrations, wraps callback failures so the game's `next(args)` still runs, and exposes `dispose()`. Caveat: this wrapper can call `next(args)` again after a post-next throw, so `Core/Session.js` uses the direct frozen SDK API for its single owned `ChatRoomCharacterUpdate` hook; see `Documentation/MODSDK-INTEGRATION.md`.
 - Use `PuppetClientCompat.waitForElement(selector, { timeoutMs })` for a bounded DOM wait; it starts one observer and disconnects on resolution or timeout.
 - Feature modules use the composers, which catch install errors and record `active`, `failed` or `stopped`. Optional failures are degraded; essential startup failures make health not ready.
 - Do not guess capabilities purely from a game version. Probe actual functions/objects.
+
+## Task 49 ModSDK integration (0.33.0)
+
+- BCX warning root cause: `Core/Session.js` directly overwrote `ROOT.ChatRoomCharacterUpdate` in its old `installRoomHook`. It now installs one owned official v1.2.0 hook through `PuppetClientModSDK.api.hookFunction("ChatRoomCharacterUpdate", 0, roomHookHandler)`. The handler calls `next(args)` once inside `try/finally`, preserves args/`this`/return/errors, schedules the existing 30 ms debounce in `finally`, and lets the returned remover clean up on stop. Missing target/API/install failure/no remover warns once and keeps existing 2 s polling without direct overwrite or retries.
+- Full maintained-source audit: 58 logical SDK hooks across 15 modules (all listed in `Documentation/MODSDK-INTEGRATION.md` and root `mindmap.md` section E). `Features/Perception-Chat.js` uses supported `ChatRoomRegisterMessageHandler` priority 320; documented non-function exceptions remain Sedate dialog callbacks/name and Orgasm scalar `ActivityOrgasmGameResistCount = 496.5`. No other direct game-function overwrite, prototype patch, eval, `new Function` or string patch remains outside the vendored SDK.
+- Session uses direct SDK API instead of Compat's `registerHook` because Compat's catch wrapper has a latent double-`next` caveat; Transport's existing Compat hooks do not call `next` before a possible throw and are unchanged. After stop the SDK router remains on the global and `getPatchingInfo().hookedByMods` no longer lists `PuppetClient`; other mods' hooks remain intact. SDK registration is once (`PuppetClient`, identity `1.31.0`), bootstrap remains 8,493 bytes, and 20 bundles are unchanged in count.
+- Build `a4cb3f5793924900` (app `0.33.0`): runtime-2 621,528 bytes (+670), runtime-1 240,567 unchanged, required startup 870,588 (+670), total bundles 1,320,556 (+670, +0.051%); lazy control bundles unchanged. Full `npm test` **843 pass / 0 fail across 88 files** (new `Tests/ModSDK-Integration.test.js` 10 tests; updated `Tests/Session-Reconcile.test.js` loads real vendor SDK). Live BCX warning disappearance, BC+ coexistence and browser testing are **NOT TESTED**.
 
 ## Storage migrations
 

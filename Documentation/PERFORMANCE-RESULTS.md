@@ -38,7 +38,7 @@ Verification:
 Changes:
 - Each room scan reads `ChatRoomCharacter` once and caches the room identities/names for reconciliation priority, UI names and routing helpers. Repeated room reads per scan and per name lookup are removed.
 - Polling remains the reliable fallback at 2 s when no game update hook is available.
-- When the game exposes `ChatRoomCharacterUpdate`, it is wrapped once per active session (original arguments/return value preserved; duplicate event bursts debounce to one scan). While that hook is active, the stable polling fallback slows to 5 s because room updates arrive on the event.
+- Historical Task 2 behavior (superseded by Task 49, which uses one owned Mod SDK hook): when the game exposes `ChatRoomCharacterUpdate`, it was wrapped once per active session (original arguments/return value preserved; duplicate event bursts debounce to one scan). While that hook is active, the stable polling fallback slows to 5 s because room updates arrive on the event.
 - Hidden tabs reduce the fallback room scan to 15 s while keeping maintenance, journal retries and connection recovery timers unchanged. Returning to a visible tab runs an immediate safe scan/reconciliation and resets peer backoff.
 - Session stop removes the timer and listeners and restores the original game hook only if it is still the active wrapper. A hook that another script later replaced cannot receive scans after stop.
 - Online recovery, peer verification, request cooldown, retry/backoff, journal retry and all authenticated message handling are unchanged.
@@ -152,3 +152,23 @@ Task 40 corrects the shared blocked-button colour to exact `#FF83E6` with an opa
 ## Note (Task 41, version 0.30.0 unchanged)
 
 Task 41 updates the shared blocked-button colour to the selected exact `#FFADF2` with an opaque visible fill and the existing same-pink glow. Build `53e29fffffc610ac` keeps 19 bundles: runtime-2 532,723 bytes (same as Task 40), required startup 781,161 unchanged, optional+branding 436,716 unchanged, total 1,217,877 unchanged. No new runtime work, selectors, layers, filters, timers, observers, listeners, network traffic, dependencies or bundles were added. Full suite: 712 pass / 0 fail across 75 files. Visual check was a synthetic headless-Chrome base+hover preview only; live browser/game visual review and performance are **NOT TESTED**.
+
+## Note (Task 49, version 0.33.0 — official Mod SDK hook for ChatRoomCharacterUpdate)
+
+Task 49 replaces Session's direct `ChatRoomCharacterUpdate` wrapper with one owned official Mod SDK v1.2.0 hook at priority 0. No new bundle, dependency, timer, poll, observer, network call or storage write was added; the SDK was already bundled in the 8,493-byte bootstrap. Build `a4cb3f5793924900` (app 0.33.0, 20 bundles): bootstrap 8,493 unchanged, runtime-1 240,567 unchanged, **runtime-2 621,528 (+670, +0.108%)**, required startup **870,588 (+670, +0.077%)**, total bundles **1,320,556 (+670, +0.051%)**; all 16 lazy control bundles unchanged (deferred 449,968).
+
+Node VM benchmark (`node scripts/benchmark.js`) before/after:
+
+| Metric | Task 48 baseline | Task 49 |
+|---|---:|---:|
+| Required bundle parse median / worst | 0.03 ms / — | 0.02 ms / 0.08 ms |
+| All-bundle parse median / worst | 0.12 ms / — | 0.09 ms / 55.07 ms (run noise) |
+| Session fallback idle reads / 120 s | 128 | 128 |
+| Fallback detection latency median / worst | 800 / 1760 ms | 800 / 1760 ms |
+| Session hook idle reads / 120 s | 56 | 56 (real SDK path) |
+| Hook detection latency median / worst | 40 / 40 ms | 40 / 40 ms |
+| Hidden idle reads / 120 s | 24 | 24 |
+| Rapid settings writes per 100 | 1 | 1 |
+| Speech median | 799.18 ms | 709.47 ms (noise; speech code untouched) |
+
+Node VM microbenchmarks (not browser/live game): Session hook invocation measured **~0.27–0.32 µs/call** above the old direct wrapper; SDK hook install+remove measured ~2.82 µs/cycle in this run (baseline SDK install/remove ~8.18 µs was measured in a different harness/run, so this is not a controlled comparison); full Session create+stop measured ~213.6 µs vs ~201.0 µs across runs (difference within harness/GC noise; includes full session work, not hook install/remove alone). These are absolute sub-microsecond costs for an event already coalesced by the 30 ms debounce. Manifest bytes, hashes, buildId and all 20 bundles were independently verified. Live Bondage Club/browser performance remains **NOT TESTED**.

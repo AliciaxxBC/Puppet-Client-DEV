@@ -17,6 +17,19 @@
   const ROOM_SCAN_HOOK_MS = 5000;
   const HIDDEN_ROOM_SCAN_MS = 15000;
   const ROOM_EVENT_DEBOUNCE_MS = 30;
+  const ROOM_HOOK_FUNCTION = "ChatRoomCharacterUpdate";
+  const ROOM_HOOK_PRIORITY = 0;
+  let roomHookWarningLogged = false;
+
+  function warnRoomHookOnce(message, error) {
+    if (roomHookWarningLogged) return;
+    roomHookWarningLogged = true;
+    try {
+      if (error) console.warn("[Puppet Client Session] " + message, error);
+      else console.warn("[Puppet Client Session] " + message);
+    } catch {}
+  }
+
   const PEER_REQUEST_COOLDOWN_MS = 4000;
   // Explicit safety limit for one ancestry bundle, not for saved peers.
   const MAX_GRAPH_BUNDLE_RECORDS = 64;
@@ -198,8 +211,8 @@
     let roomTimerAt = null;
     let roomHookInstalled = false;
     let roomHookActive = false;
-    let roomHookOriginal = null;
-    let roomHookWrapper = null;
+    let roomHookRemove = null;
+    let roomHookRouter = null;
     let unsubscribe = null;
     let reconcileCursor = 0;
     let journalCursor = 0;
@@ -3029,7 +3042,8 @@
 
     function currentRoomScanDelay() {
       if (ROOT.document && ROOT.document.hidden === true) return HIDDEN_ROOM_SCAN_MS;
-      const hookWorking = roomHookInstalled && ROOT.ChatRoomCharacterUpdate === roomHookWrapper;
+      const hookWorking = roomHookInstalled && roomHookActive &&
+        ROOT.ChatRoomCharacterUpdate === roomHookRouter;
       return hookWorking ? ROOM_SCAN_HOOK_MS : ROOM_SCAN_MS;
     }
 
@@ -3053,42 +3067,59 @@
       }, Math.max(0, target - current));
     }
 
+    function roomHookHandler(args, next) {
+      try {
+        return next(args);
+      } finally {
+        if (roomHookActive && active && world) {
+          try { scheduleRoomScan(ROOM_EVENT_DEBOUNCE_MS); } catch {}
+        }
+      }
+    }
+
     function installRoomHook() {
       if (roomHookInstalled) return;
-      const original = ROOT.ChatRoomCharacterUpdate;
-      if (typeof original !== "function") return;
-      const wrapper = function(...args) {
-        let result;
-        try {
-          result = original.apply(this, args);
-        } finally {
-          if (roomHookActive && active && world) {
-            try { scheduleRoomScan(ROOM_EVENT_DEBOUNCE_MS); } catch {}
-          }
-        }
-        return result;
-      };
+      if (typeof ROOT.ChatRoomCharacterUpdate !== "function") {
+        warnRoomHookOnce("ChatRoomCharacterUpdate is unavailable; Mod SDK hook skipped and 2 s room polling stays active.");
+        return;
+      }
+      const api = ROOT.PuppetClientModSDK && ROOT.PuppetClientModSDK.api;
+      if (!api || typeof api.hookFunction !== "function") {
+        warnRoomHookOnce("Mod SDK hook API is unavailable; ChatRoomCharacterUpdate hook skipped and 2 s room polling stays active.");
+        return;
+      }
+      let remove;
       try {
-        ROOT.ChatRoomCharacterUpdate = wrapper;
-        if (ROOT.ChatRoomCharacterUpdate !== wrapper) return;
-      } catch { return; }
+        remove = api.hookFunction(ROOM_HOOK_FUNCTION, ROOM_HOOK_PRIORITY, roomHookHandler);
+      } catch (error) {
+        warnRoomHookOnce("Could not install Mod SDK hook ChatRoomCharacterUpdate; 2 s room polling stays active.", error);
+        return;
+      }
+      if (typeof remove !== "function") {
+        warnRoomHookOnce("Mod SDK hook ChatRoomCharacterUpdate returned no remover; 2 s room polling stays active.");
+        return;
+      }
       roomHookInstalled = true;
       roomHookActive = true;
-      roomHookOriginal = original;
-      roomHookWrapper = wrapper;
+      roomHookRemove = remove;
+      roomHookRouter = ROOT.ChatRoomCharacterUpdate;
     }
 
     function removeRoomHook() {
       roomHookActive = false;
-      if (!roomHookInstalled) return;
-      try {
-        if (ROOT.ChatRoomCharacterUpdate === roomHookWrapper) {
-          ROOT.ChatRoomCharacterUpdate = roomHookOriginal;
+      const remove = roomHookRemove;
+      roomHookRemove = null;
+      if (roomHookInstalled && typeof remove === "function") {
+        try {
+          remove();
+        } catch (error) {
+          try {
+            console.warn("[Puppet Client Session] ChatRoomCharacterUpdate hook cleanup failed.", error);
+          } catch {}
         }
-      } catch {}
+      }
       roomHookInstalled = false;
-      roomHookOriginal = null;
-      roomHookWrapper = null;
+      roomHookRouter = null;
     }
 
     function expireAndRetry() {
@@ -3471,8 +3502,8 @@
       lastRoomNames = new Map();
       roomHookInstalled = false;
       roomHookActive = false;
-      roomHookOriginal = null;
-      roomHookWrapper = null;
+      roomHookRemove = null;
+      roomHookRouter = null;
       if (ROOT[KEY] === api) delete ROOT[KEY];
       if (ROOT.PuppetBondSession === api) delete ROOT.PuppetBondSession;
     }
