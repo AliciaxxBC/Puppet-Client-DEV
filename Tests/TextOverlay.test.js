@@ -1476,6 +1476,11 @@ async function createOverlayRevisionEnv(options = {}) {
         from: puppeteerId, to: ownId, feature: "textOverlay", sentAt: Date.now(), ...fields
       });
       for (let i = 0; i < 8; i += 1) await new Promise(resolve => setImmediate(resolve));
+      // Receivers now send the response before presence metadata, so return the
+      // response packet instead of whichever packet was emitted last.
+      for (let i = sent.length - 1; i >= 0; i -= 1) {
+        if (sent[i] && sent[i].kind === "response") return sent[i];
+      }
       return sent[sent.length - 1];
     }
   };

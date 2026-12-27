@@ -1,6 +1,6 @@
 # Position Controller
 
-Status: Task 30 body-control rework (app 0.23.0); Position Lock reliability additions are in section 7 (Task 38, app 0.30.0). Live Bondage Club behaviour is **NOT TESTED** in this environment. Verified behaviour comes from the official Bondage Club source snapshot at commit `457b7314b2e75b097d6a539a9d870306bfe0c0ba` (see `Documentation/BC-POSE-RESEARCH.md`) and Node VM tests with mocks that mirror `Pose.js`.
+Status: sections 1–7 are historical Task 30 body-control rework and Task 38 Position Lock reliability notes; sections 8–9 document the current Task 50 responsive-movement overhaul (app version, build ID and test totals are recorded in [PROGRESS.md](../PROGRESS.md), [AI_STATE.txt](../AI_STATE.txt) and `dist/manifest.json`). Configuration, pose rules, transitions, icons and the seven lock hooks are unchanged. Live Bondage Club behaviour is **NOT TESTED** in this environment. Verified behaviour comes from the official Bondage Club source snapshot at commit `457b7314b2e75b097d6a539a9d870306bfe0c0ba` (see `Documentation/BC-POSE-RESEARCH.md`) and Node VM tests with mocks that mirror `Pose.js`.
 
 ## 1. Native Bondage Club rules used
 
@@ -70,3 +70,77 @@ Canonical payload/snapshot: `{ upperPose, lowerPose, fullPose, lockEnabled, last
 - Named direct BC/BCX/item script paths that end in `PoseSetActive(Player, poseName)` (including BCX `!arms`, `!legs` and `!allfours`-style commands) are blocked before the pose changes instead of only being reverted after the next `CharacterRefresh`. A null/empty pose reset passes through so Bondage Club's own room/NPC resets (such as `ChatRoomMaidSentOutForDrinks` calling `PoseSetActive(Player, null)`) still run; `CharacterRefresh` reconciliation then restores the locked pose while the lock remains active. Server pose sync (`ChatRoomSyncPose`/`PoseRefresh`) does not call `PoseSetActive` on the Player and remains covered by reconciliation.
 - All seven hooks are removed on unlock, disable, untether, Dom block, transfer, account switch and cleanup. No polling, timers, observers or extra network traffic were added.
 - Regression coverage: `Tests/PositionController.test.js` (seven-hook lifecycle), `Tests/PositionBlockingReliability.test.js` and `Tests/BlockingReliabilityQA.test.js` (direct pose-route blocking, other-character pass-through, Safeword/internal-apply bypass, BCX-style chaining). Live Bondage Club, BCX and item-script behaviour remains **NOT TESTED**.
+
+## 8. Task 50 — responsive movement pipeline (current source)
+
+### 8.1 What made it slow
+
+- **UI acknowledgement gate:** `Features/Controls/Position-Controller.js` disabled every tile and rejected every click while one `positionController.set` was pending (`hasPendingBlocking()`, `blockingOp()`, `busy` in the mini). The click handler returned `Wait for the current position update to finish.` The controller therefore processed strictly one movement per full round-trip.
+- **Verified-write amplification:** each movement performed five verified `ServerPlayerExtensionSettingsSync` writes on the sender (`saveRequestedControl` + `queueControlCommand` journal append, then `acknowledgeControlCommand` + `saveRequestedControl` confirmation + `appendControlHistory`) and three on the Puppet (`saveImposedControl` + `appendControlHistory` + activity log).
+- **Response ordering:** `Core/Puppet-Core.js` announced presence metadata before sending the response packet, so the requester waited for the larger presence fan-out before it could reconcile.
+- **Executor duplicate work:** `applyTarget()` repeated `stateAvailability()` even when the caller had just validated the same target (`onSet` validated, then `applyTarget` validated again); `snapshot()` rebuilt availability and mapping more than once per call.
+
+### 8.2 New movement lifecycle
+
+**Workspace UI (`Features/Controls/Position-Controller.js`):**
+
+- Valid clicks are accepted immediately even while an earlier `positionController.set` is pending. The initial state read (`getLoading || !remoteKnown`) is still required before sending; disconnected, unverified-capability and verified-unavailable tiles stay blocked.
+- `sendSet()` removes every older non-`get` pending operation before recording the new one, so only the newest operation is current intent. `handleSetResponse()` ignores a response when its operation object is no longer the tracked entry (late/superseded responses cannot touch state or status).
+- `samePendingRequest()` suppresses a duplicate click on the same still-pending target; clicking the already confirmed active target is still a no-op only when nothing is pending. `pendingActionText()` drives the status pill; tile highlights still come only from the authoritative confirmed snapshot (`confirmed`), never from pending intent. A pending tile marker (`pc-position-tile--pending` / `pos-tile--pending`) and the status text are separate from the selected highlight.
+- `intentLockEnabled()` carries the pending lock intent into newer pose payloads (`lockEnabled`), so a pose clicked while a lock change is in flight still preserves the user's lock choice.
+- A timeout (`message.status === "timeout"`) keeps the last confirmed state, marks the operation `timedOut`, never disables input, and keeps the operation tracked so a late `ok` confirmation for the latest intent can still reconcile. `queued`/`pending` keeps the operation pending with an honest status. Rejection clears the pending op, sets a failed tile marker on the target and leaves confirmed state unchanged.
+- The older `hasPendingBlocking()`/`blockingOp()` gating was removed; `cannotCommand` is now `!connected || getLoading || !remoteKnown`. No timers, polling, observers or listeners were added (listener count unchanged).
+
+**Mini quick controls (same file, `createPositionMini`):**
+
+- The `busy` gate was removed. The mini keeps the latest `lastRequestId`/`pendingPayload`, rejects responses for older request IDs, and validates incoming snapshots with `acceptSnapshot()` (a lower revision never overwrites a newer confirmed snapshot).
+- `samePending()` suppresses duplicate pending sends; `intentLockEnabled()` reads the carried lock intent from any active pending payload, so multiple rapid pose clicks after a pending lock change keep the user's lock choice; `applyPendingPayload()` is used only when an `ok` response omits `result`; authoritative snapshots always win. A timeout marks the latest mini request `pendingTimedOut`, keeps it tracked for a late `ok` reconciliation when no newer intent replaced it, and does not block a fresh retry or count as an active duplicate; errors and peer changes clear local pending tracking while keeping confirmed state honest. Mini and workspace still exchange confirmed snapshots through the shared mini bus.
+
+**Executor (`Features/Executors/Position-Controller.js`):**
+
+- `snapshot()` builds one `availabilityMapSnapshot()` and derives current-state availability with `stateAvailabilityFromMap(availability, state)` instead of re-running the game API checks. It reuses the once-computed raw mapping (`rawMapping`) for `pose.mapping`.
+- `applyTarget(target, { availabilityValidated: true })` skips repeating the availability sweep inside `applyTarget` when the caller validated the same target in the same synchronous turn. `onSet`, lock reconciliation (`reconcileLockedPose`) and restore still validate once (from the availability map or `stateAvailability`) before applying; an unavailable or invalid target never reaches `PoseSetActive`. Planning, verification, rollback and chat-room sync inside `applyTarget` are unchanged.
+
+**Sender pipeline (`Core/Puppeteer-Core.js`, `Core/Storage.js`, `Core/Session.js`):**
+
+- `sendCommand()` uses the bundled path when the store exposes `saveRequestedControlWithJournal` and the Session exposes `controlCommandQueued`: `Storage.saveRequestedControlWithJournal(record, journalEntry, replaceId)` persists the pending requested record and its durable journal entry in one verified `mutate` write and removes the superseded control journal entry (`ctrl-<previousRequestId>`) in the same write. The old pending timer is cleared and `Session.controlCommandQueued(requestId, previousRequestId, peer)` updates only the in-memory `journalRetryAt` schedule and notifies observers — no second ExtensionSettings write.
+- `requestedControlCompleted()` uses the bundled path when `completeRequestedControl` and `controlCommandCompleted` exist: `Storage.completeRequestedControl(requestId, peer, nextRecord, historyEntry)` acknowledges the journal entry, saves the confirmed/failed requested record and appends response history in one verified write; `Session.controlCommandCompleted()` clears the in-memory retry entry and notifies. A stale response (revision or `operationId` mismatch) is acknowledged without overwriting state.
+- Mock or older stores/sessions without the new methods use the original multi-step path. If the atomic confirmation write throws, the code logs and falls back to `session.acknowledgeControlCommand()` so the durable journal entry is not retried forever. Validation, revision monotonicity (`existing.revision + 1` per lineage), rollback and the durable journal contract are unchanged.
+
+**Receiver pipeline (`Core/Puppet-Core.js`):**
+
+- When the store exposes `saveImposedControlWithHistory`, the command handler persists the imposed control record and its history entry (`id: "ch-<requestId>"`) in one verified write. Failure still triggers the existing rollback, runtime rollback and `PERSISTENCE_FAILED` response; the executor effect is never reported as saved when the write fails.
+- `respond("ok", ...)` now runs before `announcePresence({}, sender)`. The requester gets the authoritative result immediately; the presence packet still carries the same confirmed state/revision. Activity logging and all existing authorization, revision, idempotency and response-cache checks run unchanged.
+- The Puppet-side verified writes per movement drop from two (imposed record + history) to one; the remaining receiver write is the observational activity log entry.
+
+### 8.3 Lifecycle invariants and trade-offs
+
+- **Never reintroduce acknowledgement gating:** do not disable Position Controller controls while a set command is pending, and never wait for an old acknowledgement before sending a newer intent. Keep confirmed highlights driven only by authoritative responses, presence or saved confirmed records.
+- **Correlation and ordering:** each command carries a request ID (`operationId`) and a monotonic per-control revision. The sender ignores responses for superseded operations; stale/duplicate revisions and operation IDs are rejected before execution; the UI rejects older snapshots. Transport routes are ordered per sender/route; revision guards additionally prevent a late older command or response from overwriting newer state.
+- **No receiver-side coalescing:** absolute pose commands are dispatched immediately and only monotonic revisions determine the winner. This reaches the latest intent fastest; intermediate poses may execute briefly. Relative, stateful or non-idempotent commands were not changed.
+- **Timeout/lifecycle:** timeouts are status reporting only; they do not retry aggressively or start polling. Queued commands keep the existing bounded journal retry. Disconnect, peer change, role swap and cleanup still cancel pending operations and clear tracking; the mini/workspace request a fresh `get` after reconnect.
+- **Unchanged:** permissions, relationship gating, capability checks, availability/room restrictions, lock enforcement and its seven hooks, Safeword, session identity, transport, lazy bundles, schema version and `effectiveEnabled` (lock-only replay). No new dependencies, timers, polling, observers, hooks or network messages were added.
+
+### 8.4 Measured results (local Node benchmark harness, not live BC latency)
+
+| Metric | Before | After |
+|---|---|---|
+| Sender verified ExtensionSettings writes, single movement (queue + confirmation) | 5 | 2 |
+| Sender verified writes, 6 rapid movements total | 20 | 7 (send-phase writes per click: 2,3,3,3,3,3 → 1×6) |
+| Receiver verified writes per movement (120 ms/hop end-to-end bench) | 3 | 2 (one remaining activity-log write) |
+| Packet order at Puppet | presence → response | response → presence |
+| UI rapid clicks accepted (5 clicks before first response) | 1 / 5 | 5 / 5 |
+| UI rapid 10 pose changes, commands dispatched | 1 | 10 |
+| Final pose after rapid 10 changes | first intent | last intent |
+| Executor game API calls per set (bench scenario) | PoseAvailable 28, PoseCategoryAvailable 34, catalogueFind 28, catalogueGets 61 | 22, 28, 22, 49 |
+| Sender local scheduling (median, zero-latency harness) | ~1.04 ms single, ~6.23 ms for 6 sends | ~0.83 ms single, ~3.64 ms for 6 sends |
+| Response payload size | 1,499 chars | 1,499 chars (unchanged) |
+
+Zero-latency click-to-apply in the harness is ~1.9 ms before and ~1.6 ms after; with 120 ms transport hops, click-to-apply is ~125 ms both before and after because it is network-bound — the improvement is that the UI no longer blocks or drops newer intent while waiting. Source sizes before minification: workspace control 96,885 → 101,422 bytes (1,869 lines; still 0 `setInterval`, 0 `setTimeout`, 5 listeners), executor 67,177 → 69,003 bytes (0 timers/listeners). Final minified bundle sizes and build ID are recorded in [PROGRESS.md](../PROGRESS.md), [AI_STATE.txt](../AI_STATE.txt) and `dist/manifest.json`.
+
+## 9. Task 50 verification
+
+- `Tests/PositionUI.test.js` covers optimistic immediate acceptance of rapid clicks, confirmed-only highlights with pending markers, stale/superseded response suppression, timeout then late confirmation, rejection, lock-intent carry, duplicate suppression and mini quick-control behavior.
+- `Tests/PositionPerformance.test.js` is the rapid-input/performance regression suite (single and rapid successive commands, latest-intent end-to-end, delayed/out-of-order/stale responses, constructor path write counts, response-before-presence, persistence failure and bounded pending lifecycle).
+- `Tests/StorageCoalesce.test.js` covers the three atomic Storage APIs (requested record + journal with superseded-journal replacement, journal ack + confirmation + history, imposed record + history) including validation and rollback; `Tests/PositionController.test.js` keeps persistence-failure rollback coverage with the failure wrapper applied to both `saveImposedControl` and `saveImposedControlWithHistory`; `Tests/PositionIntegration.test.js`, `Tests/PositionTransition.test.js`, `Tests/PositionAllFours.test.js`, `Tests/PositionBlockingReliability.test.js`, `Tests/MiniControlsFeatures.test.js` and `Tests/ControlSync.test.js` cover execution, lock, Safeword, mini and legacy fallback paths. Full-suite totals and build results are recorded in [PROGRESS.md](../PROGRESS.md) and [AI_STATE.txt](../AI_STATE.txt).
+- **NOT TESTED:** live Bondage Club/BCX/BC+ transport ordering and write timing, real `ExtensionSettings` latency, and real browser UI responsiveness with a live Puppet. All measurements come from Node VM/harness simulations.

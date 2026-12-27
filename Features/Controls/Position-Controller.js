@@ -346,8 +346,8 @@
     }
     let snapshot = defaultSnapshot();
     let stateKnown = false;
-    let busy = false;
     let pendingPayload = null;
+    let pendingTimedOut = false;
     let lastRequestId = null;
     let lastGetId = null;
     let getRequestedFor = null;
@@ -394,23 +394,54 @@
         lastGetId = null;
       }
     }
+    function acceptSnapshot(next) {
+      const nextRev = finiteNumber(next && next.revision);
+      const currentRev = finiteNumber(snapshot.revision);
+      if (nextRev !== null && currentRev !== null && nextRev < currentRev) return false;
+      snapshot = next;
+      return true;
+    }
     function refresh(override) {
       if (override) {
-        snapshot = normaliseSnapshot(override, defaultSnapshot());
-        stateKnown = true;
+        if (acceptSnapshot(normaliseSnapshot(override, defaultSnapshot()))) stateKnown = true;
       } else {
         const detected = detectPositionMiniSnapshot(api);
-        snapshot = detected.snapshot;
-        stateKnown = detected.known;
+        if (detected.known) {
+          if (acceptSnapshot(detected.snapshot)) stateKnown = true;
+        } else if (!stateKnown) {
+          // No confirmed snapshot has been received yet for this peer.
+          snapshot = detected.snapshot;
+          stateKnown = false;
+        }
       }
       const bonded = api.bonded === true;
-      const blocked = !bonded || busy;
+      const blocked = !bonded;
       const poseBlocked = blocked || !stateKnown || capabilityBlocked();
       lock.update(snapshot.lockEnabled === true, blocked || !stateKnown || lockBlocked(), snapshot);
       upper.update(currentUpper(), poseBlocked, snapshot);
       lower.update(currentLower(), poseBlocked, snapshot);
       allFours.update(false, poseBlocked || snapshot.fullPose === ALL_FOURS.pose, snapshot);
       requestStateIfNeeded();
+    }
+    function intentLockEnabled() {
+      // Any active pending payload carries the user's lock intent, so a pose
+      // clicked after an in-flight lock/pose change keeps that choice.
+      if (!pendingTimedOut && pendingPayload && pendingPayload.payload &&
+          typeof pendingPayload.payload.lockEnabled === "boolean") {
+        return pendingPayload.payload.lockEnabled === true;
+      }
+      return snapshot.lockEnabled === true;
+    }
+    function samePending(kind, payload) {
+      if (pendingTimedOut || !pendingPayload || !pendingPayload.payload || pendingPayload.kind !== kind) return false;
+      if (kind === "lock") return pendingPayload.payload.lockEnabled === payload.lockEnabled;
+      if (kind === "upper") return pendingPayload.payload.upperPose === payload.upperPose &&
+        pendingPayload.payload.lockEnabled === payload.lockEnabled;
+      if (kind === "lower") return pendingPayload.payload.lowerPose === payload.lowerPose &&
+        pendingPayload.payload.lockEnabled === payload.lockEnabled;
+      if (kind === "full") return pendingPayload.payload.fullPose === payload.fullPose &&
+        pendingPayload.payload.lockEnabled === payload.lockEnabled;
+      return false;
     }
     function sendPayload(kind, raw) {
       const checked = SHARED.validatePayload(raw);
@@ -419,24 +450,28 @@
         refresh();
         return;
       }
+      if (samePending(kind, checked.payload)) {
+        api.setStatus("Sending position update…");
+        refresh();
+        return;
+      }
       try {
         const rid = api.send("positionController.set", checked.payload);
         lastRequestId = rid == null ? "*" : String(rid);
         pendingPayload = { kind, payload: checked.payload };
-        busy = true;
+        pendingTimedOut = false;
         api.setStatus("Sending position update…");
         refresh();
       } catch (error) {
         lastRequestId = null;
         pendingPayload = null;
-        busy = false;
+        pendingTimedOut = false;
         api.setStatus("Could not send: " + (error && error.message ? error.message : error));
         refresh();
       }
     }
     function sendLock(nextEnabled) {
       if (!api.bonded) { api.setStatus("Select a verified Puppet tether first."); refresh(); return; }
-      if (busy) { api.setStatus("Wait for the current position update to finish."); refresh(); return; }
       if (!stateKnown) { refresh(); return; }
       if (nextEnabled && lockBlocked()) {
         api.setStatus("Position Lock cannot be enforced on this Puppet.");
@@ -453,7 +488,6 @@
     }
     function sendPose(field, value) {
       if (!api.bonded) { api.setStatus("Select a verified Puppet tether first."); refresh(); return; }
-      if (busy) { api.setStatus("Wait for the current position update to finish."); refresh(); return; }
       if (!stateKnown || capabilityBlocked()) {
         api.setStatus("Position Controller is unavailable on this Puppet.");
         refresh();
@@ -468,14 +502,14 @@
         refresh();
         return;
       }
+      const lockEnabled = intentLockEnabled();
       const payload = kind === "upper"
-        ? { upperPose: pose, lockEnabled: snapshot.lockEnabled === true }
-        : { lowerPose: pose, lockEnabled: snapshot.lockEnabled === true };
+        ? { upperPose: pose, lockEnabled }
+        : { lowerPose: pose, lockEnabled };
       sendPayload(kind, payload);
     }
     function sendAllFours() {
       if (!api.bonded) { api.setStatus("Select a verified Puppet tether first."); refresh(); return; }
-      if (busy) { api.setStatus("Wait for the current position update to finish."); refresh(); return; }
       if (!stateKnown || capabilityBlocked()) {
         api.setStatus("Position Controller is unavailable on this Puppet.");
         refresh();
@@ -488,7 +522,7 @@
         refresh();
         return;
       }
-      sendPayload("full", { fullPose: ALL_FOURS.pose, lockEnabled: snapshot.lockEnabled === true });
+      sendPayload("full", { fullPose: ALL_FOURS.pose, lockEnabled: intentLockEnabled() });
     }
     const offResponse = api.onResponse(message => {
       if (!message) return;
@@ -512,18 +546,24 @@
           const next = message.result ? message.result : applyPendingPayload(snapshot, pendingPayload);
           lastRequestId = null;
           pendingPayload = null;
-          busy = false;
+          pendingTimedOut = false;
           refresh(next);
           publish(snapshot);
-        } else if (message.status === "queued" || message.status === "pending" || message.status === "timeout") {
-          lastRequestId = null;
-          pendingPayload = null;
-          busy = false;
+        } else if (message.status === "queued" || message.status === "pending") {
+          pendingTimedOut = false;
+          api.setStatus("Saved and queued — awaiting Puppet confirmation.");
+          refresh();
+        } else if (message.status === "timeout") {
+          // Keep the latest request tracked so a late ok can still reconcile,
+          // but never treat it as active pending or block a fresh retry.
+          pendingTimedOut = true;
+          api.setStatus("No confirmation yet — the last confirmed state is unchanged.");
           refresh();
         } else {
           lastRequestId = null;
           pendingPayload = null;
-          busy = false;
+          pendingTimedOut = false;
+          api.setStatus("Position update was rejected: " + messageError(message));
           refresh();
         }
       }
@@ -532,8 +572,10 @@
       lastRequestId = null;
       lastGetId = null;
       pendingPayload = null;
-      busy = false;
+      pendingTimedOut = false;
       getRequestedFor = null;
+      stateKnown = false;
+      snapshot = defaultSnapshot();
       refresh();
     });
     const offSync = api.onSync(event => {
@@ -933,18 +975,60 @@
         return errorMessage(message && message.error) || String(message && message.status || "unknown error");
       }
 
-      function hasPendingBlocking() {
+      // Only the newest set operation is current intent. Older set operations
+      // are removed when a new intent is sent, so their late responses cannot
+      // overwrite the newer state. A timed-out latest op stays tracked so a late
+      // confirmation can still apply, but it never blocks new input.
+      function latestPending() {
         for (const op of pendingOps.values()) {
-          if (!op.timedOut && op.kind !== "get") return true;
+          if (op.kind !== "get") return op;
         }
+        return null;
+      }
+
+      // Active (not yet timed out) set operation. A timed-out latest op stays
+      // tracked for late confirmation but does not count as active pending work.
+      function hasPendingSet() {
+        const pending = latestPending();
+        return !!(pending && !pending.timedOut);
+      }
+
+      function intentLockEnabled() {
+        const pending = latestPending();
+        if (pending && !pending.timedOut && typeof pending.lockEnabled === "boolean") {
+          return pending.lockEnabled === true;
+        }
+        return confirmed.lockEnabled === true;
+      }
+
+      function samePendingRequest(kind, target) {
+        const pending = latestPending();
+        if (!pending || pending.timedOut || pending.kind !== kind) return false;
+        if (kind === "lock") return pending.lockEnabled === (target === true);
+        if (kind === "upper") return pending.upperPose === target &&
+          pending.lockEnabled === intentLockEnabled();
+        if (kind === "lower") return pending.lowerPose === target &&
+          pending.lockEnabled === intentLockEnabled();
+        if (kind === "full") return pending.fullPose === target &&
+          pending.lockEnabled === intentLockEnabled();
         return false;
       }
 
-      function blockingOp() {
-        for (const op of pendingOps.values()) {
-          if (!op.timedOut && op.kind !== "get") return op;
+      function pendingActionText(op) {
+        if (op.kind === "lock") {
+          return (op.lockEnabled ? "Enabling Position Lock" : "Disabling Position Lock") +
+            " — Awaiting Puppet Confirmation…";
         }
-        return null;
+        if (op.kind === "full") return "Setting All Fours — Awaiting Puppet Confirmation…";
+        if (op.kind === "upper") {
+          return (op.lockEnabled ? "Updating Locked Upper Body" : "Updating Upper Body") +
+            " — Awaiting Puppet Confirmation…";
+        }
+        if (op.kind === "lower") {
+          return (op.lockEnabled ? "Updating Locked Lower Body" : "Updating Lower Body") +
+            " — Awaiting Puppet Confirmation…";
+        }
+        return "Sending Position — Awaiting Puppet Confirmation…";
       }
 
       function setAction(text, tone = "") {
@@ -1035,7 +1119,7 @@
         if (lockCapabilityBlocked()) {
           return { text: "Position Lock cannot be enforced: the Puppet's game API or hook API is unavailable or unverified.", tone: "error" };
         }
-        const pending = blockingOp();
+        const pending = latestPending();
         if (pending && pending.kind === "lock") {
           if (pending.timedOut) {
             return { text: "Position Lock update is waiting for Puppet confirmation. The last confirmed state is unchanged.", tone: "warn" };
@@ -1092,11 +1176,11 @@
           connectionState = isConnected(peer);
         }
         const connected = selectedId !== null && selectedBonded === true && connectionState === "connected";
-        const busy = hasPendingBlocking();
-        const pending = blockingOp();
+        const pending = latestPending();
+        const busy = !!pending;
         const capsBlocked = capabilityBlocked();
         const lockBlocked = lockCapabilityBlocked();
-        const cannotCommand = !connected || busy || getLoading;
+        const cannotCommand = !connected || getLoading || !remoteKnown;
 
         setText(target, selectedId
           ? "Controlling: " + ((peer && (peer.label || peer.id)) || selectedId) +
@@ -1277,12 +1361,7 @@
           render();
           return false;
         }
-        if (hasPendingBlocking()) {
-          setAction("Wait for the current position update to finish.", "warn");
-          render();
-          return false;
-        }
-        if (getLoading) {
+        if (getLoading || !remoteKnown) {
           setAction("Waiting for the Puppet's current state before sending a change.", "warn");
           render();
           return false;
@@ -1293,30 +1372,26 @@
           return false;
         }
         try {
-          failedTarget = null;
           const requestId = context.sendCommand("positionController.set", payload, peer.id);
-          pendingOps.set(String(requestId), {
+          failedTarget = null;
+          // The newer intent supersedes every older pending set operation only
+          // after the send succeeds, so a failed send keeps tracking the old op.
+          for (const [key, op] of [...pendingOps]) {
+            if (op.kind !== "get") pendingOps.delete(key);
+          }
+          const entry = {
             kind,
             requestId: String(requestId),
             peerId: String(peer.id),
             upperPose: payload.upperPose,
             lowerPose: payload.lowerPose,
             fullPose: payload.fullPose,
-            lockEnabled: payload.lockEnabled,
+            lockEnabled: payload.lockEnabled === true,
             timedOut: false,
             ...(extra || {})
-          });
-          if (kind === "lock") {
-            setAction((payload.lockEnabled ? "Enabling Position Lock" : "Disabling Position Lock") + " — Awaiting Puppet Confirmation…", "warn");
-          } else if (kind === "full") {
-            setAction("Setting All Fours — Awaiting Puppet Confirmation…", "warn");
-          } else if (kind === "upper") {
-            setAction((confirmed.lockEnabled ? "Updating Locked Upper Body" : "Updating Upper Body") + " — Awaiting Puppet Confirmation…", "warn");
-          } else if (kind === "lower") {
-            setAction((confirmed.lockEnabled ? "Updating Locked Lower Body" : "Updating Lower Body") + " — Awaiting Puppet Confirmation…", "warn");
-          } else {
-            setAction("Sending Position — Awaiting Puppet Confirmation…", "warn");
-          }
+          };
+          pendingOps.set(String(requestId), entry);
+          setAction(pendingActionText(entry), "warn");
           render();
           return true;
         } catch (error) {
@@ -1334,8 +1409,8 @@
           render();
           return false;
         }
-        if (hasPendingBlocking() || getLoading) {
-          setAction("Wait for the current position update to finish.", "warn");
+        if (getLoading || !remoteKnown) {
+          setAction("Waiting for the Puppet's current state before sending a change.", "warn");
           render();
           return false;
         }
@@ -1362,12 +1437,16 @@
           render();
           return false;
         }
-        if (!confirmed.fullPose && confirmed.upperPose === upper) {
+        if (samePendingRequest("upper", upper)) {
+          render();
+          return false;
+        }
+        if (!confirmed.fullPose && confirmed.upperPose === upper && !hasPendingSet()) {
           setAction("Upper Body pose already active: " + upperLabel(upper) + ".", "ok");
           render();
           return false;
         }
-        const payload = { upperPose: upper, lockEnabled: confirmed.lockEnabled === true };
+        const payload = { upperPose: upper, lockEnabled: intentLockEnabled() };
         return sendSet("upper", payload, { upperPose: upper });
       }
 
@@ -1386,12 +1465,16 @@
           render();
           return false;
         }
-        if (!confirmed.fullPose && confirmed.lowerPose === lower) {
+        if (samePendingRequest("lower", lower)) {
+          render();
+          return false;
+        }
+        if (!confirmed.fullPose && confirmed.lowerPose === lower && !hasPendingSet()) {
           setAction("Lower Body pose already active: " + lowerLabel(lower) + ".", "ok");
           render();
           return false;
         }
-        const payload = { lowerPose: lower, lockEnabled: confirmed.lockEnabled === true };
+        const payload = { lowerPose: lower, lockEnabled: intentLockEnabled() };
         return sendSet("lower", payload, { lowerPose: lower });
       }
 
@@ -1404,12 +1487,16 @@
           render();
           return false;
         }
-        if (confirmed.fullPose === ALL_FOURS.pose) {
+        if (samePendingRequest("full", ALL_FOURS.pose)) {
+          render();
+          return false;
+        }
+        if (confirmed.fullPose === ALL_FOURS.pose && !hasPendingSet()) {
           setAction("All Fours already active.", "ok");
           render();
           return false;
         }
-        return sendSet("full", { fullPose: ALL_FOURS.pose, lockEnabled: confirmed.lockEnabled === true }, { fullPose: ALL_FOURS.pose });
+        return sendSet("full", { fullPose: ALL_FOURS.pose, lockEnabled: intentLockEnabled() }, { fullPose: ALL_FOURS.pose });
       }
 
       function requestLock(nextEnabled) {
@@ -1439,6 +1526,10 @@
             render();
             return false;
           }
+        }
+        if (samePendingRequest("lock", nextEnabled === true)) {
+          render();
+          return false;
         }
         return sendSet("lock", { lockEnabled: nextEnabled === true });
       }
@@ -1526,6 +1617,8 @@
       }
 
       function handleSetResponse(op, message) {
+        // Late responses for superseded operations are ignored.
+        if (pendingOps.get(String(op.requestId)) !== op) return;
         if (message.status === "queued" || message.status === "pending") {
           op.timedOut = false;
           setAction("Saved and queued — Awaiting Puppet Confirmation…", "warn");
@@ -1554,7 +1647,17 @@
         }
         const applied = applySnapshot(message.result);
         if (!applied) {
-          setAction("A stale Puppet state update was ignored. The last confirmed state is unchanged.", "warn");
+          const stillPending = latestPending();
+          setAction(stillPending
+            ? pendingActionText(stillPending)
+            : "A stale Puppet state update was ignored. The last confirmed state is unchanged.", "warn");
+          render();
+          return;
+        }
+        const newerPending = latestPending();
+        if (newerPending) {
+          // A newer movement intent is still in flight; keep its pending status.
+          setAction(pendingActionText(newerPending), "warn");
           render();
           return;
         }
@@ -1581,7 +1684,6 @@
 
       function applyPresence(meta) {
         if (!isObject(meta)) return;
-        if (hasPendingBlocking()) return;
         const incoming = normaliseSnapshot(meta, confirmed);
         const incomingRev = finiteNumber(incoming.revision);
         const currentRev = finiteNumber(confirmed.revision);
@@ -1604,7 +1706,6 @@
 
       function readControlRecord(peer) {
         if (!peer || peer.id == null || typeof context.getControlState !== "function") return;
-        if (hasPendingBlocking()) return;
         let record = null;
         try { record = context.getControlState(CONTROL_ID, peer.id); }
         catch { record = null; }
@@ -1633,9 +1734,9 @@
           remoteKnown = true;
           publishMiniState();
         }
-        if (record.status === "pending" && !hasPendingBlocking()) {
+        if (record.status === "pending" && !latestPending()) {
           setAction("Saved locally — pending delivery to the Puppet.", "warn");
-        } else if (record.status === "failed" && record.lastError && !hasPendingBlocking()) {
+        } else if (record.status === "failed" && record.lastError && !latestPending()) {
           setAction("Last saved change failed: " + String(record.lastError), "error");
         }
       }
@@ -1722,7 +1823,6 @@
       const offMini = miniShared?.subscribe?.(CONTROL_ID, event => {
         if (destroyed || !event || event.source !== "mini") return;
         if (!selectedId || String(event.peerId) !== String(selectedId)) return;
-        if (hasPendingBlocking()) return;
         if (!event.state || typeof event.state !== "object") return;
         if (applySnapshot(event.state, true)) {
           failedTarget = null;

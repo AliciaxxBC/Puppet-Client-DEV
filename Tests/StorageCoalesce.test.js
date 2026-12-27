@@ -246,3 +246,193 @@ test("coalesced preferences stay isolated per account and journal acknowledgemen
   assert.equal(env.store.ackJournal("ev-ack"), false);
   assert.equal(env.syncCalls(), baseline + 1, "duplicate acknowledgement does not rewrite storage");
 });
+
+function bundledControlRecord(overrides = {}) {
+  return {
+    schemaVersion: 1,
+    controlId: "position-controller",
+    enabled: false,
+    puppetAccountId: "2",
+    puppeteerAccountId: "1",
+    relationshipId: "bond:batch",
+    revision: 1,
+    updatedAt: 1000,
+    updatedBy: "1",
+    source: "puppeteer",
+    status: "pending",
+    payload: { upperPose: "Yoked" },
+    applied: false,
+    appliedAt: null,
+    lastError: null,
+    operationId: "op-1",
+    ...overrides
+  };
+}
+
+function bundledHistoryEntry(overrides = {}) {
+  return {
+    id: "ch-resp-op-1",
+    ts: 1001,
+    controlId: "position-controller",
+    puppet: "2",
+    puppeteer: "1",
+    relationshipId: "bond:batch",
+    revision: 1,
+    enabled: false,
+    action: "set",
+    status: "confirmed",
+    operationId: "op-1",
+    ...overrides
+  };
+}
+
+function bundledJournalEntry(requestId) {
+  return {
+    id: "ctrl-" + requestId,
+    kind: "control-set",
+    peer: "2",
+    createdAt: 1000,
+    payload: {
+      kind: "command", to: "2", requestId,
+      command: "positionController.set", payload: { upperPose: "Yoked" }
+    }
+  };
+}
+
+test("bundled requested control and journal write commits in one verified sync and replaces a superseded entry", () => {
+  const env = createEnv("1");
+  const baseline = env.syncCalls();
+  env.store.saveRequestedControlWithJournal(
+    bundledControlRecord({ revision: 1, operationId: "op-1" }),
+    bundledJournalEntry("op-1")
+  );
+  assert.equal(env.syncCalls(), baseline + 1,
+    "pending requested record and journal entry share one verified write");
+  assert.equal(env.store.getRequestedControl("2", "position-controller").revision, 1);
+  assert.deepEqual(plain(env.store.getJournal().map(item => item.id)), ["ctrl-op-1"]);
+
+  env.store.saveRequestedControlWithJournal(
+    bundledControlRecord({ revision: 2, operationId: "op-2", payload: { upperPose: "OverTheHead" } }),
+    bundledJournalEntry("op-2"),
+    "ctrl-op-1"
+  );
+  assert.equal(env.syncCalls(), baseline + 2, "supersede and queue are still one verified write");
+  assert.equal(env.store.getRequestedControl("2", "position-controller").revision, 2);
+  assert.deepEqual(plain(env.store.getJournal().map(item => item.id)), ["ctrl-op-2"]);
+  assert.equal(plain(env.store.getSnapshot()).journalAcked.includes("ctrl-op-1"), true,
+    "the replaced journal id is remembered as acknowledged");
+
+  // A stale revision fails closed without touching the journal or storage.
+  const syncBeforeStale = env.syncCalls();
+  assert.throws(() => env.store.saveRequestedControlWithJournal(
+    bundledControlRecord({ revision: 1, operationId: "op-stale" }),
+    bundledJournalEntry("op-stale")
+  ), error => error.code === "STALE_CONTROL_REVISION");
+  assert.equal(env.syncCalls(), syncBeforeStale, "stale bundle writes nothing");
+  assert.deepEqual(plain(env.store.getJournal().map(item => item.id)), ["ctrl-op-2"]);
+  assert.equal(env.store.getRequestedControl("2", "position-controller").revision, 2);
+
+  // A failed server sync rolls the whole bundle back.
+  env.setFailures(3);
+  assert.throws(() => env.store.saveRequestedControlWithJournal(
+    bundledControlRecord({ revision: 3, operationId: "op-3", payload: { upperPose: "Kneel" } }),
+    bundledJournalEntry("op-3"),
+    "ctrl-op-2"
+  ), /Could not synchronise Puppet Client account data/);
+  assert.equal(env.syncCalls(), syncBeforeStale + 3, "bounded retries are still used");
+  env.setFailures(0);
+  assert.equal(env.store.getRequestedControl("2", "position-controller").revision, 2,
+    "failed bundle leaves the previous requested record");
+  assert.deepEqual(plain(env.store.getJournal().map(item => item.id)), ["ctrl-op-2"],
+    "failed bundle leaves the previous journal entry");
+});
+
+test("bundled completion acknowledges the journal, confirms the request and records history in one verified write", () => {
+  const env = createEnv("1");
+  env.store.saveRequestedControlWithJournal(
+    bundledControlRecord({ revision: 1, operationId: "op-1" }),
+    bundledJournalEntry("op-1")
+  );
+  const baseline = env.syncCalls();
+  const confirmed = bundledControlRecord({ revision: 1, operationId: "op-1", status: "confirmed" });
+  const history = bundledHistoryEntry();
+  const result = env.store.completeRequestedControl("op-1", "2", confirmed, history);
+  assert.deepEqual(plain(result), { journalAcked: true, recordSaved: true, historySaved: true });
+  assert.equal(env.syncCalls(), baseline + 1, "all three effects share exactly one verified write");
+  assert.equal(env.store.getRequestedControl("2", "position-controller").status, "confirmed");
+  assert.equal(env.store.getRequestedControl("2", "position-controller").applied, false);
+  assert.deepEqual(plain(env.store.getJournal()), []);
+  assert.equal(plain(env.store.getSnapshot()).journalAcked.includes("ctrl-op-1"), true);
+  assert.equal(env.store.getControlHistory().some(entry =>
+    entry.id === "ch-resp-op-1" && entry.status === "confirmed"), true);
+
+  // Replaying the identical confirmation is idempotent and writes nothing.
+  const replay = env.store.completeRequestedControl("op-1", "2", confirmed, history);
+  assert.equal(env.syncCalls(), baseline + 1, "identical replay does not rewrite storage");
+  assert.equal(replay.journalAcked, false);
+  assert.equal(replay.historySaved, false);
+
+  // A failed sync rolls back the journal ack, confirmation and history together.
+  env.store.saveRequestedControlWithJournal(
+    bundledControlRecord({ revision: 2, operationId: "op-2", payload: { upperPose: "Kneel" } }),
+    bundledJournalEntry("op-2"),
+    "ctrl-op-1"
+  );
+  const beforeFailure = env.syncCalls();
+  env.setFailures(3);
+  assert.throws(() => env.store.completeRequestedControl(
+    "op-2", "2",
+    bundledControlRecord({ revision: 2, operationId: "op-2", payload: { upperPose: "Kneel" }, status: "confirmed" }),
+    bundledHistoryEntry({ id: "ch-resp-op-2", revision: 2, operationId: "op-2" })
+  ), /Could not synchronise Puppet Client account data/);
+  assert.equal(env.syncCalls(), beforeFailure + 3);
+  env.setFailures(0);
+  assert.deepEqual(plain(env.store.getJournal().map(item => item.id)), ["ctrl-op-2"],
+    "failed confirmation restores the unacknowledged journal entry");
+  assert.equal(env.store.getRequestedControl("2", "position-controller").status, "pending");
+  assert.equal(env.store.getControlHistory().some(entry => entry.id === "ch-resp-op-2"), false,
+    "failed confirmation appends no history");
+});
+
+test("bundled imposed control and history write commits in one verified sync and enforces revision safety", () => {
+  const env = createEnv("2");
+  const baseline = env.syncCalls();
+  const record = bundledControlRecord({
+    puppetAccountId: "2", puppeteerAccountId: "1", updatedBy: "1",
+    revision: 1, operationId: "op-1", status: "disabled"
+  });
+  const saved = env.store.saveImposedControlWithHistory(
+    record,
+    bundledHistoryEntry({ id: "ch-op-1", status: "disabled" })
+  );
+  assert.equal(env.syncCalls(), baseline + 1, "imposed record and history share one verified write");
+  assert.equal(saved.revision, 1);
+  assert.equal(env.store.getImposedControl("1", "position-controller").revision, 1);
+  assert.equal(env.store.getControlHistory().some(entry => entry.id === "ch-op-1"), true);
+
+  const syncBeforeConflict = env.syncCalls();
+  assert.throws(() => env.store.saveImposedControlWithHistory(
+    { ...record, payload: { upperPose: "Kneel" } },
+    bundledHistoryEntry({ id: "ch-op-conflict", revision: 1, operationId: "op-1" })
+  ), error => error.code === "CONTROL_REVISION_CONFLICT");
+  assert.equal(env.syncCalls(), syncBeforeConflict, "same-revision conflict writes nothing");
+  assert.deepEqual(plain(env.store.getImposedControl("1", "position-controller").payload), { upperPose: "Yoked" });
+  assert.equal(env.store.getControlHistory().some(entry => entry.id === "ch-op-conflict"), false);
+
+  assert.throws(() => env.store.saveImposedControlWithHistory(
+    { ...record, revision: 0, payload: { upperPose: "Kneel" } },
+    bundledHistoryEntry({ id: "ch-op-stale", revision: 0, operationId: "op-stale" })
+  ), error => error.code === "STALE_CONTROL_REVISION");
+
+  env.setFailures(3);
+  assert.throws(() => env.store.saveImposedControlWithHistory(
+    { ...record, revision: 2, payload: { upperPose: "Kneel" }, operationId: "op-2" },
+    bundledHistoryEntry({ id: "ch-op-2", revision: 2, operationId: "op-2" })
+  ), /Could not synchronise Puppet Client account data/);
+  env.setFailures(0);
+  assert.equal(env.syncCalls(), syncBeforeConflict + 3);
+  assert.equal(env.store.getImposedControl("1", "position-controller").revision, 1,
+    "failed imposed write is rolled back");
+  assert.equal(env.store.getControlHistory().some(entry => entry.id === "ch-op-2"), false,
+    "failed history append is rolled back");
+});

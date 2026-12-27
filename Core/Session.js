@@ -960,6 +960,27 @@
       return removed;
     }
 
+    // Storage bundled the pending requested record and its durable journal entry
+    // into one verified write. Only the in-memory retry schedule and observers
+    // need updating here; no second ExtensionSettings write is performed.
+    function controlCommandQueued(requestId, previousRequestId) {
+      const id = "ctrl-" + String(requestId || "");
+      journalRetryAt.delete(id);
+      if (typeof previousRequestId === "string" && previousRequestId) {
+        journalRetryAt.delete("ctrl-" + previousRequestId);
+      }
+      if (active) notifyChange();
+      return true;
+    }
+
+    // Storage bundled journal acknowledgement, requested control confirmation and
+    // response history into one verified write. Clear retry state and notify.
+    function controlCommandCompleted(requestId) {
+      journalRetryAt.delete("ctrl-" + String(requestId || ""));
+      if (active) notifyChange();
+      return true;
+    }
+
     function requestGraphBundle() {
       const records = new Map();
       const visited = new Set();
@@ -3536,6 +3557,8 @@
       queueControlCommand,
       acknowledgeControlCommand,
       cancelControlCommand,
+      controlCommandQueued,
+      controlCommandCompleted,
       clearPeerControls,
       isRequestsAllowed: () => !(localRecord() && localRecord().allowRequests === false),
       getVerifiedPeers: () => [...verifiedPeers],

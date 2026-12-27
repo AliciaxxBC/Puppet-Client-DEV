@@ -515,7 +515,16 @@ test("upper click sends an upper-only delta, shows pending without optimistic hi
   assert.equal(h.isSelected(h.upperTile("Yoked")), false, "must not optimistically highlight");
   assert.equal(h.isPending(h.upperTile("Yoked")), true, "requested upper pose is pending");
   assert.match(textOf(h.workspace), /Sending Position|Awaiting Puppet Confirmation/i);
-  assert.equal(h.upperTile("OverTheHead").disabled, true, "controls wait for confirmation");
+  assert.equal(h.upperTile("OverTheHead").disabled, false,
+    "controls accept a newer movement intent while a request is pending");
+  assert.equal(h.lowerTile("Kneel").disabled, false,
+    "unrelated controls remain usable while a request is pending");
+  assert.equal(h.lockToggle().disabled, false,
+    "Position Lock stays usable while a pose request is pending");
+  assert.equal(h.isSelected(h.upperTile("BaseUpper")), true,
+    "confirmed upper highlight is unchanged while pending");
+  assert.equal(h.isSelected(h.lowerTile("BaseLower")), true,
+    "confirmed lower highlight is unchanged while pending");
 
   h.respondTo(sent.requestId, {
     command: "positionController.set", status: "error",
@@ -992,4 +1001,517 @@ test("cleanup removes DOM and listeners and ignores late responses", () => {
   h.respondTo(get.requestId, { command: "positionController.get", result: h.snapshot({ upperPose: "OverTheHead" }) });
   tile.click();
   assert.equal(h.sent.length, before, "no command after cleanup");
+});
+
+test("rapid successive clicks dispatch every movement intent, suppress the duplicate pending click and confirm only the latest", () => {
+  const h = createHarness();
+  h.respond({ command: "positionController.get", result: h.snapshot({ revision: 2 }) });
+  const sets = () => h.sent.filter(item => item.command === "positionController.set");
+  h.upperTile("Yoked").click();
+  h.upperTile("OverTheHead").click();
+  h.upperTile("BackCuffs").click();
+  assert.equal(sets().length, 3, "every rapid click is dispatched immediately");
+  assert.deepEqual(sets().map(item => item.payload.upperPose), ["Yoked", "OverTheHead", "BackCuffs"]);
+  assert.equal(new Set(sets().map(item => item.requestId)).size, 3,
+    "each movement intent has its own request id");
+  assert.equal(sets().every(item => item.payload.lowerPose === undefined &&
+    item.payload.fullPose === undefined && item.payload.lockEnabled === false), true,
+  "rapid upper clicks stay upper-only deltas with the confirmed lock intent");
+  assert.equal(h.isPending(h.upperTile("Yoked")), false, "superseded intent is no longer marked pending");
+  assert.equal(h.isPending(h.upperTile("OverTheHead")), false, "superseded intent is no longer marked pending");
+  assert.equal(h.isPending(h.upperTile("BackCuffs")), true, "only the latest intent is marked pending");
+  assert.equal(h.isSelected(h.upperTile("BaseUpper")), true,
+    "confirmed highlight stays until the latest confirmation");
+  assert.equal(h.isSelected(h.upperTile("BackCuffs")), false, "no optimistic selection is shown");
+  const [first, second, third] = sets();
+
+  const sentCount = sets().length;
+  h.upperTile("BackCuffs").click();
+  assert.equal(sets().length, sentCount, "duplicate click on the pending target is suppressed");
+  assert.equal(h.isPending(h.upperTile("BackCuffs")), true);
+  assert.match(textOf(h.workspace), /Awaiting Puppet Confirmation/i);
+
+  h.respondTo(first.requestId, {
+    command: "positionController.set", status: "ok",
+    result: h.snapshot({ revision: 3, upperPose: "Yoked", lowerPose: "BaseLower" })
+  });
+  assert.equal(h.isSelected(h.upperTile("Yoked")), false,
+    "confirmation for a superseded request does not overwrite confirmed state");
+  assert.equal(h.isSelected(h.upperTile("BaseUpper")), true);
+  assert.equal(h.isPending(h.upperTile("BackCuffs")), true, "newer pending intent remains marked");
+  assert.match(textOf(h.workspace), /Awaiting Puppet Confirmation/i);
+
+  h.respondTo(second.requestId, {
+    command: "positionController.set", status: "error",
+    error: { message: "Superseded request was rejected." }
+  });
+  assert.equal(h.isPending(h.upperTile("BackCuffs")), true,
+    "rejection of an older request does not clear the newer pending marker");
+  assert.doesNotMatch(textOf(h.workspace), /was rejected/i,
+    "rejection of an older request does not replace the newer pending status");
+  assert.equal(h.isPending(h.upperTile("OverTheHead")), false,
+    "superseded request is not marked failed");
+
+  h.respondTo(third.requestId, {
+    command: "positionController.set", status: "ok",
+    result: h.snapshot({ revision: 5, upperPose: "BackCuffs", lowerPose: "BaseLower" })
+  });
+  assert.equal(h.isSelected(h.upperTile("BackCuffs")), true);
+  assert.equal(h.isSelected(h.upperTile("BaseUpper")), false);
+  assert.equal(h.isPending(h.upperTile("BackCuffs")), false);
+  assert.match(textOf(h.workspace), /Position Active/i);
+
+  h.respondTo(first.requestId, {
+    command: "positionController.set", status: "ok",
+    result: h.snapshot({ revision: 6, upperPose: "Yoked", lowerPose: "BaseLower" })
+  });
+  assert.equal(h.isSelected(h.upperTile("BackCuffs")), true,
+    "a very late stale confirmation cannot overwrite the confirmed result");
+  assert.equal(h.isSelected(h.upperTile("Yoked")), false);
+  h.cleanup();
+});
+
+test("rapid opposite clicks including a revert to the confirmed pose stay ordered by intent", () => {
+  const h = createHarness();
+  h.respond({ command: "positionController.get", result: h.snapshot({ revision: 2 }) });
+  h.upperTile("Yoked").click();
+  const yoked = h.lastSent();
+  h.upperTile("BaseUpper").click();
+  const revert = h.lastSent();
+  assert.notEqual(revert.requestId, yoked.requestId, "revert intent is dispatched without waiting");
+  assert.equal(revert.payload.upperPose, "BaseUpper");
+  assert.equal(h.isPending(h.upperTile("BaseUpper")), true,
+    "revert to the confirmed pose stays pending until confirmed");
+  assert.equal(h.isPending(h.upperTile("Yoked")), false);
+  h.respondTo(yoked.requestId, {
+    command: "positionController.set", status: "ok",
+    result: h.snapshot({ revision: 3, upperPose: "Yoked", lowerPose: "BaseLower" })
+  });
+  assert.equal(h.isSelected(h.upperTile("BaseUpper")), true,
+    "earlier opposite confirmation is ignored");
+  assert.equal(h.isSelected(h.upperTile("Yoked")), false);
+  assert.equal(h.isPending(h.upperTile("BaseUpper")), true);
+  h.respondTo(revert.requestId, {
+    command: "positionController.set", status: "ok",
+    result: h.snapshot({ revision: 4, upperPose: "BaseUpper", lowerPose: "BaseLower" })
+  });
+  assert.equal(h.isSelected(h.upperTile("BaseUpper")), true);
+  assert.equal(h.isPending(h.upperTile("BaseUpper")), false);
+  h.cleanup();
+});
+
+test("lock intent carries into newer pose requests while the lock switch stays confirmed-only", () => {
+  const h = createHarness();
+  h.respond({
+    command: "positionController.get",
+    result: h.snapshot({ revision: 2, upperPose: "Yoked", lowerPose: "Kneel", lockEnabled: false })
+  });
+  const lock = h.lockToggle();
+  lock.checked = true;
+  lock.dispatch("change");
+  let sent = h.lastSent();
+  assert.equal(sent.command, "positionController.set");
+  assert.deepEqual(plain(sent.payload), { lockEnabled: true });
+  assert.equal(lock.checked, false, "lock switch waits for Puppet confirmation");
+  assert.match(textOf(h.workspace), /Enabling Position Lock|Awaiting Puppet Confirmation/i);
+
+  const beforeDuplicate = h.sent.length;
+  lock.checked = true;
+  lock.dispatch("change");
+  assert.equal(h.sent.length, beforeDuplicate, "repeated same lock intent is suppressed while pending");
+  assert.equal(lock.checked, false);
+
+  h.upperTile("BackBoxTie").click();
+  const poseRequest = h.lastSent();
+  assert.equal(poseRequest.payload.upperPose, "BackBoxTie");
+  assert.equal(poseRequest.payload.lockEnabled, true,
+    "newer pose request carries the pending lock intent");
+  assert.equal(poseRequest.payload.lowerPose, undefined);
+  assert.equal(h.isPending(h.upperTile("BackBoxTie")), true);
+  assert.match(textOf(h.workspace), /Updating Locked|Awaiting Puppet Confirmation/i);
+
+  h.respondTo(sent.requestId, {
+    command: "positionController.set", status: "ok",
+    result: h.snapshot({
+      revision: 3, upperPose: "Yoked", lowerPose: "Kneel",
+      lockEnabled: true, lockState: "active"
+    })
+  });
+  assert.equal(lock.checked, false, "superseded lock confirmation does not change the confirmed UI");
+  assert.equal(h.isSelected(h.upperTile("Yoked")), true);
+  assert.equal(h.isPending(h.upperTile("BackBoxTie")), true);
+  assert.match(textOf(h.workspace), /Awaiting Puppet Confirmation/i);
+
+  h.respondTo(poseRequest.requestId, {
+    command: "positionController.set", status: "ok",
+    result: h.snapshot({
+      revision: 4, upperPose: "BackBoxTie", lowerPose: "Kneel",
+      lockEnabled: true, lockState: "active"
+    })
+  });
+  assert.equal(h.isSelected(h.upperTile("BackBoxTie")), true);
+  assert.equal(h.isSelected(h.lowerTile("Kneel")), true);
+  assert.equal(lock.checked, true, "confirmation locks the newly requested pose");
+  assert.match(textOf(h.workspace), /Position Lock is ON|Lock active/i);
+
+  lock.checked = false;
+  lock.dispatch("change");
+  const unlockRequest = h.lastSent();
+  assert.deepEqual(plain(unlockRequest.payload), { lockEnabled: false });
+  assert.equal(lock.checked, true, "switch must not optimistically turn OFF");
+
+  h.lowerTile("LegsClosed").click();
+  const lowerRequest = h.lastSent();
+  assert.equal(lowerRequest.payload.lowerPose, "LegsClosed");
+  assert.equal(lowerRequest.payload.lockEnabled, false,
+    "newer pose request carries the pending unlock intent");
+  assert.equal(lowerRequest.payload.upperPose, undefined);
+
+  h.respondTo(unlockRequest.requestId, {
+    command: "positionController.set", status: "ok",
+    result: h.snapshot({
+      revision: 5, upperPose: "BackBoxTie", lowerPose: "Kneel",
+      lockEnabled: false, lockState: "disabled"
+    })
+  });
+  assert.equal(lock.checked, true, "superseded unlock confirmation is ignored");
+  assert.equal(h.isSelected(h.lowerTile("Kneel")), true);
+  assert.equal(h.isPending(h.lowerTile("LegsClosed")), true);
+
+  h.respondTo(lowerRequest.requestId, {
+    command: "positionController.set", status: "ok",
+    result: h.snapshot({
+      revision: 6, upperPose: "BackBoxTie", lowerPose: "LegsClosed",
+      lockEnabled: false, lockState: "disabled"
+    })
+  });
+  assert.equal(lock.checked, false);
+  assert.equal(h.isSelected(h.upperTile("BackBoxTie")), true);
+  assert.equal(h.isSelected(h.lowerTile("LegsClosed")), true);
+  assert.match(textOf(h.workspace), /Lock Released|Position Lock is OFF|Position Active/i);
+  h.cleanup();
+});
+
+test("timed-out set keeps the confirmed state, accepts new input and still reconciles a late confirmation for the latest request", () => {
+  const h = createHarness();
+  h.respond({ command: "positionController.get", result: h.snapshot({ revision: 2 }) });
+  h.upperTile("OverTheHead").click();
+  const timedOut = h.lastSent();
+  h.respondTo(timedOut.requestId, {
+    command: "positionController.set", status: "timeout",
+    error: { code: "TIMEOUT", message: "No response before the request timed out." }
+  });
+  assert.match(textOf(h.workspace), /no confirmation yet/i);
+  assert.equal(h.isPending(h.upperTile("OverTheHead")), false,
+    "timed-out request no longer shows as actively pending");
+  assert.equal(h.isSelected(h.upperTile("BaseUpper")), true,
+    "last confirmed pose is unchanged after timeout");
+  assert.equal(h.upperTile("BackCuffs").disabled, false, "input stays enabled after timeout");
+  h.respondTo(timedOut.requestId, {
+    command: "positionController.set", status: "ok",
+    result: h.snapshot({ revision: 3, upperPose: "OverTheHead", lowerPose: "BaseLower" })
+  });
+  assert.equal(h.isSelected(h.upperTile("OverTheHead")), true,
+    "late confirmation for the timed-out latest request still reconciles");
+  assert.equal(h.isPending(h.upperTile("OverTheHead")), false);
+  assert.match(textOf(h.workspace), /Position Active/i);
+  h.cleanup();
+
+  const retry = createHarness();
+  retry.respond({ command: "positionController.get", result: retry.snapshot({ revision: 2 }) });
+  retry.upperTile("OverTheHead").click();
+  const firstAttempt = retry.lastSent();
+  retry.respondTo(firstAttempt.requestId, {
+    command: "positionController.set", status: "timeout",
+    error: { code: "TIMEOUT", message: "No response before the request timed out." }
+  });
+  retry.upperTile("OverTheHead").click();
+  const secondAttempt = retry.lastSent();
+  assert.notEqual(secondAttempt.requestId, firstAttempt.requestId,
+    "retrying the same pose after a timeout sends a fresh request");
+  assert.equal(secondAttempt.payload.upperPose, "OverTheHead");
+  retry.respondTo(firstAttempt.requestId, {
+    command: "positionController.set", status: "ok",
+    result: retry.snapshot({ revision: 3, upperPose: "Yoked", lowerPose: "BaseLower" })
+  });
+  assert.equal(retry.isSelected(retry.upperTile("BaseUpper")), true,
+    "late confirmation for the timed-out request is ignored after a newer intent");
+  assert.equal(retry.isPending(retry.upperTile("OverTheHead")), true);
+  retry.respondTo(secondAttempt.requestId, {
+    command: "positionController.set", status: "ok",
+    result: retry.snapshot({ revision: 4, upperPose: "OverTheHead", lowerPose: "BaseLower" })
+  });
+  assert.equal(retry.isSelected(retry.upperTile("OverTheHead")), true);
+  assert.equal(retry.isPending(retry.upperTile("OverTheHead")), false);
+  retry.cleanup();
+
+  const newer = createHarness();
+  newer.respond({ command: "positionController.get", result: newer.snapshot({ revision: 2 }) });
+  newer.upperTile("OverTheHead").click();
+  const abandoned = newer.lastSent();
+  newer.respondTo(abandoned.requestId, {
+    command: "positionController.set", status: "timeout",
+    error: { code: "TIMEOUT", message: "No response before the request timed out." }
+  });
+  newer.upperTile("BackCuffs").click();
+  const replacement = newer.lastSent();
+  assert.notEqual(replacement.requestId, abandoned.requestId,
+    "a timed-out request does not block a newer movement intent");
+  assert.equal(replacement.payload.upperPose, "BackCuffs");
+  newer.respondTo(abandoned.requestId, {
+    command: "positionController.set", status: "ok",
+    result: newer.snapshot({ revision: 3, upperPose: "OverTheHead", lowerPose: "BaseLower" })
+  });
+  assert.equal(newer.isSelected(newer.upperTile("OverTheHead")), false);
+  assert.equal(newer.isPending(newer.upperTile("BackCuffs")), true);
+  newer.respondTo(replacement.requestId, {
+    command: "positionController.set", status: "ok",
+    result: newer.snapshot({ revision: 4, upperPose: "BackCuffs", lowerPose: "BaseLower" })
+  });
+  assert.equal(newer.isSelected(newer.upperTile("BackCuffs")), true);
+  newer.cleanup();
+});
+
+function miniSnapshot(overrides = {}) {
+  const fullPose = overrides.fullPose || null;
+  return {
+    controlId: "position-controller",
+    revision: 2,
+    upperPose: fullPose ? null : "BaseUpper",
+    lowerPose: fullPose ? null : "BaseLower",
+    fullPose,
+    lockEnabled: false, locked: false, lockState: "disabled",
+    available: true, reason: null,
+    pose: fullPose
+      ? { active: ["AllFours"], mapping: { BodyFull: "AllFours" } }
+      : { active: ["BaseUpper", "BaseLower"], mapping: { BodyUpper: "BaseUpper", BodyLower: "BaseLower" } },
+    availability: { upper: {}, lower: {}, full: {}, categories: {} },
+    capabilities: {
+      poseApi: true, availabilityApi: true, categoryApi: true, catalogueApi: true,
+      syncApi: true, lockEnforcement: true, ready: true
+    },
+    lastResult: null,
+    ...overrides
+  };
+}
+
+function createMiniHarness(options = {}) {
+  const dom = createDocument();
+  const sent = [];
+  const published = [];
+  const statuses = [];
+  const responseHandlers = [];
+  const widgets = {};
+  let control = null;
+  let requestSeq = 0;
+  let controlRecord = options.controlRecord || null;
+  const peer = {
+    id: "2", label: "Alice", bonded: true,
+    metadata: { positionController: options.snapshot || null }
+  };
+  const window = {
+    console,
+    document: dom.document,
+    PuppetClientMiniShared: {
+      publish(controlId, peerId, source, state) {
+        published.push({ controlId, peerId, source, state: plain(state) });
+      }
+    },
+    PuppetClientMiniUI: {
+      createWidget(descriptor, handlers) {
+        const key = descriptor.key || String(descriptor.label || "widget").toLowerCase().replace(/\s+/g, "-");
+        const entry = {
+          descriptor, handlers: handlers || {}, element: new FakeElement("div"),
+          update() {}, destroy() {}
+        };
+        widgets[key] = entry;
+        return entry;
+      }
+    },
+    PuppetClientControlPanel: {
+      registerControl(definition) { control = definition; return () => {}; }
+    },
+    addEventListener() {}, removeEventListener() {}
+  };
+  window.window = window;
+  const sandbox = vm.createContext({
+    window, document: dom.document, console, Date, Math, JSON, Object, Array, Number,
+    String, Boolean, RegExp, Map, Set, Promise, encodeURIComponent,
+    setTimeout, clearTimeout
+  });
+  vm.runInContext(sharedSource, sandbox, { filename: "Features/Position-Controller-Shared.js" });
+  vm.runInContext(iconsSource, sandbox, { filename: "Features/Position-Icons.js" });
+  vm.runInContext(controlSource, sandbox, { filename: "Features/Controls/Position-Controller.js" });
+  assert.ok(control && control.mini && typeof control.mini.custom === "function",
+    "Position Controller exposes a custom mini renderer");
+  const api = {
+    peerId: "2", bonded: true, peer,
+    send(command, payload) {
+      requestSeq += 1;
+      const requestId = "mini-" + requestSeq;
+      sent.push({ command, payload: plain(payload), requestId });
+      return requestId;
+    },
+    onResponse(handler) {
+      responseHandlers.push(handler);
+      return () => {
+        const index = responseHandlers.indexOf(handler);
+        if (index >= 0) responseHandlers.splice(index, 1);
+      };
+    },
+    onPeerChange() { return () => {}; },
+    onSync() { return () => {}; },
+    getControlState() { return controlRecord; },
+    setStatus(text) { statuses.push(String(text)); }
+  };
+  const host = new FakeElement("div");
+  const cleanup = control.mini.custom(api, host);
+  return {
+    sent, published, statuses, widgets, host, peer, api,
+    widget(key) { return widgets[key]; },
+    respondTo(requestId, message) {
+      const entry = sent.find(item => item.requestId === requestId);
+      const payload = {
+        from: "2", requestId, command: entry ? entry.command : "",
+        status: "ok", result: null, error: null, ...message
+      };
+      for (const handler of [...responseHandlers]) handler(payload);
+    },
+    cleanup
+  };
+}
+
+test("mini quick controls dispatch rapid pose intents, suppress duplicates, ignore stale responses and recover from timeout", () => {
+  const h = createMiniHarness({ snapshot: miniSnapshot({ revision: 2 }) });
+  assert.equal(h.sent.length, 1, "mount requests the authoritative state once");
+  assert.equal(h.sent[0].command, "positionController.get");
+  const upper = h.widget("upperPose");
+  const lower = h.widget("lowerPose");
+  const lock = h.widget("lockEnabled");
+  assert.ok(upper && typeof upper.handlers.onChange === "function", "mini upper selector exists");
+  assert.ok(lower && typeof lower.handlers.onChange === "function", "mini lower selector exists");
+  assert.ok(lock && typeof lock.handlers.onChange === "function", "mini lock toggle exists");
+
+  upper.handlers.onChange("Yoked");
+  const first = h.sent[h.sent.length - 1];
+  assert.equal(first.command, "positionController.set");
+  assert.deepEqual(plain(first.payload), { upperPose: "Yoked", lockEnabled: false });
+  upper.handlers.onChange("OverTheHead");
+  const second = h.sent[h.sent.length - 1];
+  assert.deepEqual(plain(second.payload), { upperPose: "OverTheHead", lockEnabled: false });
+  lower.handlers.onChange("Kneel");
+  const third = h.sent[h.sent.length - 1];
+  assert.deepEqual(plain(third.payload), { lowerPose: "Kneel", lockEnabled: false });
+  assert.equal(new Set([first.requestId, second.requestId, third.requestId]).size, 3,
+    "rapid mini changes each get a distinct request id");
+
+  const count = h.sent.length;
+  lower.handlers.onChange("Kneel");
+  assert.equal(h.sent.length, count, "duplicate pending mini payload is suppressed");
+  assert.match(h.statuses[h.statuses.length - 1], /Sending position update/i);
+
+  h.respondTo(first.requestId, {
+    command: "positionController.set", status: "ok",
+    result: miniSnapshot({ revision: 3, upperPose: "Yoked", lowerPose: "BaseLower" })
+  });
+  h.respondTo(second.requestId, {
+    command: "positionController.set", status: "ok",
+    result: miniSnapshot({ revision: 4, upperPose: "OverTheHead", lowerPose: "BaseLower" })
+  });
+  assert.equal(h.published.length, 0,
+    "stale mini confirmations do not publish or overwrite newer state");
+  h.respondTo(third.requestId, {
+    command: "positionController.set", status: "ok",
+    result: miniSnapshot({ revision: 5, upperPose: "OverTheHead", lowerPose: "Kneel" })
+  });
+  assert.equal(h.published.length, 1, "latest mini confirmation publishes one state");
+  assert.equal(h.published[0].controlId, "position-controller");
+  assert.equal(h.published[0].peerId, "2");
+  assert.equal(h.published[0].source, "mini");
+  assert.equal(h.published[0].state.revision, 5);
+  assert.equal(h.published[0].state.upperPose, "OverTheHead");
+  assert.equal(h.published[0].state.lowerPose, "Kneel");
+
+  upper.handlers.onChange("BackCuffs");
+  const fourth = h.sent[h.sent.length - 1];
+  assert.deepEqual(plain(fourth.payload), { upperPose: "BackCuffs", lockEnabled: false });
+  h.respondTo(fourth.requestId, {
+    command: "positionController.set", status: "timeout",
+    error: { code: "TIMEOUT", message: "No response before the request timed out." }
+  });
+  assert.match(h.statuses[h.statuses.length - 1], /No confirmation yet/i);
+  assert.equal(h.published.length, 1, "timeout does not publish a fake confirmation");
+  h.respondTo(fourth.requestId, {
+    command: "positionController.set", status: "ok",
+    result: miniSnapshot({ revision: 6, upperPose: "BackCuffs", lowerPose: "Kneel" })
+  });
+  assert.equal(h.published.length, 2,
+    "late confirmation for the timed-out latest request still reconciles");
+  assert.equal(h.published[1].state.upperPose, "BackCuffs");
+
+  upper.handlers.onChange("Yoked");
+  const fifth = h.sent[h.sent.length - 1];
+  assert.deepEqual(plain(fifth.payload), { upperPose: "Yoked", lockEnabled: false });
+  h.respondTo(fifth.requestId, {
+    command: "positionController.set", status: "timeout",
+    error: { code: "TIMEOUT", message: "No response before the request timed out." }
+  });
+  assert.match(h.statuses[h.statuses.length - 1], /No confirmation yet/i);
+  upper.handlers.onChange("Yoked");
+  const retry = h.sent[h.sent.length - 1];
+  assert.notEqual(retry.requestId, fifth.requestId,
+    "timed-out mini request does not block a fresh retry");
+  assert.deepEqual(plain(retry.payload), { upperPose: "Yoked", lockEnabled: false });
+  h.respondTo(fifth.requestId, {
+    command: "positionController.set", status: "ok",
+    result: miniSnapshot({ revision: 7, upperPose: "Yoked", lowerPose: "Kneel" })
+  });
+  assert.equal(h.published.length, 2,
+    "late confirmation for the timed-out request is ignored after a newer intent");
+  h.respondTo(retry.requestId, {
+    command: "positionController.set", status: "ok",
+    result: miniSnapshot({ revision: 8, upperPose: "Yoked", lowerPose: "Kneel" })
+  });
+  assert.equal(h.published.length, 3);
+  assert.equal(h.published[2].state.upperPose, "Yoked");
+
+  lock.handlers.onChange(true);
+  const lockRequest = h.sent[h.sent.length - 1];
+  assert.deepEqual(plain(lockRequest.payload), { lockEnabled: true });
+  lower.handlers.onChange("LegsClosed");
+  const lockedLower = h.sent[h.sent.length - 1];
+  assert.deepEqual(plain(lockedLower.payload), { lowerPose: "LegsClosed", lockEnabled: true },
+    "mini pose change carries the pending lock intent");
+  upper.handlers.onChange("BackCuffs");
+  const lockedUpper = h.sent[h.sent.length - 1];
+  assert.deepEqual(plain(lockedUpper.payload), { upperPose: "BackCuffs", lockEnabled: true },
+    "second rapid mini pose keeps the carried lock intent");
+  h.respondTo(lockRequest.requestId, {
+    command: "positionController.set", status: "ok",
+    result: miniSnapshot({
+      revision: 9, upperPose: "Yoked", lowerPose: "Kneel",
+      lockEnabled: true, lockState: "active"
+    })
+  });
+  assert.equal(h.published.length, 3, "superseded mini lock confirmation is ignored");
+  h.respondTo(lockedLower.requestId, {
+    command: "positionController.set", status: "ok",
+    result: miniSnapshot({
+      revision: 10, upperPose: "Yoked", lowerPose: "LegsClosed",
+      lockEnabled: true, lockState: "active"
+    })
+  });
+  assert.equal(h.published.length, 3, "superseded mini lower confirmation is ignored");
+  h.respondTo(lockedUpper.requestId, {
+    command: "positionController.set", status: "ok",
+    result: miniSnapshot({
+      revision: 11, upperPose: "BackCuffs", lowerPose: "LegsClosed",
+      lockEnabled: true, lockState: "active"
+    })
+  });
+  assert.equal(h.published.length, 4);
+  assert.equal(h.published[3].state.lockEnabled, true);
+  assert.equal(h.published[3].state.upperPose, "BackCuffs");
+  assert.equal(h.published[3].state.lowerPose, "LegsClosed");
+  h.cleanup();
 });

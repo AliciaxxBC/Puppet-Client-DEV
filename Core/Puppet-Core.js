@@ -618,8 +618,33 @@
             lastError: null,
             operationId: controlPlan.operationId
           });
+          // The history entry is identical for the atomic bundled write and the
+          // legacy two-step write below.
+          const historyBase = {
+            id: "ch-" + String(requestId).slice(0, 190),
+            ts: nowMs,
+            puppet: puppetId,
+            puppeteer: sender,
+            action: controlPlan.spec.action
+          };
           try {
-            const saved = controlPlan.store.saveImposedControl(record);
+            const storedHistory = {
+              ...historyBase,
+              controlId: record.controlId,
+              relationshipId: record.relationshipId,
+              revision: record.revision,
+              enabled: record.enabled,
+              status: record.status,
+              operationId: record.operationId
+            };
+            let saved;
+            if (typeof controlPlan.store.saveImposedControlWithHistory === "function") {
+              // One atomic verified ExtensionSettings write for the imposed
+              // record and its control history entry.
+              saved = controlPlan.store.saveImposedControlWithHistory(record, storedHistory);
+            } else {
+              saved = controlPlan.store.saveImposedControl(record);
+            }
             extra = {
               ...extra,
               controlId: saved.controlId,
@@ -629,22 +654,20 @@
             rollbackNeeded = false;
             if (enabled) appliedControls.add(saved.controlId);
             else appliedControls.delete(saved.controlId);
-            try {
-              controlPlan.store.appendControlHistory({
-                id: "ch-" + String(requestId).slice(0, 190),
-                ts: nowMs,
-                controlId: saved.controlId,
-                puppet: puppetId,
-                puppeteer: sender,
-                relationshipId: saved.relationshipId,
-                revision: saved.revision,
-                enabled: saved.enabled,
-                action: controlPlan.spec.action,
-                status: saved.status,
-                operationId: saved.operationId
-              });
-            } catch (historyError) {
-              console.warn("[Puppet Client] Control history could not be recorded.", historyError);
+            if (typeof controlPlan.store.saveImposedControlWithHistory !== "function") {
+              try {
+                controlPlan.store.appendControlHistory({
+                  ...historyBase,
+                  controlId: saved.controlId,
+                  relationshipId: saved.relationshipId,
+                  revision: saved.revision,
+                  enabled: saved.enabled,
+                  status: saved.status,
+                  operationId: saved.operationId
+                });
+              } catch (historyError) {
+                console.warn("[Puppet Client] Control history could not be recorded.", historyError);
+              }
             }
           } catch (persistError) {
             let rolledBack = false;
@@ -664,15 +687,17 @@
           }
         }
 
-        if (presenceProviders.size) announcePresence({}, sender);
-
-        // A handler may respond manually. Do not send a second response.
+        // Send the response first so the Puppeteer gets its confirmation before
+        // the (larger) presence snapshot is built and transmitted. A handler may
+        // respond manually; never send a second response.
         if (!responded) {
           const result = value === undefined && controlPlan
             ? { ...controlPlan.payload, enabled: controlPlan.enabled }
             : value;
           respond("ok", result, null, extra);
         }
+
+        if (presenceProviders.size) announcePresence({}, sender);
         // Observational activity logging only; it never changes the command.
         if (respondedStatus === "ok") {
           try {
