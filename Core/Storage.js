@@ -750,6 +750,136 @@
       return clone(data);
     }
 
+    // ---- Shared control and journal write helpers ------------------------
+    // The atomic bundled persistence methods below reuse these helpers so the
+    // single-step and bundled writes enforce exactly the same validation rules.
+
+    function prepareRequestedRecord(recordRaw) {
+      if (!validControlRecord(recordRaw)) {
+        throw new TypeError("Requested control record has an invalid shape.");
+      }
+      const record = clone(recordRaw);
+      if (String(record.puppeteerAccountId) !== memberNumber) {
+        throw new TypeError("A requested control must belong to the current Puppeteer account.");
+      }
+      const peer = String(record.puppetAccountId);
+      const existing = data.controlRequests?.[peer]?.[record.controlId] || null;
+      if (!existing && controlCount(data.controlRequests) >= MAX_CONTROL_RECORDS) {
+        throw new RangeError("The account control request store is full; no existing request was deleted.");
+      }
+      if (existing && existing.relationshipId === record.relationshipId) {
+        if (existing.revision > record.revision) {
+          const error = new Error("A stale control revision cannot replace a newer requested control.");
+          error.code = "STALE_CONTROL_REVISION";
+          throw error;
+        }
+        if (existing.revision === record.revision &&
+            (existing.enabled !== record.enabled ||
+              JSON.stringify(existing.payload) !== JSON.stringify(record.payload))) {
+          const error = new Error("The same control revision cannot change payload or enabled state.");
+          error.code = "CONTROL_REVISION_CONFLICT";
+          throw error;
+        }
+      }
+      return { record, peer };
+    }
+
+    function prepareImposedRecord(recordRaw, options = {}) {
+      if (!validControlRecord(recordRaw)) {
+        throw new TypeError("Imposed control record has an invalid shape.");
+      }
+      const record = clone(recordRaw);
+      if (String(record.puppetAccountId) !== memberNumber) {
+        throw new TypeError("An imposed control must belong to the current Puppet account.");
+      }
+      const peer = String(record.puppeteerAccountId);
+      const existing = data.controls?.[peer]?.[record.controlId] || null;
+      if (!existing && controlCount(data.controls) >= MAX_CONTROL_RECORDS) {
+        throw new RangeError("The account control store is full; no existing control record was deleted.");
+      }
+      if (existing && existing.relationshipId === record.relationshipId) {
+        if (existing.revision > record.revision) {
+          const error = new Error("A stale control revision cannot replace a newer imposed control.");
+          error.code = "STALE_CONTROL_REVISION";
+          throw error;
+        }
+        if (existing.revision === record.revision &&
+            (existing.enabled !== record.enabled ||
+              JSON.stringify(existing.payload) !== JSON.stringify(record.payload))) {
+          const restoreStateCorrection = options.allowRestoreState === true &&
+            existing.operationId === record.operationId &&
+            existing.enabled === record.enabled;
+          if (!restoreStateCorrection) {
+            const error = new Error("The same control revision cannot change payload or enabled state.");
+            error.code = "CONTROL_REVISION_CONFLICT";
+            throw error;
+          }
+        }
+      }
+      return { record, peer };
+    }
+
+    function prepareHistoryEntry(entry) {
+      if (!validControlHistoryEntry(entry)) {
+        throw new TypeError("Control history entry has an invalid shape.");
+      }
+      return clone(entry);
+    }
+
+    function appendHistoryTo(next, entry) {
+      if (!Array.isArray(next.controlHistory)) next.controlHistory = [];
+      if (next.controlHistory.some(item => item && item.id === entry.id)) return false;
+      // `entry` is already a private clone from prepareHistoryEntry(); `next` is
+      // itself a fresh clone owned by mutate(), so no second deep clone is needed.
+      next.controlHistory = [...next.controlHistory, entry].slice(-MAX_CONTROL_HISTORY);
+      return true;
+    }
+
+    function prepareJournalEntry(entry) {
+      if (!validJournalEntry(entry)) {
+        throw new TypeError("A durable relationship event needs a valid id, kind and peer.");
+      }
+      return clone(entry);
+    }
+
+    function appendJournalTo(next, entry) {
+      if (!Array.isArray(next.journal)) next.journal = [];
+      if (!Array.isArray(next.journalAcked)) next.journalAcked = [];
+      const id = String(entry.id);
+      // Already pending or already acknowledged: replay is idempotent.
+      if (next.journal.some(item => item && item.id === id) ||
+          next.journalAcked.includes(id)) return false;
+      if (next.journal.length >= MAX_JOURNAL_ENTRIES_HARD) {
+        throw new RangeError("The durable relationship journal is full; no unacknowledged event was deleted.");
+      }
+      // Entry is already a private clone (prepareJournalEntry/bundled caller)
+      // and `next` is a fresh clone owned by mutate(); avoid a second clone.
+      next.journal.push(entry);
+      return true;
+    }
+
+    function ackJournalIds(next, ids, options = {}) {
+      const remove = new Set((Array.isArray(ids) ? ids : [ids]).map(String));
+      if (!remove.size) return false;
+      const expectedKind = options.kind || null;
+      const expectedPeer = options.peer == null ? null : String(options.peer);
+      if (!Array.isArray(next.journal)) next.journal = [];
+      const before = next.journal.length;
+      next.journal = next.journal.filter(item => {
+        if (!item || !remove.has(String(item.id))) return true;
+        if (expectedKind && item.kind !== expectedKind) return true;
+        if (expectedPeer !== null && String(item.peer) !== expectedPeer) return true;
+        return false;
+      });
+      if (next.journal.length === before) return false;
+      const acked = Array.isArray(next.journalAcked) ? next.journalAcked : [];
+      for (const id of remove) {
+        if (!acked.includes(id)) acked.push(id);
+      }
+      next.journalAcked = acked.slice(-MAX_ACKNOWLEDGED_IDS);
+      return true;
+    }
+
     const api = Object.freeze({
       memberNumber,
       key: KEY,
@@ -929,43 +1059,26 @@
         return record ? clone(record) : null;
       },
       saveImposedControl(recordRaw, options = {}) {
-        if (!validControlRecord(recordRaw)) {
-          throw new TypeError("Imposed control record has an invalid shape.");
-        }
-        const record = clone(recordRaw);
-        if (String(record.puppetAccountId) !== memberNumber) {
-          throw new TypeError("An imposed control must belong to the current Puppet account.");
-        }
-        const peer = String(record.puppeteerAccountId);
-        const existing = data.controls?.[peer]?.[record.controlId] || null;
-        if (!existing && controlCount(data.controls) >= MAX_CONTROL_RECORDS) {
-          throw new RangeError("The account control store is full; no existing control record was deleted.");
-        }
-        if (existing && existing.relationshipId === record.relationshipId) {
-          if (existing.revision > record.revision) {
-            const error = new Error("A stale control revision cannot replace a newer imposed control.");
-            error.code = "STALE_CONTROL_REVISION";
-            throw error;
-          }
-          if (existing.revision === record.revision &&
-              (existing.enabled !== record.enabled ||
-                JSON.stringify(existing.payload) !== JSON.stringify(record.payload))) {
-            const restoreStateCorrection = options.allowRestoreState === true &&
-              existing.operationId === record.operationId &&
-              existing.enabled === record.enabled;
-            if (!restoreStateCorrection) {
-              const error = new Error("The same control revision cannot change payload or enabled state.");
-              error.code = "CONTROL_REVISION_CONFLICT";
-              throw error;
-            }
-          }
-        }
+        const prepared = prepareImposedRecord(recordRaw, options);
         mutate(next => {
           if (!isObject(next.controls)) next.controls = {};
-          if (!isObject(next.controls[peer])) next.controls[peer] = {};
-          next.controls[peer][record.controlId] = record;
+          if (!isObject(next.controls[prepared.peer])) next.controls[prepared.peer] = {};
+          next.controls[prepared.peer][prepared.record.controlId] = prepared.record;
         });
-        return clone(data.controls[peer][record.controlId]);
+        return clone(data.controls[prepared.peer][prepared.record.controlId]);
+      },
+      // Atomic imposed control + history write: one verified ExtensionSettings
+      // sync instead of two, with the same validation and rollback rules.
+      saveImposedControlWithHistory(recordRaw, historyEntry, options = {}) {
+        const prepared = prepareImposedRecord(recordRaw, options);
+        const history = historyEntry == null ? null : prepareHistoryEntry(historyEntry);
+        mutate(next => {
+          if (!isObject(next.controls)) next.controls = {};
+          if (!isObject(next.controls[prepared.peer])) next.controls[prepared.peer] = {};
+          next.controls[prepared.peer][prepared.record.controlId] = prepared.record;
+          if (history) appendHistoryTo(next, history);
+        });
+        return clone(data.controls[prepared.peer][prepared.record.controlId]);
       },
       removeImposedControl(puppeteerRaw, controlIdRaw) {
         const peer = validMember(puppeteerRaw);
@@ -1098,38 +1211,67 @@
         return record ? clone(record) : null;
       },
       saveRequestedControl(recordRaw) {
-        if (!validControlRecord(recordRaw)) {
-          throw new TypeError("Requested control record has an invalid shape.");
-        }
-        const record = clone(recordRaw);
-        if (String(record.puppeteerAccountId) !== memberNumber) {
-          throw new TypeError("A requested control must belong to the current Puppeteer account.");
-        }
-        const peer = String(record.puppetAccountId);
-        const existing = data.controlRequests?.[peer]?.[record.controlId] || null;
-        if (!existing && controlCount(data.controlRequests) >= MAX_CONTROL_RECORDS) {
-          throw new RangeError("The account control request store is full; no existing request was deleted.");
-        }
-        if (existing && existing.relationshipId === record.relationshipId) {
-          if (existing.revision > record.revision) {
-            const error = new Error("A stale control revision cannot replace a newer requested control.");
-            error.code = "STALE_CONTROL_REVISION";
-            throw error;
-          }
-          if (existing.revision === record.revision &&
-              (existing.enabled !== record.enabled ||
-                JSON.stringify(existing.payload) !== JSON.stringify(record.payload))) {
-            const error = new Error("The same control revision cannot change payload or enabled state.");
-            error.code = "CONTROL_REVISION_CONFLICT";
-            throw error;
-          }
-        }
+        const prepared = prepareRequestedRecord(recordRaw);
         mutate(next => {
           if (!isObject(next.controlRequests)) next.controlRequests = {};
-          if (!isObject(next.controlRequests[peer])) next.controlRequests[peer] = {};
-          next.controlRequests[peer][record.controlId] = record;
+          if (!isObject(next.controlRequests[prepared.peer])) next.controlRequests[prepared.peer] = {};
+          next.controlRequests[prepared.peer][prepared.record.controlId] = prepared.record;
         });
-        return clone(data.controlRequests[peer][record.controlId]);
+        return clone(data.controlRequests[prepared.peer][prepared.record.controlId]);
+      },
+      // Atomic pending requested record + durable journal entry write, replacing
+      // an older superseded control journal entry in the same verified sync.
+      saveRequestedControlWithJournal(recordRaw, journalEntry, replaceJournalId = null) {
+        const prepared = prepareRequestedRecord(recordRaw);
+        const journal = prepareJournalEntry(journalEntry);
+        const replaceId = typeof replaceJournalId === "string" && replaceJournalId
+          ? replaceJournalId : null;
+        mutate(next => {
+          if (replaceId) {
+            ackJournalIds(next, [replaceId], { kind: "control-set", peer: prepared.peer });
+          }
+          appendJournalTo(next, journal);
+          if (!isObject(next.controlRequests)) next.controlRequests = {};
+          if (!isObject(next.controlRequests[prepared.peer])) next.controlRequests[prepared.peer] = {};
+          next.controlRequests[prepared.peer][prepared.record.controlId] = prepared.record;
+        });
+        return clone(data.controlRequests[prepared.peer][prepared.record.controlId]);
+      },
+      // Atomic control confirmation: acknowledge the durable journal entry,
+      // update the requested record and append history in one verified sync.
+      completeRequestedControl(requestId, peerRaw, recordRaw, historyEntry) {
+        const peer = validMember(peerRaw);
+        const requestKey = typeof requestId === "string" || typeof requestId === "number"
+          ? String(requestId) : "";
+        if (!peer || !requestKey) {
+          throw new TypeError("A completed control request needs a valid request id and peer.");
+        }
+        let prepared = null;
+        if (recordRaw != null) {
+          prepared = prepareRequestedRecord(recordRaw);
+          if (prepared.peer !== peer) {
+            throw new TypeError("A requested control must belong to the addressed Puppet account.");
+          }
+        }
+        const history = historyEntry == null ? null : prepareHistoryEntry(historyEntry);
+        const rawJournalId = "ctrl-" + requestKey;
+        const journalId = rawJournalId.length <= 160 ? rawJournalId : null;
+        let journalAcked = false;
+        let recordSaved = false;
+        let historySaved = false;
+        mutate(next => {
+          if (journalId) {
+            journalAcked = ackJournalIds(next, [journalId], { kind: "control-set", peer });
+          }
+          if (prepared) {
+            if (!isObject(next.controlRequests)) next.controlRequests = {};
+            if (!isObject(next.controlRequests[prepared.peer])) next.controlRequests[prepared.peer] = {};
+            next.controlRequests[prepared.peer][prepared.record.controlId] = prepared.record;
+            recordSaved = true;
+          }
+          if (history) historySaved = appendHistoryTo(next, history);
+        });
+        return { journalAcked, recordSaved, historySaved };
       },
       removeRequestedControl(puppetRaw, controlIdRaw) {
         const peer = validMember(puppetRaw);
@@ -1164,13 +1306,9 @@
       },
       getControlHistory: () => clone(data.controlHistory || []),
       appendControlHistory(entry) {
-        if (!validControlHistoryEntry(entry)) {
-          throw new TypeError("Control history entry has an invalid shape.");
-        }
-        if ((data.controlHistory || []).some(item => item.id === entry.id)) return true;
-        mutate(next => {
-          next.controlHistory = [...(next.controlHistory || []), clone(entry)].slice(-MAX_CONTROL_HISTORY);
-        });
+        const history = prepareHistoryEntry(entry);
+        if ((data.controlHistory || []).some(item => item && item.id === history.id)) return true;
+        mutate(next => { appendHistoryTo(next, history); });
         return true;
       },
       getActivityLog: () => clone(data.activityLog || []),
@@ -1197,41 +1335,15 @@
         return schedule;
       },
       appendJournal(entry) {
-        if (!validJournalEntry(entry)) {
-          throw new TypeError("A durable relationship event needs a valid id, kind and peer.");
-        }
-        let changed = false;
-        mutate(next => {
-          if (!Array.isArray(next.journal)) next.journal = [];
-          if (!Array.isArray(next.journalAcked)) next.journalAcked = [];
-          const id = String(entry.id);
-          // Already pending or already acknowledged: replay is idempotent.
-          if (next.journal.some(item => item.id === id) ||
-              next.journalAcked.includes(id)) return;
-          if (next.journal.length >= MAX_JOURNAL_ENTRIES_HARD) {
-            throw new RangeError("The durable relationship journal is full; no unacknowledged event was deleted.");
-          }
-          next.journal.push(clone(entry));
-          changed = true;
-        });
+        const journal = prepareJournalEntry(entry);
+        mutate(next => { appendJournalTo(next, journal); });
         return true;
       },
       ackJournal(ids) {
         const remove = new Set((Array.isArray(ids) ? ids : [ids]).map(String));
         if (!remove.size) return false;
         let removed = false;
-        mutate(next => {
-          const before = Array.isArray(next.journal) ? next.journal.length : 0;
-          next.journal = (next.journal || []).filter(item => !remove.has(String(item.id)));
-          removed = next.journal.length !== before;
-          if (removed) {
-            const acked = Array.isArray(next.journalAcked) ? next.journalAcked : [];
-            for (const id of remove) {
-              if (!acked.includes(id)) acked.push(id);
-            }
-            next.journalAcked = acked.slice(-MAX_ACKNOWLEDGED_IDS);
-          }
-        });
+        mutate(next => { removed = ackJournalIds(next, ids); });
         return removed;
       },
       getJournalHealth() {

@@ -754,9 +754,6 @@
           lastError: null,
           operationId: requestId
         });
-        // Persist the requested revision before any network attempt. A UI
-        // change is never treated as saved merely because it was clicked.
-        store.saveRequestedControl(requestedRecord);
         packet.controlId = spec.controlId;
         packet.controlRevision = revision;
         packet.operationId = requestId;
@@ -766,28 +763,68 @@
         // monotonic and the stale request can never win on the Puppet.
         const key = targetId + ":" + spec.controlId;
         const previousId = lastControlRequests.get(key);
-        if (previousId && previousId !== requestId) {
-          const old = pending.get(previousId);
-          if (old) {
-            if (old.timer) clearTimeout(old.timer);
-            pending.delete(previousId);
+        const journalId = "ctrl-" + requestId;
+        const supersedeId = previousId && previousId !== requestId ? previousId : null;
+        // When the store and session support the bundled persistence path, the
+        // pending requested record and its durable journal entry commit in ONE
+        // verified ExtensionSettings write (replacing an older journal entry in
+        // the same write). Otherwise keep the two-step compatibility path.
+        const bundled = typeof store.saveRequestedControlWithJournal === "function" &&
+          !!session && typeof session.controlCommandQueued === "function" &&
+          /^[A-Za-z0-9._:-]{1,180}$/.test(requestId) &&
+          journalId.length <= 160 && /^[1-9][0-9]*$/.test(targetId);
+        if (bundled) {
+          const journalEntry = {
+            id: journalId,
+            kind: "control-set",
+            peer: targetId,
+            createdAt: Date.now(),
+            payload: { ...cloneData(packet), kind: "command", to: targetId }
+          };
+          // Persist the requested revision before any network attempt. A UI
+          // change is never treated as saved merely because it was clicked.
+          store.saveRequestedControlWithJournal(
+            requestedRecord,
+            journalEntry,
+            supersedeId ? "ctrl-" + supersedeId : null
+          );
+          if (supersedeId) {
+            const old = pending.get(supersedeId);
+            if (old) {
+              if (old.timer) clearTimeout(old.timer);
+              pending.delete(supersedeId);
+            }
           }
-          try { session?.cancelControlCommand?.(previousId, targetId); } catch {}
-        }
-        lastControlRequests.set(key, requestId);
-
-        if (session && typeof session.queueControlCommand === "function") {
-          const queuedId = session.queueControlCommand({ requestId, puppetId: targetId, packet });
-          if (!queuedId) {
-            try {
-              store.saveRequestedControl({
-                ...requestedRecord, status: "failed", applied: false,
-                lastError: "The control change could not be queued durably."
-              });
-            } catch {}
-            throw new Error("The control change could not be queued durably.");
-          }
+          lastControlRequests.set(key, requestId);
+          try { session.controlCommandQueued(requestId, supersedeId); } catch {}
           queued = true;
+        } else {
+          // Persist the requested revision before any network attempt. A UI
+          // change is never treated as saved merely because it was clicked.
+          store.saveRequestedControl(requestedRecord);
+          if (supersedeId) {
+            const old = pending.get(supersedeId);
+            if (old) {
+              if (old.timer) clearTimeout(old.timer);
+              pending.delete(supersedeId);
+            }
+            try { session?.cancelControlCommand?.(supersedeId, targetId); } catch {}
+          }
+          lastControlRequests.set(key, requestId);
+
+          if (session && typeof session.queueControlCommand === "function") {
+            const queuedId = session.queueControlCommand({ requestId, puppetId: targetId, packet });
+            if (!queuedId) {
+              try {
+                store.saveRequestedControl({
+                  ...requestedRecord, status: "failed", applied: false,
+                  lastError: "The control change could not be queued durably."
+                });
+              } catch {}
+              throw new Error("The control change could not be queued durably.");
+            }
+            queued = true;
+          }
         }
       }
 
@@ -872,13 +909,32 @@
 
     function requestedControlCompleted(request, sender, packet) {
       const session = ROOT.PuppetBondSession;
-      try { session?.acknowledgeControlCommand?.(request.requestId, sender); } catch {}
       const store = activeAccountStore();
-      if (!store || !Controls || !request.controlId) return;
+      // When storage and session support the bundled confirmation write, the
+      // journal acknowledgement, confirmed requested record and response history
+      // commit in ONE verified ExtensionSettings write. Otherwise keep the
+      // existing three-step compatibility path.
+      const completionId = String(request.requestId || "");
+      const bundled = !!store &&
+        typeof store.completeRequestedControl === "function" &&
+        !!session && typeof session.controlCommandCompleted === "function" &&
+        /^[A-Za-z0-9._:-]{1,180}$/.test(completionId) &&
+        ("ctrl-" + completionId).length <= 160;
+      const legacyAck = () => {
+        try { session?.acknowledgeControlCommand?.(request.requestId, sender); } catch {}
+      };
+      if (!bundled) legacyAck();
+      if (!store || !Controls || !request.controlId) {
+        if (bundled) legacyAck();
+        return;
+      }
       const current = store.getRequestedControl(sender, request.controlId);
       // A stale response must not overwrite a newer requested revision.
       if (!current || current.revision !== request.controlRevision ||
-          current.operationId !== request.requestId) return;
+          current.operationId !== request.requestId) {
+        if (bundled) legacyAck();
+        return;
+      }
       const ok = packet.status === "ok";
       const nowMs = Date.now();
       const next = {
@@ -888,22 +944,35 @@
         appliedAt: ok && current.enabled === true ? nowMs : null,
         lastError: ok ? null : String(packet.error?.message || packet.status || "The Puppet rejected the change.").slice(0, 240)
       };
+      const historyEntry = {
+        id: "ch-resp-" + String(request.requestId).slice(0, 180),
+        ts: nowMs,
+        controlId: current.controlId,
+        puppet: sender,
+        puppeteer: puppeteerId,
+        relationshipId: current.relationshipId,
+        revision: current.revision,
+        enabled: current.enabled,
+        action: current.enabled ? "set" : "clear",
+        status: next.status,
+        operationId: current.operationId
+      };
+      if (bundled) {
+        try {
+          store.completeRequestedControl(request.requestId, sender, next, historyEntry);
+          try { session.controlCommandCompleted(request.requestId); } catch {}
+        } catch (error) {
+          console.warn("[Puppet Client] Could not record control result.", error);
+          // Fail-safe: if the atomic write failed, acknowledge the durable
+          // journal through the legacy path so it is not retried forever.
+          legacyAck();
+        }
+        return;
+      }
       try { store.saveRequestedControl(next); }
       catch (error) { console.warn("[Puppet Client] Could not record control result.", error); }
       try {
-        store.appendControlHistory({
-          id: "ch-resp-" + String(request.requestId).slice(0, 180),
-          ts: nowMs,
-          controlId: current.controlId,
-          puppet: sender,
-          puppeteer: puppeteerId,
-          relationshipId: current.relationshipId,
-          revision: current.revision,
-          enabled: current.enabled,
-          action: current.enabled ? "set" : "clear",
-          status: next.status,
-          operationId: current.operationId
-        });
+        store.appendControlHistory(historyEntry);
       } catch (error) {
         console.warn("[Puppet Client] Could not record control response history.", error);
       }

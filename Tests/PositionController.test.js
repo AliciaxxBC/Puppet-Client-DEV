@@ -308,10 +308,10 @@ function createEnv(options = {}) {
   const persistFailure = { active: false };
   const store = new Proxy({}, {
     get(target, prop) {
-      if (prop === "saveImposedControl") {
+      if (prop === "saveImposedControl" || prop === "saveImposedControlWithHistory") {
         return (record, ...rest) => {
           if (persistFailure.active) throw new Error("disk full");
-          return rawStore.saveImposedControl(record, ...rest);
+          return rawStore[prop](record, ...rest);
         };
       }
       const value = rawStore[prop];

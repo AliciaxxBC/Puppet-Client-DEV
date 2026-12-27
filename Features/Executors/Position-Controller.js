@@ -392,6 +392,33 @@
         return lowerAvailability(state.lowerPose);
       }
 
+      // Derive the current-state availability from the single availability map
+      // already built for a snapshot instead of repeating the same pose checks.
+      // Entries come from the same upper/lower/allFours helpers as
+      // stateAvailability (upper first for individual poses); a missing entry
+      // falls back to a fresh check so the result still fails closed.
+      function stateAvailabilityFromMap(map, stateOrInput) {
+        const state = SHARED.resolveState(stateOrInput);
+        if (!state || !map) return stateAvailability(stateOrInput);
+        if (state.fullPose) {
+          const entry = map.full ? map.full[state.fullPose] : null;
+          if (!entry) return stateAvailability(state);
+          return entry.available
+            ? { available: true, code: null, message: null }
+            : { available: false, code: entry.code, message: entry.message };
+        }
+        const upper = map.upper ? map.upper[state.upperPose] : null;
+        if (!upper) return stateAvailability(state);
+        if (!upper.available) {
+          return { available: false, code: upper.code, message: upper.message };
+        }
+        const lower = map.lower ? map.lower[state.lowerPose] : null;
+        if (!lower) return stateAvailability(state);
+        return lower.available
+          ? { available: true, code: null, message: null }
+          : { available: false, code: lower.code, message: lower.message };
+      }
+
       function availabilityEntry(check) {
         return check.available
           ? { available: true }
@@ -502,7 +529,7 @@
         }
         const currentAvailability = mappingIssue
           ? { available: false, ...mappingIssue }
-          : stateAvailability(isLocked ? lockedState : displayState);
+          : stateAvailabilityFromMap(availability, isLocked ? lockedState : displayState);
         const available = currentAvailability.available === true;
         return {
           controlId: CONTROL_ID,
@@ -521,7 +548,7 @@
               : (!available ? { code: currentAvailability.code, message: currentAvailability.message } : null)),
           pose: {
             active: activePoseList(),
-            mapping: clone(effectiveMapping())
+            mapping: clone(rawMapping)
           },
           availability,
           capabilities: caps,
@@ -679,7 +706,8 @@
       // for changed mappings; this executor adds one chat-room pose sync and
       // never calls CharacterRefresh or CharacterLoadCanvas itself. Throws on
       // failure after restoring the previous pose when the mapping changed.
-      function applyTarget(target) {
+      function applyTarget(target, applyOptions) {
+        const availabilityValidated = !!(applyOptions && applyOptions.availabilityValidated === true);
         const state = SHARED.resolveState(target);
         if (!state) {
           throw failError("UNSUPPORTED_POSITION", "This position is not supported.");
@@ -704,12 +732,15 @@
         const savedInternal = internalApply;
         internalApply = true;
         try {
-          const checked = stateAvailability(state);
-          if (!checked.available) throw failError(checked.code, checked.message);
-          if (SHARED.matchesTarget(effectiveMapping(), state)) {
+          if (!availabilityValidated) {
+            const checked = stateAvailability(state);
+            if (!checked.available) throw failError(checked.code, checked.message);
+          }
+          const liveMapping = effectiveMapping();
+          if (SHARED.matchesTarget(liveMapping, state)) {
             return { applied: false, previousActive };
           }
-          const plan = TRANSITION.planSet(effectiveMapping(), state);
+          const plan = TRANSITION.planSet(liveMapping, state);
           if (!plan || !Array.isArray(plan.calls)) {
             throw failError("TRANSITION_PLAN_FAILED", "The position change could not be planned.");
           }
@@ -892,7 +923,7 @@
         }
         lastReconcileAt = now;
         try {
-          applyTarget(state);
+          applyTarget(state, { availabilityValidated: true });
           lastReconcileFailure = null;
           setRuntimeState("active", null, true);
         } catch (error) {
@@ -1229,7 +1260,9 @@
             return snapshot();
           }
           try {
-            if (!SHARED.matchesTarget(effectiveMapping(), target)) applyTarget(target);
+            if (!SHARED.matchesTarget(effectiveMapping(), target)) {
+              applyTarget(target, { availabilityValidated: true });
+            }
           } catch (error) {
             const code = error && error.code ? error.code : "RESTORE_FAILED";
             const message = errorMessage(error);
@@ -1349,7 +1382,7 @@
         }
 
         try {
-          applyTarget(desiredState);
+          applyTarget(desiredState, { availabilityValidated: true });
         } catch (error) {
           const code = error && error.code ? error.code : "APPLY_FAILED";
           const message = errorMessage(error);
