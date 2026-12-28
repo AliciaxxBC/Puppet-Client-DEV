@@ -42,26 +42,26 @@
   const rawMax = Number(SHARED.MAX_CM);
   const rawStep = Number(SHARED.STEP_CM);
   const MIN_CM = Number.isFinite(rawMin) ? rawMin : -150;
-  const MAX_CM = Number.isFinite(rawMax) ? rawMax : 40;
+  const MAX_CM = Number.isFinite(rawMax) ? rawMax : 80;
   const STEP_CM = Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 10;
   const DEBOUNCE_MS = 120;
   const TITLE = "Puppet Size";
-  const DESCRIPTION = "Adjust the Puppet's visual size independently of their normal height.";
+  const DESCRIPTION = "Adjust the Puppet's size through synchronized appearance height, independently of their normal height.";
   const KEYWORDS = [
     "size", "height", "tall", "short", "shrink", "grow", "scale",
-    "visual", "appearance", "lock", "height lock"
+    "appearance", "synchronized", "lock", "height lock"
   ];
   const SNAPSHOT_KEYS = [
     "nativeHeightRatio", "nativeHeightAsset", "nativeHeightCm", "nativeHeightExact",
     "targetRatio", "effectiveRatio", "effectiveHeightCm", "effectiveScale",
-    "forceFullHeight", "hookActive", "supported", "clamped", "echoAvailable",
-    "applicationStatus"
+    "forceFullHeight", "hookActive", "supported", "clamped", "assetName",
+    "assetsAvailable", "applicationStatus"
   ];
   const OPTIONAL_SNAPSHOT_KEYS = [
-    "echoAvailable", "echoSupported", "echoCompatible", "echoReason", "echoMode",
-    "available", "availability", "availabilityMessage", "echoMessage", "echoVersion",
-    "applied", "appliedAdjustmentCm", "appliedHeightCm", "applicationStatus",
-    "lastApplicationError", "synchronised", "pending", "syncStatus", "provider"
+    "assetsReason", "assetsMode", "localItem",
+    "applied", "appliedRatio", "appliedAdjustmentCm", "appliedHeightCm",
+    "applicationStatus", "lastApplicationError", "synchronised", "pending",
+    "clampedAtMax", "clampedAtMin"
   ];
   const KEYBOARD_KEYS = new Set([
     "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"
@@ -82,7 +82,7 @@
     for (const key of SNAPSHOT_KEYS) {
       if (Object.prototype.hasOwnProperty.call(value, key)) return true;
     }
-    if (Array.isArray(value.echoFeatures) || Array.isArray(value.capabilities)) return true;
+    if (Array.isArray(value.capabilities)) return true;
     return false;
   }
 
@@ -93,25 +93,18 @@
     for (const key of OPTIONAL_SNAPSHOT_KEYS) {
       if (Object.prototype.hasOwnProperty.call(raw, key)) snap[key] = raw[key];
     }
-    if (Array.isArray(raw.echoFeatures)) snap.echoFeatures = raw.echoFeatures.slice();
     if (Array.isArray(raw.capabilities)) snap.capabilities = raw.capabilities.slice();
     return snap;
   }
 
   function snapshotAvailability(snap) {
     if (!snap || typeof snap !== "object") return { unavailable: false, message: "" };
-    const message = typeof snap.availabilityMessage === "string" && snap.availabilityMessage.trim()
-      ? snap.availabilityMessage.trim()
-      : (typeof snap.echoReason === "string" && snap.echoReason.trim()
-        ? snap.echoReason.trim()
-        : (typeof snap.echoMessage === "string" && snap.echoMessage.trim() ? snap.echoMessage.trim() : ""));
-    if (snap.echoAvailable === false || snap.echoSupported === false ||
-        snap.echoCompatible === false || snap.available === false ||
-        snap.availability === "unavailable" || snap.availability === "incompatible" ||
-        snap.applicationStatus === "unavailable") {
+    const message = typeof snap.assetsReason === "string" && snap.assetsReason.trim()
+      ? snap.assetsReason.trim() : "";
+    if (snap.assetsAvailable === false || snap.applicationStatus === "unavailable") {
       return {
         unavailable: true,
-        message: message || "Echo Clothing Ext is unavailable on the Puppet."
+        message: message || "Puppet Size height assets are unavailable on the Puppet."
       };
     }
     if (snap.supported === false) {
@@ -286,6 +279,7 @@
           .pc-puppet-size .ps-height-label{font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;line-height:1.3;color:var(--pc-text-3)}
           .pc-puppet-size .ps-height-value{font-size:19px;font-weight:800;letter-spacing:-.02em;line-height:1.15;color:var(--pc-text);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
           .pc-puppet-size .ps-height--effective .ps-height-value{color:var(--pc-accent-soft);text-shadow:0 0 18px rgba(var(--pc-accent-rgb),.22)}
+          .pc-puppet-size .ps-height-state{min-height:12px;font-size:10px;font-weight:600;line-height:1.25;color:var(--pc-text-2);overflow-wrap:anywhere}
           .pc-puppet-size .ps-baseline,.pc-puppet-size .ps-limit{margin:0;font-size:10.5px;line-height:1.4;color:var(--pc-text-2);overflow-wrap:anywhere}
           .pc-puppet-size .ps-limit{padding:6px 9px;border:1px solid var(--pc-border-accent);border-radius:var(--pc-radius-sm);background:var(--pc-well-bg)}
           .pc-puppet-size .ps-baseline{padding-left:8px;border-left:2px solid var(--pc-border-strong)}
@@ -364,11 +358,13 @@
       const effectiveTile = UI.make("div", "ps-height ps-height--effective");
       const effectiveLabel = UI.make("span", "ps-height-label", "Effective Height");
       try {
-        effectiveLabel.title = "Rendered BC height after the Echo adjustment (native scale: 0.01 ratio = 2 cm).";
+        effectiveLabel.title = "Effective height preview or applied/rendered BC height (native scale: 0.01 ratio = 2 cm).";
       } catch (_) {}
       const effectiveValue = UI.make("strong", "ps-height-value", "Waiting for Puppet…");
       setAttr(effectiveValue, "data-pc-size-effective", "");
-      appendTo(effectiveTile, effectiveLabel, effectiveValue);
+      const effectiveState = UI.make("span", "ps-height-state", "");
+      setAttr(effectiveState, "data-pc-size-effective-state", "");
+      appendTo(effectiveTile, effectiveLabel, effectiveValue, effectiveState);
       appendTo(heights, nativeTile, effectiveTile);
 
       const baselineNote = UI.make("p", "ps-baseline", "Full height is forced; effective is measured from the forced baseline.");
@@ -562,8 +558,22 @@
           try { lockToggle.setDisabled(offline === true); } catch (_) {}
         }
         if (resetButton) {
-          resetButton.disabled = offline || (state.adjustmentCm === 0 && state.lockEnabled !== true);
+          // Reset must stay available while assets/APIs are unavailable if a
+          // selection or a recognized PC item may still be present: clear()
+          // can remove only Puppet Client's own group item without assets.
+          const snapshotNeedsCleanup = !!(snapshot &&
+            (snapshot.applied === true || snapshot.localItem != null ||
+              snapshot.adjustmentCm !== 0 || snapshot.lockEnabled === true));
+          const atDefaults = state.adjustmentCm === 0 && state.lockEnabled !== true;
+          const needsCleanup = !atDefaults || (snapshotNeedsCleanup && pendingRequest == null);
+          resetButton.disabled = !selectedId || !selectedBonded || !needsCleanup;
         }
+      }
+
+      function setEffectiveHint(text) {
+        try { effectiveLabel.title = text; } catch (_) {}
+        try { effectiveValue.title = text; } catch (_) {}
+        try { effectiveState.title = text; } catch (_) {}
       }
 
       function paintHeights() {
@@ -571,6 +581,7 @@
         if (avail.unavailable) {
           setText(nativeValue, "Unavailable");
           setText(effectiveValue, "Not applied");
+          setText(effectiveState, "");
           if (effectiveTile) effectiveTile.className = "ps-height ps-height--effective";
           setHidden(baselineNote, true);
           setHidden(limitNote, true);
@@ -580,6 +591,7 @@
         if (!snapshot) {
           setText(nativeValue, "Waiting for Puppet…");
           setText(effectiveValue, "Waiting for Puppet…");
+          setText(effectiveState, "");
           if (effectiveTile) effectiveTile.className = "ps-height ps-height--effective";
           setHidden(baselineNote, true);
           setHidden(limitNote, true);
@@ -594,44 +606,95 @@
           : "Not recognised";
         setText(nativeValue, nativeText);
 
-        // Preview the selected result from the native baseline. Clamping is
-        // always applied before display, so the effective value shown is the
-        // height BC/Echo can actually render, never an impossible number.
+        const locked = state.lockEnabled === true;
+        const baseRatio = Number.isFinite(snapshot.baseRatio)
+          ? snapshot.baseRatio
+          : (snapshot.forceFullHeight === true ? 1 : snapshot.nativeHeightRatio);
+        // The selected adjustment's clamped preview from the current native
+        // baseline. It is used while unlocked, while a change is pending, and
+        // to detect when the observed applied render differs.
         const preview = SHARED.computeSize(
           { adjustmentCm: state.adjustmentCm, lockEnabled: true },
           {
             ratio: snapshot.nativeHeightRatio,
             cm: snapshot.nativeHeightCm,
             forceFullHeight: snapshot.forceFullHeight,
-            baseRatio: snapshot.baseRatio
+            baseRatio
           }
         );
-        const locked = state.lockEnabled === true;
+        const matchesSnapshot = snapshot.adjustmentCm === state.adjustmentCm &&
+          snapshot.lockEnabled === locked;
+        const snapshotPending = snapshot.pending === true ||
+          snapshot.applicationStatus === "pending";
+        const settled = matchesSnapshot && !pendingRequest && !debounceHandle &&
+          !dragState && !snapshotPending;
+        const knownHeight = snapshot.nativeHeightCm != null || snapshot.forceFullHeight === true;
+        const ratioHeight = ratio => knownHeight ? SHARED.heightFromRatio(ratio) : null;
+        const ratioScale = ratio => baseRatio > 0 ? ratio / baseRatio : 1;
+
+        let displayRatio = preview.effectiveRatio;
+        let displayAdj = preview.effectiveAdjustmentCm;
+        let displayHeight = preview.effectiveHeightCm;
+        let displayScale = preview.effectiveScale;
+        let caption = locked ? "Applying preview" : "Preview (unlocked)";
+        let hint = locked
+          ? "Preview of the requested height while the change is being applied."
+          : "Preview only — lock at this height to apply it; native height is still rendered.";
+        let limitMode = preview.clamped ? (preview.clampedAtMax ? "max" : "min") : null;
+
+        if (locked && settled) {
+          if (snapshot.applied === true && Number.isFinite(snapshot.appliedRatio)) {
+            // Use the ratio observed on the character, not the optimistic
+            // preview, so the tile reflects what BC actually renders.
+            displayRatio = snapshot.appliedRatio;
+            displayHeight = ratioHeight(displayRatio);
+            displayScale = ratioScale(displayRatio);
+            displayAdj = Number.isFinite(snapshot.appliedAdjustmentCm)
+              ? snapshot.appliedAdjustmentCm
+              : Math.round((displayRatio - baseRatio) / SHARED.RATIO_PER_CM);
+            caption = "Applied";
+            hint = "Current rendered BC height from the applied height ratio (native scale: 0.01 ratio = 2 cm).";
+            if (Math.abs(displayRatio - preview.targetRatio) > 0.000001) {
+              limitMode = "differs";
+            } else {
+              limitMode = preview.clamped ? (preview.clampedAtMax ? "max" : "min") : null;
+            }
+          } else if (snapshot.applied !== true) {
+            // Locked but not applied: BC still renders the native baseline.
+            displayRatio = baseRatio;
+            displayHeight = ratioHeight(baseRatio);
+            displayScale = ratioScale(baseRatio);
+            displayAdj = 0;
+            caption = "Not applied";
+            hint = "Selected height is not applied; showing the current rendered height.";
+            limitMode = null;
+          }
+        }
 
         if (effectiveTile) {
           effectiveTile.className = "ps-height ps-height--effective" +
             (locked ? " ps-height--active" : "");
         }
+        setText(effectiveState, caption);
+        setEffectiveHint(hint);
 
-        if (preview.effectiveHeightCm != null) {
-          setText(effectiveValue, SHARED.formatHeight(preview.effectiveHeightCm));
+        if (displayHeight != null) {
+          setText(effectiveValue, SHARED.formatHeight(displayHeight));
         } else {
-          setText(effectiveValue, SHARED.formatScale(preview.effectiveScale) + " of normal visual size");
+          setText(effectiveValue, SHARED.formatScale(displayScale) + " of normal visual size");
         }
 
         setHidden(baselineNote, snapshot.forceFullHeight !== true);
 
-        if (preview.echoClamped || preview.clamped) {
+        if (limitMode) {
           const requested = SHARED.formatAdjustment(state.adjustmentCm);
-          const effective = SHARED.formatAdjustment(preview.effectiveAdjustmentCm);
-          if (preview.echoClamped) {
-            const limit = preview.representableAdjustmentCm < 0 ? "\u221240 cm" : "+40 cm";
-            setText(limitNote, "Echo supports \u221240 to +40 cm \u2014 applied at " + limit +
-              " (" + effective + " of " + requested + " selected).");
-          } else if (preview.clampedAtMax) {
+          const effective = SHARED.formatAdjustment(displayAdj);
+          if (limitMode === "max") {
             setText(limitNote, "Render limit reached \u2014 effective " + effective + " of " + requested + " selected.");
+          } else if (limitMode === "differs") {
+            setText(limitNote, "Applied height differs from preview \u2014 effective " + effective + " of " + requested + " selected.");
           } else {
-            setText(limitNote, "Smallest rendered size is 15% of normal \u2014 effective " + effective + " of " + requested + " selected.");
+            setText(limitNote, "Minimum render ratio 0.15 reached \u2014 effective " + effective + " of " + requested + " selected.");
           }
           setHidden(limitNote, false);
         } else {
@@ -894,15 +957,16 @@
         setStatus(baseStatusText(), "neutral");
       }
 
-      function sendState() {
+      function sendState(options) {
         if (destroyed) return false;
+        const force = !!(options && options.force === true);
         const p = typeof ctx.getSelectedParticipant === "function" ? ctx.getSelectedParticipant() : null;
         if (!p || p.bonded !== true) {
           refreshStatusForConnection();
           return false;
         }
         const avail = currentAvailability();
-        if (avail.unavailable) {
+        if (avail.unavailable && !force) {
           refreshStatusForConnection();
           return false;
         }
@@ -960,8 +1024,8 @@
         if (destroyed || !selectedId || !selectedBonded) return;
         if (snapshot && !isUnavailable()) return;
         // One get per selection/connection/open, including when the presence
-        // snapshot reports Echo unavailable: this is the only way a late Echo
-        // load can become visible. getRequestedFor prevents tight retries.
+        // snapshot reports assets unavailable: this is the only way a late
+        // registration can become visible. getRequestedFor prevents tight retries.
         const transitionKey = String(selectedId) + "|bonded";
         if (getRequestedFor === transitionKey) return;
         getRequestedFor = transitionKey;
@@ -1221,7 +1285,7 @@
         flushSliderCommit(value);
       }
 
-      function commitImmediate(next) {
+      function commitImmediate(next, options) {
         if (destroyed) return;
         const normal = SHARED.normalise(next);
         if (!normal) {
@@ -1242,7 +1306,8 @@
           return;
         }
         setStatus(applyingStatusText(), "pending");
-        if (!sendState()) refreshStatusForConnection();
+        if (!sendState(options)) refreshStatusForConnection();
+        else paintDisabled();
       }
 
       function handleLockChange(checked) {
@@ -1259,9 +1324,12 @@
 
       function resetSize() {
         if (destroyed) return;
-        if (isUnavailable()) { syncUI(); return; }
+        // Reset is a safe cleanup path even when assets/APIs are unavailable:
+        // it sends defaults so the Puppet can remove a recognized PC item and
+        // turn the lock off.
         cancelDrag();
-        commitImmediate(SHARED.defaults());
+        clearDebounce();
+        commitImmediate(SHARED.defaults(), { force: true });
       }
 
       // ---- Loading, subscriptions and lifecycle ----------------------------

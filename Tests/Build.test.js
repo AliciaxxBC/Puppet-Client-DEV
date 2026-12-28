@@ -163,8 +163,8 @@ const EXPECTED_CATALOGUE = [
   {
     id: "puppet-size",
     title: "Puppet Size",
-    description: "Adjust the Puppet's visual size independently of their normal height.",
-    keywords: ["size", "height", "tall", "short", "shrink", "grow", "scale", "visual", "appearance", "lock", "height lock"]
+    description: "Adjust the Puppet's size through synchronized appearance height, independently of their normal height.",
+    keywords: ["size", "height", "tall", "short", "shrink", "grow", "scale", "appearance", "synchronized", "lock", "height lock"]
   }
 ];
 

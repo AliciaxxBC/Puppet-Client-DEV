@@ -1,10 +1,12 @@
 /* Puppet Client Puppet Size executor.
  * Registers the puppetSize.set / clear / get commands, applies the size state
- * through the Bondage Club adapter and publishes one canonical snapshot with
- * native baseline, requested adjustment, preview effective size, applied
- * appearance state and Echo availability. Persistence uses the generic
- * Puppet-Core imposed control record; no extra network messages, timers or
- * polling are created here.
+ * through the Bondage Club custom-height-appearance adapter and publishes one
+ * canonical snapshot with native baseline, selected adjustment, preview
+ * effective size, actually applied appearance state and custom asset/API
+ * availability. Locked values wear one Puppet Client height asset (including
+ * zero); unlocking removes only Puppet Client's own group item while keeping
+ * the selected adjustment. Persistence uses the generic Puppet-Core imposed
+ * control record; no extra network messages, timers or polling are created.
  */
 (() => {
   "use strict";
@@ -20,10 +22,13 @@
   }
   if (!SHARED ||
       typeof SHARED.defaults !== "function" ||
+      typeof SHARED.sanitise !== "function" ||
       typeof SHARED.normalise !== "function" ||
       typeof SHARED.nativeFromAsset !== "function" ||
       typeof SHARED.computeSize !== "function" ||
       typeof SHARED.heightFromRatio !== "function" ||
+      !Number.isFinite(SHARED.MIN_CM) ||
+      !Number.isFinite(SHARED.MAX_CM) ||
       !SHARED.COMMANDS) {
     console.error("[Puppet Client Puppet Size] Shared model is unavailable.");
     return;
@@ -90,13 +95,15 @@
           baseRatio: bc.baseRatio
         });
         const bcSupported = bc.supported === true;
-        const echoAvailable = bc.echoAvailable === true;
-        const echoReason = typeof bc.echoReason === "string" && bc.echoReason.trim()
-          ? bc.echoReason.trim().slice(0, 240) : null;
-        const echoMode = typeof bc.echoMode === "string" && bc.echoMode.trim()
-          ? bc.echoMode.trim().slice(0, 64) : null;
-        const supported = bcSupported && echoAvailable;
+        const assetsAvailable = bc.assetsAvailable === true;
+        const assetsReason = typeof bc.assetsReason === "string" && bc.assetsReason.trim()
+          ? bc.assetsReason.trim().slice(0, 240) : null;
+        const assetsMode = typeof bc.assetsMode === "string" && bc.assetsMode.trim()
+          ? bc.assetsMode.trim().slice(0, 64) : null;
+        const supported = bcSupported && assetsAvailable;
         const hookActive = bc.hookActive === true;
+        const localItem = typeof bc.localItem === "string" && bc.localItem.trim()
+          ? bc.localItem.trim() : null;
 
         const fallbackAppliedRatio = size.baseRatio;
         const appliedRatio = (() => {
@@ -106,9 +113,9 @@
         const rawAppliedAdjustment = finiteNumber(bc.appliedAdjustmentCm, null);
         const appliedAdjustmentCm = rawAppliedAdjustment === null
           ? 0
-          : clamp(Math.round(rawAppliedAdjustment), SHARED.MIN_ECHO_CM, SHARED.MAX_ECHO_CM);
+          : clamp(Math.round(rawAppliedAdjustment), SHARED.MIN_CM, SHARED.MAX_CM);
         const appliedHeightCm = SHARED.heightFromRatio(appliedRatio);
-        const applied = bc.applied === true;
+        const applied = supported && bc.applied === true;
         const synchronised = applied && bc.synchronised === true;
 
         let applicationStatus = "idle";
@@ -120,6 +127,7 @@
         return {
           adjustmentCm: state.adjustmentCm,
           lockEnabled: state.lockEnabled,
+          assetName: size.assetName || null,
           nativeHeightCm: native.cm,
           nativeHeightRatio: native.ratio,
           nativeHeightAsset: native.assetName,
@@ -131,8 +139,6 @@
           effectiveAdjustmentCm: size.effectiveAdjustmentCm,
           effectiveHeightCm: size.effectiveHeightCm,
           effectiveScale: size.effectiveScale,
-          representableAdjustmentCm: size.representableAdjustmentCm,
-          echoClamped: size.echoClamped,
           clamped: size.clamped,
           clampedAtMax: size.clampedAtMax,
           clampedAtMin: size.clampedAtMin,
@@ -144,11 +150,12 @@
           appliedHeightCm,
           pending,
           applicationStatus,
-          echoAvailable,
-          echoReason,
-          echoMode,
+          assetsAvailable,
+          assetsReason,
+          assetsMode,
           synchronised,
-          lastApplicationError
+          lastApplicationError,
+          localItem
         };
       }
 
@@ -162,7 +169,7 @@
         const force = !!(options && options.force === true);
         if (!force && sameState(state, candidate) && sameState(lastAppliedState, candidate)) {
           const existing = snapshot();
-          if (!candidate.lockEnabled || existing.applied === true || existing.echoAvailable !== true) {
+          if (!candidate.lockEnabled || existing.applied === true || existing.assetsAvailable !== true) {
             lastApplicationError = null;
             return existing;
           }
@@ -283,13 +290,14 @@
 
         unregisterCommands.push(Puppet.registerCommand(SHARED.COMMANDS.get, () => {
           if (closed) throw new Error("Puppet Size is unavailable.");
-          // Lazy, event-driven reconciliation: if Echo was still loading at
-          // startup, the next explicit get (for example when the panel opens)
-          // arms the receiver hook and applies a locked selection once. No
-          // polling; an unlocked receiver also gets its render hook here.
+          // Lazy, event-driven reconciliation: if Bondage Club assets were
+          // still loading at startup, the next explicit get (for example when
+          // the panel opens) arms the receiver hook and retries a locked
+          // selection once. No polling; an unlocked receiver also gets its
+          // render hook here.
           try {
             const before = controller.snapshot();
-            if (before && before.echoAvailable === true) {
+            if (before && before.assetsAvailable === true) {
               const needsLocked = state.lockEnabled === true &&
                 (before.applied !== true || before.hookActive !== true);
               const needsHook = before.hookActive !== true;
@@ -314,7 +322,8 @@
         }
 
         // Fresh runtimes start inactive; sync the helper to defaults so no
-        // hook or override can survive from an earlier lifecycle.
+        // stale Puppet Client height item, hook or override can survive from
+        // an earlier lifecycle. Core restore replays enabled locks afterward.
         applyState(SHARED.defaults(), { force: true });
         loadPersistedSelection();
       } catch (error) {

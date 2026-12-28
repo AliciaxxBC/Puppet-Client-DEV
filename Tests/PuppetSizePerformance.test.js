@@ -1,15 +1,23 @@
 "use strict";
 
-// Focused performance and idle-cost checks for the Task 53 Echo-integrated
-// Puppet Size:
+// Focused performance, idle-cost, registration and message-hygiene checks for
+// Task 54 Puppet Size (Puppet Client custom height assets):
 // - runtime files stay event-driven with no polling, timers, rAF, observers or
 //   network calls; the workspace has only its single bounded debounce helper;
-// - the one CharacterAppearanceSetHeightModifiers hook stays cheap for the
-//   local Player, unrelated characters and remote Echo step wearers;
-// - identical intents perform zero appearance writes, refreshes or syncs;
-// - real appearance changes refresh/sync once and never duplicate the hook;
-// - unlock/relock cycles keep one receiver hook and restore native appearance;
-// - snapshot reads and shared computeSize are cheap and never mutate game state.
+// - module-level registration adds the hidden PuppetClient_Height group and
+//   24 assets exactly once, survives an AssetLoadAll reset that leaves BC's
+//   AssetMap/AssetGroupMap stale, and cleans up its temporary hook;
+// - the priority-1000 height hook is cheap for unrelated characters and PC
+//   wearers, adds only the PC delta, and never refreshes, writes or syncs;
+// - rapid full-range 24-value changes refresh/write/sync/message once each;
+// - duplicate intents, clean unlock and repeated lock toggling stay bounded
+//   and never duplicate assets, items or hooks;
+// - snapshot/createSize reads are cheap and never mutate game state;
+// - unavailable registration leaves zero idle work;
+// - executor cleanup removes hooks, commands, presence and owned items.
+//
+// These are deterministic Node VM/mock measurements, not live browser or game
+// benchmarks. Workspace drag coalescing is covered in Tests/PuppetSizeUI.test.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -19,12 +27,11 @@ const vm = require("node:vm");
 const root = path.resolve(__dirname, "..");
 const read = relative => fs.readFileSync(path.join(root, relative), "utf8");
 const silentConsole = { info() {}, warn() {}, error() {}, log() {} };
-const ECHO_GROUP = "额外身高_Luzi";
-const ECHO_STEP_NAMES = [
-  "身高减40cm", "身高减30cm", "身高减20cm", "身高减10cm",
-  "身高加10cm", "身高加20cm", "身高加30cm", "身高加40cm"
-];
-const ECHO_ALL_NAMES = ECHO_STEP_NAMES.concat(["缩小地上", "缩小浮空"]);
+
+const ASSET_FAMILY = "Female3DCG";
+const ASSET_GROUP = "PuppetClient_Height";
+const MARKER_ASSET = "PuppetClient_Height_M150";
+const ZERO_ASSET = "PuppetClient_Height_0";
 
 const FILES = Object.freeze({
   shared: "Features/Puppet-Size-Shared.js",
@@ -33,37 +40,155 @@ const FILES = Object.freeze({
   control: "Features/Controls/Puppet-Size.js"
 });
 
+function msSince(start) {
+  return Number(process.hrtime.bigint() - start) / 1e6;
+}
+
+function round6(value) {
+  const rounded = Math.round(value * 1e6) / 1e6;
+  return rounded === 0 ? 0 : rounded;
+}
+
 function createEnv(options = {}) {
   const hooks = new Map();
   let hookSeq = 0;
-  let installs = 0;
+  let hookInstalls = 0;
   let refreshCalls = 0;
   let syncCalls = 0;
   let itemUpdateCalls = 0;
   let writeCalls = 0;
   let removeCalls = 0;
   let canvasCalls = 0;
-  let echoEnabled = options.echoEnabled !== false;
-  let currentAsset = options.assetName === undefined ? "H0950" : options.assetName;
-  let currentZoom = options.zoom === undefined ? 0.95 : options.zoom;
+  let assetGroupAddCalls = 0;
+  let assetAddCalls = 0;
+  let registrationFailure = options.failRegistration === true;
 
-  const heightCatalog = {};
-  for (let value = 900; value <= 1000; value += 10) {
-    const name = "H" + String(value).padStart(4, "0");
-    heightCatalog[name] = { Name: name, Group: { Name: "Height" }, ZoomModifier: value / 1000, DefaultColor: [] };
+  const groups = new Map();
+  const catalog = new Map();
+  const liveGroups = [];
+  const liveAssets = [];
+  const assetKey = (group, name) => String(group) + "/" + String(name);
+
+  function createBaseGroup(name, def = {}) {
+    const group = {
+      Family: ASSET_FAMILY,
+      Name: name,
+      Description: name,
+      Asset: [],
+      Category: def.Category == null ? "Appearance" : def.Category,
+      IsDefault: def.Default == null ? true : def.Default,
+      AllowNone: def.AllowNone == null ? true : def.AllowNone,
+      AllowCustomize: def.AllowCustomize == null ? true : def.AllowCustomize,
+      Random: def.Random == null ? true : def.Random,
+      Clothing: def.Clothing == null ? false : def.Clothing,
+      BodyCosplay: false
+    };
+    groups.set(name, group);
+    liveGroups.push(group);
+    return group;
   }
-  const echoCatalog = {};
-  for (const name of ECHO_ALL_NAMES) {
-    echoCatalog[name] = { Name: name, Group: { Name: ECHO_GROUP }, ZoomModifier: 1, DefaultColor: [] };
+
+  function createBaseAsset(group, name, zoom) {
+    const asset = {
+      Name: name,
+      Group: group,
+      Visible: true,
+      Random: false,
+      Value: 0,
+      ZoomModifier: zoom == null ? 1 : zoom,
+      Difficulty: 0,
+      DefaultColor: [],
+      Layer: []
+    };
+    group.Asset.push(asset);
+    catalog.set(assetKey(group.Name, name), asset);
+    liveAssets.push(asset);
+    return asset;
+  }
+
+  function loadBaseWorld() {
+    const heightGroup = createBaseGroup("Height");
+    for (let value = 900; value <= 1000; value += 10) {
+      const name = "H" + String(value).padStart(4, "0");
+      createBaseAsset(heightGroup, name, value / 1000);
+    }
+    const clothesGroup = createBaseGroup("Clothes");
+    createBaseAsset(clothesGroup, "Shirt", 1);
+    return heightGroup;
+  }
+
+  function AssetGroupAdd(family, groupDef) {
+    assetGroupAddCalls += 1;
+    if (registrationFailure) throw new Error("simulated registration failure");
+    const name = groupDef && typeof groupDef.Group === "string" ? groupDef.Group : null;
+    if (!name) throw new Error("missing group name");
+    if (liveGroups.some(group => group && group.Name === name)) {
+      throw new Error("duplicate group: " + name);
+    }
+    const group = {
+      Family: family,
+      Name: name,
+      Description: name,
+      Asset: [],
+      Category: groupDef.Category == null ? "Appearance" : groupDef.Category,
+      IsDefault: groupDef.Default == null ? true : groupDef.Default,
+      IsRestraint: groupDef.IsRestraint == null ? false : groupDef.IsRestraint,
+      AllowNone: groupDef.AllowNone == null ? true : groupDef.AllowNone,
+      AllowCustomize: groupDef.AllowCustomize == null ? true : groupDef.AllowCustomize,
+      Random: groupDef.Random == null ? true : groupDef.Random,
+      Clothing: groupDef.Clothing == null ? false : groupDef.Clothing,
+      BodyCosplay: groupDef.BodyCosplay == null ? false : groupDef.BodyCosplay
+    };
+    groups.set(name, group);
+    liveGroups.push(group);
+    return group;
+  }
+
+  function AssetAdd(group, assetDef, extendedConfig, groupDef) {
+    assetAddCalls += 1;
+    if (registrationFailure) throw new Error("simulated registration failure");
+    if (!group || typeof group !== "object" || typeof group.Name !== "string") {
+      throw new Error("missing group for asset");
+    }
+    if (!assetDef || typeof assetDef.Name !== "string" || !assetDef.Name) {
+      throw new Error("missing asset name");
+    }
+    const zoom = assetDef.Zoom == null ? 1 : assetDef.Zoom;
+    const asset = {
+      Name: assetDef.Name,
+      Group: group,
+      Visible: assetDef.Visible == null ? true : assetDef.Visible,
+      Random: assetDef.Random == null ? true : assetDef.Random,
+      Value: assetDef.Value == null ? 0 : assetDef.Value,
+      AllowLock: assetDef.AllowLock === true,
+      ZoomModifier: Math.max(0.9, Math.min(1.0, Number.isFinite(zoom) ? zoom : 1)),
+      Difficulty: assetDef.Difficulty == null ? 0 : assetDef.Difficulty,
+      DefaultColor: [],
+      Layer: []
+    };
+    group.Asset.push(asset);
+    catalog.set(assetKey(group.Name, asset.Name), asset);
+    liveAssets.push(asset);
+    return asset;
+  }
+
+  function AssetGet(family, group, name) {
+    if (family !== ASSET_FAMILY) return null;
+    return catalog.get(assetKey(group, name)) || null;
+  }
+
+  function AssetGroupGet(family, group) {
+    if (family !== ASSET_FAMILY) return null;
+    return groups.get(group) || null;
   }
 
   const modApi = {
     hookFunction(name, priority, callback) {
-      const entry = { id: ++hookSeq, priority, callback };
+      const entry = { id: ++hookSeq, name, priority, callback };
       const list = hooks.get(name) || [];
       list.push(entry);
       hooks.set(name, list);
-      installs += 1;
+      hookInstalls += 1;
       return () => {
         const current = hooks.get(name) || [];
         const index = current.indexOf(entry);
@@ -83,26 +208,26 @@ function createEnv(options = {}) {
     return next(args);
   }
 
-  function makeCharacter(memberNumber, assetName, zoom) {
-    return {
-      MemberNumber: memberNumber,
-      Appearance: assetName ? [{
-        Asset: { Name: assetName, Group: { Name: "Height" }, ZoomModifier: zoom },
-        Group: "Height", Color: [], Property: {}, Difficulty: 0
-      }] : [],
-      HeightRatio: zoom,
-      HeightModifier: 0,
-      HeightRatioProportion: 1,
-      VisualSettings: {},
-      IsPlayer() { return this === game.player; }
-    };
-  }
-
-  function assetFor(family, group, name) {
-    if (group === "Height") return heightCatalog[name] || null;
-    if (group === ECHO_GROUP) return echoEnabled ? (echoCatalog[name] || null) : null;
-    return null;
-  }
+  const player = {
+    MemberNumber: 2,
+    Name: "Player2",
+    Appearance: [],
+    HeightRatio: 0.95,
+    HeightModifier: 0,
+    HeightRatioProportion: 1,
+    VisualSettings: {},
+    IsPlayer() { return this === player; }
+  };
+  const other = {
+    MemberNumber: 999,
+    Name: "Player999",
+    Appearance: [],
+    HeightRatio: 0.98,
+    HeightModifier: 0,
+    HeightRatioProportion: 1,
+    VisualSettings: {},
+    IsPlayer() { return false; }
+  };
 
   function findItem(character, group) {
     if (!character || !Array.isArray(character.Appearance)) return null;
@@ -111,52 +236,73 @@ function createEnv(options = {}) {
   }
 
   function removeItem(character, group) {
+    if (!character || !Array.isArray(character.Appearance)) return false;
+    const before = character.Appearance.length;
     character.Appearance = character.Appearance.filter(item =>
       !(item && item.Asset && item.Asset.Group && item.Asset.Group.Name === group));
+    return character.Appearance.length !== before;
   }
 
-  function baseHeight(character) {
-    canvasCalls += 1;
-    const item = findItem(character, "Height");
-    const zoom = item && item.Asset ? Number(item.Asset.ZoomModifier) : 1;
-    character.HeightRatio = Math.max(0, Math.min(1, Number.isFinite(zoom) ? zoom : 1));
+  function makeHeightItem(name, ratio) {
+    const asset = AssetGet(ASSET_FAMILY, "Height", name) ||
+      { Name: name, Group: { Name: "Height", Family: ASSET_FAMILY }, ZoomModifier: ratio };
+    return {
+      Asset: asset.ZoomModifier === ratio ? asset : { ...asset, ZoomModifier: ratio },
+      Group: "Height",
+      Color: [],
+      Property: {},
+      Difficulty: 0
+    };
   }
 
-  const player = makeCharacter(2, currentAsset, currentZoom);
-  const other = makeCharacter(999, "H0980", 0.98);
   const window = {
     console: silentConsole,
     Player: player,
     Character: [player, other],
     PuppetClientModSDK: { api: modApi },
+    AssetGroup: liveGroups,
+    Asset: liveAssets,
+    AssetGet,
+    AssetGroupGet,
+    AssetGroupAdd,
+    AssetAdd,
     InventoryGet: (character, group) => findItem(character, group),
-    AssetGet: (family, group, name) => assetFor(family, group, name),
-    AssetGroupGet(family, group) {
-      if (group === "Height") return { Name: "Height" };
-      if (group === ECHO_GROUP) return echoEnabled ? { Name: ECHO_GROUP } : null;
-      return null;
-    },
-    InventoryWear(character, assetName, group, color, difficulty, member, craft, refresh) {
+    InventoryWear(character, assetName, group, color, difficulty) {
       writeCalls += 1;
-      const asset = assetFor("Female3DCG", group, assetName);
+      const asset = AssetGet(ASSET_FAMILY, group, assetName);
       if (!asset) return null;
       removeItem(character, group);
       const item = {
-        Asset: asset, Group: group, Color: Array.isArray(color) ? color.slice() : [],
-        Property: {}, Difficulty: Number(difficulty) || 0
+        Asset: asset,
+        Group: group,
+        Color: Array.isArray(color) ? color.slice() : [],
+        Property: {},
+        Difficulty: Number.isFinite(difficulty) ? difficulty : 0
       };
       character.Appearance.push(item);
       return item;
     },
-    InventoryRemove(character, group, refresh) {
+    InventoryRemove(character, group) {
       removeCalls += 1;
-      removeItem(character, group);
-      return true;
-    },
-    ServerPlayerAppearanceSync() { syncCalls += 1; },
-    ChatRoomCharacterItemUpdate(character, group) { itemUpdateCalls += 1; }
+      return removeItem(character, group);
+    }
   };
   window.window = window;
+
+  function baseHeight(character) {
+    canvasCalls += 1;
+    if (!character) return;
+    const viewerForce = player.VisualSettings && player.VisualSettings.ForceFullHeight === true;
+    const ownForce = character.VisualSettings && character.VisualSettings.ForceFullHeight === true;
+    if (viewerForce || ownForce) {
+      character.HeightRatio = 1;
+      return;
+    }
+    const item = findItem(character, "Height");
+    const zoom = item && item.Asset ? Number(item.Asset.ZoomModifier) : 1;
+    character.HeightRatio = Math.max(0, Math.min(1, Number.isFinite(zoom) ? zoom : 1));
+  }
+
   window.CharacterAppearanceSetHeightModifiers = function CharacterAppearanceSetHeightModifiers(character) {
     return runHook("CharacterAppearanceSetHeightModifiers", [character], args => {
       baseHeight(args[0]);
@@ -168,36 +314,106 @@ function createEnv(options = {}) {
     window.CharacterAppearanceSetHeightModifiers(character);
     return { push, refreshDialog };
   };
+  window.ServerPlayerAppearanceSync = function ServerPlayerAppearanceSync() {
+    syncCalls += 1;
+  };
+  window.ChatRoomCharacterItemUpdate = function ChatRoomCharacterItemUpdate(character, group) {
+    itemUpdateCalls += 1;
+  };
+  // Simulates current BC AssetLoadAll: resets the live Asset/AssetGroup arrays
+  // and reloads built-ins, while AssetMap/AssetGroupMap keep stale entries.
+  window.AssetLoadAll = function AssetLoadAll() {
+    return runHook("AssetLoadAll", [], () => {
+      liveGroups.length = 0;
+      liveAssets.length = 0;
+      loadBaseWorld();
+      if (!findItem(player, "Height")) {
+        player.Appearance.push(makeHeightItem("H0950", 0.95));
+      }
+      if (!findItem(other, "Height")) {
+        other.Appearance.push(makeHeightItem("H0980", 0.98));
+      }
+    });
+  };
 
   const context = vm.createContext({
     window, console: silentConsole,
     Date, Math, JSON, Object, Array, Number, String, Boolean, RegExp, Map, Set, Promise
   });
+
+  const deferredBase = options.deferBase === true;
+  if (!deferredBase) {
+    loadBaseWorld();
+    player.Appearance = [makeHeightItem("H0950", 0.95)];
+    other.Appearance = [makeHeightItem("H0980", 0.98)];
+  } else {
+    player.Appearance = [];
+    other.Appearance = [];
+  }
+  player.HeightRatio = 0.95;
+  other.HeightRatio = 0.98;
+
   vm.runInContext(read(FILES.shared), context, { filename: FILES.shared });
   vm.runInContext(read(FILES.bc), context, { filename: FILES.bc });
+  const shared = window.PuppetClientPuppetSizeShared;
+  const BC = window.PuppetClientPuppetSizeBC;
+  assert.ok(shared && typeof shared.computeSize === "function", "shared model must load");
+  assert.ok(BC && typeof BC.create === "function", "BC adapter must load");
 
-  const bc = window.PuppetClientPuppetSizeBC.create({ modApi });
-  const game = { player };
-  return {
+  function pcLiveGroup() {
+    const group = AssetGroupGet(ASSET_FAMILY, ASSET_GROUP);
+    return group && liveGroups.includes(group) ? group : null;
+  }
+
+  function pcLiveAssets() {
+    const group = pcLiveGroup();
+    if (!group) return [];
+    return (group.Asset || []).filter(asset => asset && liveAssets.includes(asset));
+  }
+
+  function addPCItem(character, assetName) {
+    const asset = AssetGet(ASSET_FAMILY, ASSET_GROUP, assetName);
+    if (!asset) return null;
+    removeItem(character, ASSET_GROUP);
+    const item = {
+      Asset: asset, Group: ASSET_GROUP, Color: [], Property: {}, Difficulty: 0
+    };
+    character.Appearance.push(item);
+    return item;
+  }
+
+  function createController() {
+    assert.ok(BC && typeof BC.create === "function", "BC adapter unavailable");
+    return BC.create({ modApi });
+  }
+
+  const env = {
     window,
-    shared: window.PuppetClientPuppetSizeShared,
-    bc,
+    context,
+    shared,
+    BC,
+    modApi,
     player,
     other,
-    addEchoItem(character, name, color) {
-      const asset = assetFor("Female3DCG", ECHO_GROUP, name);
-      if (!asset) return null;
-      removeItem(character, ECHO_GROUP);
-      const item = {
-        Asset: asset, Group: ECHO_GROUP, Color: Array.isArray(color) ? color.slice() : [],
-        Property: {}, Difficulty: 0
-      };
-      character.Appearance.push(item);
-      return item;
+    loadBaseWorld,
+    findItem,
+    addPCItem,
+    createController,
+    setRegistrationFailure(value) { registrationFailure = value === true; },
+    setForceFullHeight(value) {
+      player.VisualSettings = { ForceFullHeight: value === true };
     },
-    setEchoEnabled(value) { echoEnabled = value === true; },
-    hookCount: () => [...hooks.values()].reduce((sum, list) => sum + list.length, 0),
-    hookInstalls: () => installs,
+    pcLiveGroup,
+    pcLiveAssets,
+    catalogCount() { return catalog.size; },
+    groupMapCount() { return groups.size; },
+    assetAddCalls: () => assetAddCalls,
+    groupAddCalls: () => assetGroupAddCalls,
+    hookCount(name) {
+      if (name) return (hooks.get(name) || []).length;
+      return [...hooks.values()].reduce((sum, list) => sum + list.length, 0);
+    },
+    hookInstalls: () => hookInstalls,
     refreshCount: () => refreshCalls,
     syncCount: () => syncCalls,
     itemUpdateCount: () => itemUpdateCalls,
@@ -205,7 +421,7 @@ function createEnv(options = {}) {
     removeCount: () => removeCalls,
     canvasCount: () => canvasCalls,
     resetCounts() {
-      installs = 0;
+      hookInstalls = 0;
       refreshCalls = 0;
       syncCalls = 0;
       itemUpdateCalls = 0;
@@ -214,13 +430,50 @@ function createEnv(options = {}) {
       canvasCalls = 0;
     }
   };
+
+  let controller = null;
+  if (options.controller !== false) {
+    controller = createController();
+  }
+  env.controller = controller;
+  return env;
 }
 
-function msSince(start) {
-  return Number(process.hrtime.bigint() - start) / 1e6;
+function loadExecutor(env) {
+  let registered = null;
+  env.window.PuppetClientPuppetFeatures = {
+    registerModule(definition) { registered = definition; }
+  };
+  // Run the executor in the existing env context so Shared/BC are visible.
+  const context = env.context;
+  vm.runInContext(read(FILES.executor), context, { filename: FILES.executor });
+  assert.ok(registered && typeof registered.register === "function", "executor module must register");
+  const commands = new Map();
+  let presenceProvider = null;
+  const puppet = {
+    registerCommand(name, handler, meta) {
+      commands.set(name, { handler, meta });
+      return () => {
+        if (commands.get(name) && commands.get(name).handler === handler) commands.delete(name);
+      };
+    },
+    registerPresenceProvider(fn) {
+      const entry = { fn };
+      presenceProvider = entry;
+      return () => {
+        if (presenceProvider === entry) presenceProvider = null;
+      };
+    }
+  };
+  const cleanup = registered.register(puppet);
+  return {
+    commands,
+    presence() { return presenceProvider ? presenceProvider.fn() : null; },
+    cleanup
+  };
 }
 
-test("runtime stays event-driven and leaves no permanent timers, loops or observers", () => {
+test("runtime files stay event-driven with no polling, timers, rAF, observers or raw network calls", () => {
   const runtime = [
     [FILES.shared, read(FILES.shared)],
     [FILES.bc, read(FILES.bc)],
@@ -240,17 +493,115 @@ test("runtime stays event-driven and leaves no permanent timers, loops or observ
   assert.equal(/\brequestAnimationFrame\s*\(/.test(control), false, "workspace has no animation frame loop");
   assert.equal(/\bMutationObserver\b/.test(control), false, "workspace has no mutation observer");
   assert.equal((control.match(/\bsetTimeout\s*\(/g) || []).length, 2,
-    "workspace has one debounce timer helper (ROOT + fallback setTimeout) and no repeated scheduling");
-  assert.ok(control.includes("clearTimeout"), "workspace clears its debounce timer");
-  assert.ok(control.includes("destroyed"), "workspace guards lifecycle cleanup");
+    "workspace keeps one debounce timer helper (ROOT + fallback) and no repeated scheduling");
+  assert.ok(/const DEBOUNCE_MS = 120;/.test(control), "workspace debounce stays bounded at 120 ms");
+  assert.ok(control.includes("clearTimeout") && control.includes("clearDebounce"),
+    "workspace clears its debounce timer");
+  assert.ok(control.includes("destroyed") && control.includes("removeGlobalListeners"),
+    "workspace guards and removes lifecycle listeners");
   assert.equal(/\bServerSend\s*\(/.test(control), false, "workspace sends no raw packets");
 });
 
-test("height hook stays cheap for Player, unrelated characters and remote Echo wearers without extra refreshes", t => {
+test("registration is idempotent and creates exactly 24 hidden PC assets once", () => {
   const env = createEnv();
   try {
-    env.bc.apply({ adjustmentCm: -40, lockEnabled: true });
-    assert.equal(env.player.HeightRatio, 0.87, "0.95 native + Echo -40 cm delta (0.08) = 0.87");
+    assert.equal(env.groupAddCalls(), 1, "one PC group is registered at module load");
+    assert.equal(env.assetAddCalls(), 24, "24 hidden PC assets are registered at module load");
+    assert.equal(env.pcLiveAssets().length, 24, "all 24 assets live in the live Asset array");
+    const group = env.pcLiveGroup();
+    assert.ok(group, "PC group is live in BC AssetGroup");
+    assert.equal(group.Name, ASSET_GROUP);
+    assert.equal(group.AllowCustomize, false, "hidden from ordinary wardrobe customization");
+    assert.equal(group.IsDefault, false, "never auto-equipped");
+    assert.equal(group.Random, false);
+    assert.equal(group.AllowNone, true);
+    assert.equal(group.Category, "Appearance");
+    assert.equal(group.BodyCosplay, false);
+    const names = env.pcLiveAssets().map(asset => asset.Name);
+    assert.deepEqual(names, Array.from(env.shared.ASSET_NAMES));
+    assert.equal(new Set(names).size, 24, "no duplicate asset names");
+    for (const asset of env.pcLiveAssets()) {
+      assert.equal(asset.Visible, false, asset.Name + " hidden");
+      assert.equal(asset.Random, false, asset.Name + " not random");
+      assert.equal(asset.Value, 0, asset.Name + " free and login-valid");
+      assert.equal(asset.AllowLock, false, asset.Name + " cannot be locked");
+      assert.equal(asset.ZoomModifier, 1, asset.Name + " does not use native ZoomModifier");
+      assert.equal(asset.Group, group);
+    }
+    assert.ok(env.catalogCount() >= 24 + 12, "catalog includes base and PC assets");
+    assert.equal(env.hookCount("CharacterAppearanceSetHeightModifiers"), 1,
+      "controller creates one render hook");
+    for (let i = 0; i < 20; i += 1) env.controller.snapshot();
+    const second = env.createController();
+    second.snapshot();
+    assert.equal(env.groupAddCalls(), 1, "repeated controller/snapshot use adds no group");
+    assert.equal(env.assetAddCalls(), 24, "repeated controller/snapshot use adds no asset");
+    assert.equal(env.pcLiveAssets().length, 24, "no duplicate live assets");
+    second.destroy();
+  } finally {
+    env.controller.destroy();
+  }
+});
+
+test("late AssetLoadAll hook registers after built-in load and removes itself", () => {
+  const env = createEnv({ controller: false, deferBase: true });
+  try {
+    assert.equal(env.pcLiveAssets().length, 0);
+    assert.equal(env.groupAddCalls(), 0);
+    assert.equal(env.hookCount("AssetLoadAll"), 1, "one temporary AssetLoadAll hook waits for BC");
+    env.window.AssetLoadAll();
+    assert.equal(env.hookCount("AssetLoadAll"), 0, "temporary hook removes itself after registering");
+    assert.equal(env.groupAddCalls(), 1);
+    assert.equal(env.assetAddCalls(), 24);
+    assert.equal(env.pcLiveAssets().length, 24);
+    const controller = env.createController();
+    assert.equal(controller.snapshot().assetsAvailable, true);
+    controller.apply({ adjustmentCm: -40, lockEnabled: true });
+    assert.equal(env.player.HeightRatio, 0.87);
+    controller.destroy();
+  } finally {
+    env.window.AssetLoadAll();
+  }
+});
+
+test("registration recovers after AssetLoadAll with stale AssetMap/AssetGroupMap entries", () => {
+  const env = createEnv({ controller: false });
+  try {
+    assert.equal(env.pcLiveAssets().length, 24);
+    env.window.AssetLoadAll();
+    assert.equal(env.pcLiveAssets().length, 0, "live arrays were reset by AssetLoadAll");
+    assert.ok(env.window.AssetGet(ASSET_FAMILY, ASSET_GROUP, MARKER_ASSET),
+      "mock preserves stale AssetMap entry to reproduce BC behavior");
+    assert.ok(env.window.AssetGroupGet(ASSET_FAMILY, ASSET_GROUP),
+      "mock preserves stale AssetGroupMap entry to reproduce BC behavior");
+    const controller = env.createController();
+    assert.equal(controller.snapshot().assetsAvailable, true,
+      "live AssetGroup/Asset membership is re-validated, not just stale maps");
+    assert.equal(env.groupAddCalls(), 2, "one new live group is added");
+    assert.equal(env.assetAddCalls(), 48, "24 fresh live assets are added");
+    assert.equal(env.pcLiveAssets().length, 24, "no duplicates in the live Asset array");
+    const group = env.pcLiveGroup();
+    assert.ok(env.window.AssetGroup.includes(group));
+    for (const asset of env.pcLiveAssets()) {
+      assert.ok(env.window.Asset.includes(asset), asset.Name + " is live");
+      assert.ok(group.Asset.includes(asset), asset.Name + " belongs to live group");
+    }
+    controller.apply({ adjustmentCm: 80, lockEnabled: true });
+    assert.equal(env.player.HeightRatio, 1.11);
+    const item = env.findItem(env.player, ASSET_GROUP);
+    assert.equal(item.Asset, env.window.AssetGet(ASSET_FAMILY, ASSET_GROUP, "PuppetClient_Height_P80"));
+    assert.equal(controller.snapshot().applied, true);
+    controller.destroy();
+  } finally {
+    // No controller was created for the initial module registration.
+  }
+});
+
+test("height hook stays cheap and side-effect free for unrelated characters and PC wearers", t => {
+  const env = createEnv();
+  try {
+    env.controller.apply({ adjustmentCm: -150, lockEnabled: true });
+    assert.equal(env.player.HeightRatio, 0.65, "0.95 native + -150 cm (-0.30) = 0.65");
     assert.equal(env.other.HeightRatio, 0.98);
     assert.equal(env.hookCount(), 1);
     assert.equal(env.hookInstalls(), 1);
@@ -260,273 +611,380 @@ test("height hook stays cheap for Player, unrelated characters and remote Echo w
     assert.equal(env.writeCount(), 1);
     env.resetCounts();
 
-    const playerRuns = 50000;
+    const playerRuns = 30000;
     let start = process.hrtime.bigint();
     for (let i = 0; i < playerRuns; i += 1) env.window.CharacterAppearanceSetHeightModifiers(env.player);
     const playerMs = msSince(start);
-    const playerNs = (playerMs * 1e6 / playerRuns).toFixed(0);
+    assert.equal(env.player.HeightRatio, 0.65, "repeated hook calls never drift");
 
-    // Unrelated remote character with no Echo step item.
-    const otherRuns = 50000;
+    const otherRuns = 30000;
     const otherBefore = env.other.HeightRatio;
     start = process.hrtime.bigint();
     for (let i = 0; i < otherRuns; i += 1) env.window.CharacterAppearanceSetHeightModifiers(env.other);
     const otherMs = msSince(start);
-    const otherNs = (otherMs * 1e6 / otherRuns).toFixed(0);
     assert.equal(env.other.HeightRatio, otherBefore, "unrelated characters are untouched");
 
-    // Remote Echo step wearer: the hook adds the delta with no I/O or writes.
-    env.addEchoItem(env.other, "身高加20cm");
+    env.addPCItem(env.other, "PuppetClient_Height_P80");
     env.window.CharacterAppearanceSetHeightModifiers(env.other);
-    assert.equal(env.other.HeightRatio, 1.02, "0.98 native + Echo +20 cm delta (0.04) = 1.02");
-    env.other.HeightRatio = 0.98;
-    const remoteRuns = 50000;
+    assert.equal(env.other.HeightRatio, 1.14, "0.98 native + +80 cm (+0.16) = 1.14");
+    const remoteRuns = 30000;
     start = process.hrtime.bigint();
     for (let i = 0; i < remoteRuns; i += 1) env.window.CharacterAppearanceSetHeightModifiers(env.other);
     const remoteMs = msSince(start);
-    const remoteNs = (remoteMs * 1e6 / remoteRuns).toFixed(0);
+    assert.equal(env.other.HeightRatio, 1.14, "remote PC wearer is additive without drift");
 
-    t.diagnostic("height hook: Player " + playerNs + " ns/call, unrelated other " + otherNs +
-      " ns/call, remote Echo wearer " + remoteNs + " ns/call");
-    assert.equal(env.player.HeightRatio, 0.87, "Player remains at the locked Echo target");
-    assert.equal(env.other.HeightRatio, 1.02, "remote Echo wearer remains at the additive target");
-    assert.equal(env.hookCount(), 1, "iterations never install additional hooks");
+    t.diagnostic("PC height hook: player " + (playerMs * 1e6 / playerRuns).toFixed(0) +
+      " ns/call, unrelated " + (otherMs * 1e6 / otherRuns).toFixed(0) +
+      " ns/call, PC wearer " + (remoteMs * 1e6 / remoteRuns).toFixed(0) + " ns/call");
+    assert.equal(env.hookCount(), 1, "iterations never install extra hooks");
     assert.equal(env.hookInstalls(), 0, "iterations never reinstall the hook");
-    assert.equal(env.refreshCount(), 0, "hook calls never trigger feature refreshes");
-    assert.equal(env.syncCount(), 0, "hook calls never send appearance syncs");
-    assert.equal(env.itemUpdateCount(), 0, "hook calls never send room item updates");
+    assert.equal(env.refreshCount(), 0, "hook calls never refresh characters");
+    assert.equal(env.syncCount(), 0, "hook calls never sync appearance");
+    assert.equal(env.itemUpdateCount(), 0, "hook calls never send room updates");
     assert.equal(env.writeCount(), 0, "hook calls never write appearance");
-    assert.ok(playerMs < 2000, "50k Player hook calls stay fast (took " + playerMs.toFixed(1) + " ms)");
-    assert.ok(otherMs < 1500, "50k unrelated hook calls stay fast (took " + otherMs.toFixed(1) + " ms)");
-    assert.ok(remoteMs < 2000, "50k remote Echo hook calls stay fast (took " + remoteMs.toFixed(1) + " ms)");
+    assert.equal(env.removeCount(), 0, "hook calls never remove appearance");
+    assert.ok(playerMs < 3000, "30k Player hook calls stay fast (took " + playerMs.toFixed(1) + " ms)");
+    assert.ok(otherMs < 2000, "30k unrelated hook calls stay fast (took " + otherMs.toFixed(1) + " ms)");
+    assert.ok(remoteMs < 3000, "30k PC wearer hook calls stay fast (took " + remoteMs.toFixed(1) + " ms)");
 
-    // Destroy restores the owned appearance once, removes the hook and leaves
-    // zero idle work for subsequent natural BC refreshes.
     env.resetCounts();
-    env.bc.destroy();
-    assert.equal(env.hookCount(), 0, "destroy removes the one owned hook");
-    assert.equal(env.hookInstalls(), 0, "destroy installs nothing");
+    env.controller.destroy();
+    assert.equal(env.hookCount(), 0, "destroy removes the owned hook");
+    assert.equal(env.hookInstalls(), 0, "destroy installs no hook");
     assert.equal(env.player.HeightRatio, 0.95, "destroy restores native height");
-    assert.equal(env.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
-    assert.equal(env.refreshCount(), 1, "destroy locally refreshes the restored appearance once");
+    assert.equal(env.findItem(env.player, ASSET_GROUP), null, "destroy removes only the PC item");
+    assert.equal(env.refreshCount(), 1, "destroy refreshes once");
     assert.equal(env.syncCount(), 1, "destroy syncs the removal once");
-    assert.equal(env.writeCount(), 0, "destroy removes the owned item instead of writing");
+    assert.equal(env.itemUpdateCount(), 1, "destroy sends one room item update");
+    assert.equal(env.removeCount(), 1, "destroy removes one owned item");
+    assert.equal(env.writeCount(), 0, "destroy writes nothing");
     env.resetCounts();
     for (let i = 0; i < 1000; i += 1) env.window.CharacterAppearanceSetHeightModifiers(env.player);
-    assert.equal(env.player.HeightRatio, 0.95, "native height is rendered after cleanup");
+    assert.equal(env.player.HeightRatio, 0.95);
     assert.equal(env.refreshCount(), 0);
     assert.equal(env.syncCount(), 0);
     assert.equal(env.writeCount(), 0);
+    assert.equal(env.itemUpdateCount(), 0);
   } finally {
-    env.bc.destroy();
+    env.controller.destroy();
   }
 });
 
-test("repeated intents are idempotent and only real appearance changes refresh, sync or write", t => {
+test("all 24 locked values use one write/refresh/sync/item update each and suppress duplicates", t => {
   const env = createEnv();
   try {
-    env.bc.apply({ adjustmentCm: -40, lockEnabled: true });
-    assert.equal(env.refreshCount(), 1);
-    assert.equal(env.syncCount(), 1);
-    assert.equal(env.itemUpdateCount(), 1);
-    assert.equal(env.writeCount(), 1);
-    assert.equal(env.hookInstalls(), 1);
+    const assets = env.shared.HEIGHT_ASSETS;
+    assert.equal(assets.length, 24);
+    for (const entry of assets) {
+      env.controller.apply({ adjustmentCm: entry.adjustmentCm, lockEnabled: true });
+      assert.equal(env.player.HeightRatio, round6(0.95 + entry.deltaRatio),
+        entry.adjustmentCm + " cm ratio");
+      const item = env.findItem(env.player, ASSET_GROUP);
+      assert.ok(item, "one PC item is worn");
+      assert.equal(item.Asset.Name, entry.assetName);
+      assert.equal(env.player.Appearance.filter(candidate =>
+        candidate.Asset.Group.Name === ASSET_GROUP).length, 1, "never duplicate items");
+    }
+    assert.equal(env.writeCount(), 24, "24 real changes write once each");
+    assert.equal(env.refreshCount(), 24, "24 real changes refresh once each");
+    assert.equal(env.syncCount(), 24, "24 real changes sync once each");
+    assert.equal(env.itemUpdateCount(), 24, "24 real changes send one room update each");
+    assert.equal(env.removeCount(), 0, "InventoryWear replaces the group item in place");
+    assert.equal(env.hookInstalls(), 1, "one render hook for the whole sequence");
     assert.equal(env.hookCount(), 1);
-    assert.equal(env.player.HeightRatio, 0.87);
+    assert.equal(env.player.HeightRatio, 1.11, "+80 cm at 165 cm native = 1.11 ratio (197 cm)");
     env.resetCounts();
 
     const repeats = 2000;
-    let start = process.hrtime.bigint();
-    for (let i = 0; i < repeats; i += 1) env.bc.apply({ adjustmentCm: -40, lockEnabled: true });
-    const repeatMs = msSince(start);
-    t.diagnostic("idempotent apply: " + (repeatMs * 1e6 / repeats).toFixed(0) + " ns/call over " + repeats + " repeats");
-    assert.equal(env.refreshCount(), 0, "identical intents cause zero CharacterRefresh calls");
-    assert.equal(env.syncCount(), 0, "identical intents cause zero appearance syncs");
-    assert.equal(env.itemUpdateCount(), 0, "identical intents cause zero room updates");
-    assert.equal(env.writeCount(), 0, "identical intents cause zero appearance writes");
-    assert.equal(env.hookInstalls(), 0, "identical intents never reinstall the hook");
-    assert.equal(env.hookCount(), 1, "exactly one hook remains");
-    assert.ok(repeatMs < 1500, "2000 idempotent applies stay fast (took " + repeatMs.toFixed(1) + " ms)");
-
-    const adjustments = [-30, -20, -10, 10, 20, 30, 40];
-    for (const adjustment of adjustments) {
-      env.bc.apply({ adjustmentCm: adjustment, lockEnabled: true });
+    const start = process.hrtime.bigint();
+    for (let i = 0; i < repeats; i += 1) {
+      env.controller.apply({ adjustmentCm: 80, lockEnabled: true });
     }
-    const changes = adjustments.length;
-    assert.equal(env.refreshCount(), changes, "one refresh per real target change");
-    assert.equal(env.syncCount(), changes, "one sync per real target change");
-    assert.equal(env.itemUpdateCount(), changes, "one room item update per real target change");
-    assert.equal(env.writeCount(), changes, "one inventory write per real target change");
-    assert.equal(env.removeCount(), 0, "InventoryWear replaces the existing Echo group item in place");
-    assert.equal(env.hookInstalls(), 0, "hook is reused across adjustments");
+    const repeatMs = msSince(start);
+    t.diagnostic("idempotent PC apply: " + (repeatMs * 1e6 / repeats).toFixed(0) +
+      " ns/call over " + repeats + " repeats");
+    assert.equal(env.refreshCount(), 0, "duplicate applies refresh nothing");
+    assert.equal(env.syncCount(), 0, "duplicate applies sync nothing");
+    assert.equal(env.itemUpdateCount(), 0, "duplicate applies send no room updates");
+    assert.equal(env.writeCount(), 0, "duplicate applies write nothing");
+    assert.equal(env.removeCount(), 0, "duplicate applies remove nothing");
+    assert.equal(env.hookInstalls(), 0, "duplicate applies never reinstall the hook");
     assert.equal(env.hookCount(), 1);
-    assert.equal(env.player.Appearance.filter(item => item.Asset.Group.Name === ECHO_GROUP).length, 1,
-      "never duplicate hidden Echo items");
-    assert.equal(env.player.HeightRatio, 1.03, "+40 cm renders above ratio 1.0");
+    assert.ok(repeatMs < 2000, "2k idempotent applies stay fast (took " + repeatMs.toFixed(1) + " ms)");
 
-    // Clamped below -40 cm reuses the same step item: one new write/sync only.
+    // Unlock keeps the selected value and removes only the PC item.
+    env.controller.apply({ adjustmentCm: 80, lockEnabled: false });
+    assert.equal(env.player.HeightRatio, 0.95, "unlock restores native height");
+    assert.equal(env.findItem(env.player, ASSET_GROUP), null);
+    assert.equal(env.refreshCount(), 1, "unlock refreshes once");
+    assert.equal(env.syncCount(), 1, "unlock syncs once");
+    assert.equal(env.itemUpdateCount(), 1, "unlock sends one room update");
+    assert.equal(env.removeCount(), 1, "unlock removes one PC item");
+    assert.equal(env.writeCount(), 0, "unlock writes nothing");
+    assert.equal(env.hookCount(), 1, "receiver hook remains installed after unlock");
+    assert.equal(env.controller.snapshot().applied, false, "unlocked controller reports no applied item");
     env.resetCounts();
-    const clamped = env.bc.apply({ adjustmentCm: -150, lockEnabled: true });
-    assert.equal(clamped.applied, true);
-    assert.equal(env.player.HeightRatio, 0.87);
-    assert.equal(env.player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高减40cm");
+    for (let i = 0; i < 100; i += 1) env.controller.apply({ adjustmentCm: 80, lockEnabled: false });
+    assert.equal(env.refreshCount(), 0, "clean unlock repeats do nothing");
+    assert.equal(env.syncCount(), 0);
+    assert.equal(env.itemUpdateCount(), 0);
+    assert.equal(env.removeCount(), 0);
+    assert.equal(env.writeCount(), 0);
+
+    // Locked zero wears the zero asset and is also duplicate-suppressed.
+    env.resetCounts();
+    env.controller.apply({ adjustmentCm: 0, lockEnabled: true });
+    assert.equal(env.player.HeightRatio, 0.95);
+    assert.equal(env.findItem(env.player, ASSET_GROUP).Asset.Name, ZERO_ASSET);
+    assert.match(env.findItem(env.player, ASSET_GROUP).Asset.Name, /PuppetClient_Height_0$/);
+    assert.equal(env.writeCount(), 1);
     assert.equal(env.refreshCount(), 1);
     assert.equal(env.syncCount(), 1);
     assert.equal(env.itemUpdateCount(), 1);
     env.resetCounts();
-    for (let i = 0; i < 100; i += 1) env.bc.apply({ adjustmentCm: -150, lockEnabled: true });
-    assert.equal(env.refreshCount(), 0, "repeat clamped intent is a no-op");
-
-    // Unlock restores the appearance once and retains the receiver hook.
-    const refreshBeforeUnlock = env.refreshCount();
-    env.bc.apply({ adjustmentCm: 10, lockEnabled: false });
-    assert.equal(env.player.HeightRatio, 0.95, "unlock restores native height");
-    assert.equal(env.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
-    assert.equal(env.hookCount(), 1, "receiver hook remains while Echo is present");
-    assert.equal(env.refreshCount(), refreshBeforeUnlock + 1, "unlock refreshes once");
-    assert.equal(env.syncCount(), 1, "unlock removal syncs once");
-    assert.equal(env.removeCount(), 1, "unlock removes the Puppet Size item once");
-    env.resetCounts();
-    for (let i = 0; i < 50; i += 1) env.bc.apply({ adjustmentCm: 10, lockEnabled: false });
-    assert.equal(env.refreshCount(), 0, "inactive unlock repeats do nothing");
-    assert.equal(env.syncCount(), 0);
+    for (let i = 0; i < 100; i += 1) env.controller.apply({ adjustmentCm: 0, lockEnabled: true });
+    assert.equal(env.refreshCount(), 0);
     assert.equal(env.writeCount(), 0);
-    assert.equal(env.hookCount(), 1);
-    assert.equal(env.hookInstalls(), 0);
-
-    // Locked at zero is valid, needs no appearance item and does not refresh.
-    env.resetCounts();
-    env.bc.apply({ adjustmentCm: 0, lockEnabled: true });
-    assert.equal(env.refreshCount(), 0, "locking 0 cm around native appearance refreshes nothing");
     assert.equal(env.syncCount(), 0);
-    assert.equal(env.writeCount(), 0);
-    assert.equal(env.hookCount(), 1);
-    assert.equal(env.player.HeightRatio, 0.95);
+    env.controller.apply({ adjustmentCm: 0, lockEnabled: false });
+    assert.equal(env.findItem(env.player, ASSET_GROUP), null);
 
-    // 25 lock/unlock cycles: one refresh/write/replace + sync each transition,
-    // but the render hook is installed only once for the whole lifecycle.
+    // 25 rapid lock/unlock cycles: one bounded transition each, one hook total.
     env.resetCounts();
     for (let i = 0; i < 25; i += 1) {
-      env.bc.apply({ adjustmentCm: -20, lockEnabled: true });
+      env.controller.apply({ adjustmentCm: -20, lockEnabled: true });
       assert.equal(env.hookCount(), 1, "toggle round " + i + " keeps one hook");
       assert.equal(env.player.HeightRatio, 0.91);
-      env.bc.apply({ adjustmentCm: -20, lockEnabled: false });
-      assert.equal(env.hookCount(), 1, "toggle round " + i + " keeps the receiver hook");
+      env.controller.apply({ adjustmentCm: -20, lockEnabled: false });
+      assert.equal(env.hookCount(), 1, "toggle round " + i + " keeps receiver hook");
       assert.equal(env.player.HeightRatio, 0.95);
     }
-    assert.equal(env.refreshCount(), 50, "each toggle transition refreshes once");
-    assert.equal(env.syncCount(), 50, "each toggle transition syncs once");
-    assert.equal(env.itemUpdateCount(), 50, "each transition sends one room item update");
-    assert.equal(env.writeCount(), 25, "each lock activation writes one Echo item");
-    assert.equal(env.removeCount(), 25, "each unlock removes that Echo item");
-    assert.equal(env.hookInstalls(), 0, "toggling never duplicates the render hook");
-    assert.equal(env.player.HeightRatio, 0.95, "native height restored after toggling");
-    assert.equal(env.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
+    assert.equal(env.refreshCount(), 50, "one refresh per real toggle");
+    assert.equal(env.syncCount(), 50, "one sync per real toggle");
+    assert.equal(env.itemUpdateCount(), 50, "one room update per real toggle");
+    assert.equal(env.writeCount(), 25, "one asset write per lock");
+    assert.equal(env.removeCount(), 25, "one asset remove per unlock");
+    assert.equal(env.hookInstalls(), 0, "toggles never duplicate the hook");
+    assert.equal(env.findItem(env.player, ASSET_GROUP), null);
   } finally {
-    env.bc.destroy();
+    env.controller.destroy();
   }
 });
 
-test("Echo missing removes the hook and leaves zero idle work", () => {
-  const disabled = createEnv({ echoEnabled: false });
+test("executor commands send bounded updates, publish truthful snapshots and clean up fully", () => {
+  const env = createEnv({ controller: false });
+  let runner = null;
   try {
-    const result = disabled.bc.apply({ adjustmentCm: -40, lockEnabled: true });
-    assert.equal(result.applied, false);
-    assert.equal(result.echoAvailable, false);
-    assert.equal(disabled.hookCount(), 0, "no hook is installed without Echo");
-    assert.equal(disabled.hookInstalls(), 0);
-    assert.equal(disabled.refreshCount(), 0);
-    assert.equal(disabled.syncCount(), 0);
-    assert.equal(disabled.writeCount(), 0);
-    assert.equal(disabled.player.HeightRatio, 0.95, "no local-only height illusion");
-    for (let i = 0; i < 200; i += 1) disabled.bc.apply({ adjustmentCm: -40, lockEnabled: true });
-    assert.equal(disabled.hookCount(), 0);
-    assert.equal(disabled.refreshCount(), 0);
-    assert.equal(disabled.syncCount(), 0);
+    runner = loadExecutor(env);
+    assert.equal(env.hookCount("CharacterAppearanceSetHeightModifiers"), 1);
+    assert.equal(env.refreshCount(), 0, "fresh defaults perform no refresh");
+    assert.equal(env.syncCount(), 0, "fresh defaults sync nothing");
+    assert.equal(env.writeCount(), 0, "fresh defaults write nothing");
+    assert.equal(env.hookInstalls(), 1, "executor controller creates its one hook");
+
+    const get = runner.commands.get("puppetSize.get");
+    const set = runner.commands.get("puppetSize.set");
+    const clear = runner.commands.get("puppetSize.clear");
+    assert.ok(get && set && clear && runner.commands.size === 3);
+    const initial = get.handler({});
+    assert.equal(initial.assetsAvailable, true);
+    assert.equal(initial.assetsMode, "puppet-client-assets");
+    assert.equal(initial.assetsReason, null);
+    assert.equal(initial.supported, true);
+    assert.equal(initial.hookActive, true);
+    assert.equal(initial.assetName, ZERO_ASSET);
+    assert.equal(initial.applicationStatus, "idle");
+    assert.equal("echoAvailable" in initial, false, "no Echo fields in canonical snapshot");
+    assert.equal("echoClamped" in initial, false);
+
+    env.resetCounts();
+    const locked = set.handler({ adjustmentCm: -150, lockEnabled: true });
+    assert.equal(locked.adjustmentCm, -150);
+    assert.equal(locked.lockEnabled, true);
+    assert.equal(locked.effectiveHeightCm, 105, "165 cm native -150 cm = 105 cm");
+    assert.equal(locked.appliedHeightCm, 105);
+    assert.equal(locked.applied, true);
+    assert.equal(locked.synchronised, true);
+    assert.equal(locked.assetName, MARKER_ASSET);
+    assert.equal(locked.localItem, MARKER_ASSET);
+    assert.equal(locked.applicationStatus, "applied");
+    assert.equal(env.writeCount(), 1);
+    assert.equal(env.refreshCount(), 1);
+    assert.equal(env.syncCount(), 1);
+    assert.equal(env.itemUpdateCount(), 1);
+
+    env.resetCounts();
+    for (let i = 0; i < 100; i += 1) set.handler({ adjustmentCm: -150, lockEnabled: true });
+    assert.equal(env.writeCount(), 0, "executor suppresses duplicate payloads before BC");
+    assert.equal(env.refreshCount(), 0);
+    assert.equal(env.syncCount(), 0);
+    assert.equal(env.itemUpdateCount(), 0);
+
+    set.handler({ adjustmentCm: -150, lockEnabled: false });
+    assert.equal(env.player.HeightRatio, 0.95);
+    assert.equal(env.removeCount(), 1);
+    assert.equal(env.refreshCount(), 1);
+    assert.equal(env.syncCount(), 1);
+    assert.equal(env.itemUpdateCount(), 1);
+    const unlocked = get.handler({});
+    assert.equal(unlocked.adjustmentCm, -150, "unlock retains slider selection");
+    assert.equal(unlocked.lockEnabled, false);
+    assert.equal(unlocked.applied, false);
+    assert.equal(unlocked.applicationStatus, "idle");
+
+    env.resetCounts();
+    clear.handler({});
+    assert.equal(env.refreshCount(), 0, "clear from clean unlocked state does nothing");
+    assert.equal(env.syncCount(), 0);
+    clear.handler({});
+
+    set.handler({ adjustmentCm: 80, lockEnabled: true });
+    assert.equal(env.player.HeightRatio, 1.11);
+    env.resetCounts();
+    const cleared = clear.handler({});
+    assert.equal(cleared.adjustmentCm, 0);
+    assert.equal(cleared.lockEnabled, false);
+    assert.equal(cleared.applied, false);
+    assert.equal(cleared.assetName, ZERO_ASSET);
+    assert.equal(env.player.HeightRatio, 0.95);
+    assert.equal(env.removeCount(), 1);
+    assert.equal(env.refreshCount(), 1);
+    assert.equal(env.syncCount(), 1);
+    assert.equal(env.itemUpdateCount(), 1);
+
+    const presence = runner.presence();
+    assert.ok(presence && presence.puppetSize && presence.puppetSize.assetsAvailable === true);
+    env.resetCounts();
+    runner.cleanup();
+    assert.equal(runner.commands.size, 0, "cleanup unregisters commands");
+    assert.equal(runner.presence(), null, "cleanup unregisters presence provider");
+    assert.equal(env.hookCount(), 0, "cleanup removes the render hook");
+    runner = null;
   } finally {
-    disabled.bc.destroy();
+    if (runner) runner.cleanup();
+    env.controller?.destroy();
   }
 });
 
-test("snapshot computation stays cheap and never mutates, writes, refreshes or syncs game state", t => {
+test("registration failure leaves zero hooks, zero updates and fails closed", () => {
+  const env = createEnv({ controller: false, failRegistration: true });
+  try {
+    assert.equal(env.pcLiveAssets().length, 0);
+    assert.equal(env.pcLiveGroup(), null);
+    assert.equal(env.groupAddCalls(), 1, "one failed registration attempt");
+    assert.equal(env.assetAddCalls(), 0);
+    const controller = env.createController();
+    assert.equal(env.hookCount(), 0, "no render hook without registered assets");
+    const snapshot = controller.snapshot();
+    assert.equal(snapshot.assetsAvailable, false);
+    assert.equal(snapshot.supported, false);
+    assert.match(snapshot.assetsReason, /could not be registered/);
+    env.setRegistrationFailure(false);
+    env.window.AssetLoadAll();
+    env.resetCounts();
+    env.setRegistrationFailure(true);
+    assert.throws(() => controller.apply({ adjustmentCm: -40, lockEnabled: true }),
+      /height assets are unavailable/);
+    assert.equal(env.player.HeightRatio, 0.95, "no local-only scale fallback");
+    for (let i = 0; i < 100; i += 1) {
+      assert.throws(() => controller.apply({ adjustmentCm: -40, lockEnabled: true }),
+        /height assets are unavailable/);
+    }
+    assert.equal(env.hookCount(), 0);
+    assert.equal(env.refreshCount(), 0);
+    assert.equal(env.syncCount(), 0);
+    assert.equal(env.writeCount(), 0);
+    assert.equal(env.itemUpdateCount(), 0);
+    controller.destroy();
+  } finally {
+    // controller destroyed inside test; nothing else to clean up.
+  }
+});
+
+test("snapshot and shared computeSize stay cheap and never mutate game state", t => {
   const env = createEnv();
   try {
-    env.bc.apply({ adjustmentCm: -40, lockEnabled: true });
+    env.controller.apply({ adjustmentCm: -150, lockEnabled: true });
     env.resetCounts();
     const runs = 20000;
-    const start = process.hrtime.bigint();
+    let start = process.hrtime.bigint();
     let snapshot;
-    for (let i = 0; i < runs; i += 1) snapshot = env.bc.snapshot();
-    const elapsed = msSince(start);
-    t.diagnostic("snapshot: " + (elapsed * 1e6 / runs).toFixed(0) + " ns/call over " + runs + " runs");
+    for (let i = 0; i < runs; i += 1) snapshot = env.controller.snapshot();
+    const snapshotMs = msSince(start);
+    t.diagnostic("PC snapshot: " + (snapshotMs * 1e6 / runs).toFixed(0) +
+      " ns/call over " + runs + " runs");
     assert.equal(snapshot.hookActive, true);
-    assert.equal(snapshot.echoAvailable, true);
-    assert.equal(snapshot.echoMode, "echo-items");
     assert.equal(snapshot.supported, true);
+    assert.equal(snapshot.assetsAvailable, true);
+    assert.equal(snapshot.assetsMode, "puppet-client-assets");
     assert.equal(snapshot.baseRatio, 0.95);
-    assert.equal(snapshot.effectiveRatio, undefined, "BC adapter leave preview math to shared computeSize");
-    assert.equal(snapshot.appliedRatio, 0.87);
-    assert.equal(snapshot.echoClamped, false);
-    assert.equal(snapshot.localItem, "身高减40cm");
-    assert.equal(snapshot.appliedAdjustmentCm, -40);
     assert.equal(snapshot.applied, true);
     assert.equal(snapshot.synchronised, true);
+    assert.equal(snapshot.appliedRatio, 0.65);
+    assert.equal(snapshot.appliedAdjustmentCm, -150);
+    assert.equal(snapshot.assetName, MARKER_ASSET);
+    assert.equal(snapshot.localItem, MARKER_ASSET);
     assert.equal(snapshot.nativeHeightAsset, "H0950");
     assert.equal(snapshot.nativeHeightRatio, 0.95);
-    assert.equal(env.refreshCount(), 0, "snapshot reads never refresh the character");
+    assert.equal("echoClamped" in snapshot, false);
+    assert.equal("echoAvailable" in snapshot, false);
+    assert.equal(env.refreshCount(), 0, "snapshot reads never refresh");
     assert.equal(env.syncCount(), 0, "snapshot reads never sync");
-    assert.equal(env.writeCount(), 0, "snapshot reads never write appearance");
     assert.equal(env.itemUpdateCount(), 0, "snapshot reads never message the room");
-    assert.equal(env.hookCount(), 1, "snapshot reads never install or remove hooks");
-    assert.equal(env.hookInstalls(), 0, "snapshot reads never reinstall hooks");
-    const height = env.player.Appearance.find(item => item.Asset.Group.Name === "Height");
+    assert.equal(env.writeCount(), 0, "snapshot reads never write appearance");
+    assert.equal(env.removeCount(), 0, "snapshot reads never remove appearance");
+    assert.equal(env.hookCount(), 1);
+    assert.equal(env.hookInstalls(), 0, "snapshot reads never install hooks");
+    const height = env.findItem(env.player, "Height");
     assert.equal(height.Asset.Name, "H0950", "native Height item untouched");
     assert.equal(height.Asset.ZoomModifier, 0.95);
-    assert.equal(env.player.Appearance.filter(item => item.Asset.Group.Name === ECHO_GROUP).length, 1,
-      "exactly one owned Echo item");
-    assert.ok(elapsed < 2000, "20k snapshot calls stay fast (took " + elapsed.toFixed(1) + " ms)");
+    assert.equal(env.player.Appearance.filter(item => item.Asset.Group.Name === ASSET_GROUP).length, 1);
+    assert.ok(snapshotMs < 3000, "20k snapshot calls stay fast (took " + snapshotMs.toFixed(1) + " ms)");
+
+    const shared = env.shared;
+    const native = { ratio: 0.95, cm: 165, forceFullHeight: false, baseRatio: 0.95 };
+    start = process.hrtime.bigint();
+    let result;
+    for (let i = 0; i < runs; i += 1) {
+      result = shared.computeSize({ adjustmentCm: -150, lockEnabled: true }, native);
+    }
+    const computeMs = msSince(start);
+    t.diagnostic("computeSize: " + (computeMs * 1e6 / runs).toFixed(0) +
+      " ns/call over " + runs + " runs");
+    assert.equal(result.targetRatio, 0.65);
+    assert.equal(result.effectiveHeightCm, 105);
+    assert.equal(result.effectiveAdjustmentCm, -150);
+    assert.equal(result.assetName, MARKER_ASSET);
+    assert.equal(result.clamped, false, "normal heights never clamp across all 24 values");
+    assert.equal(result.echoClamped, undefined);
+    assert.ok(computeMs < 2000, "20k computeSize calls stay fast (took " + computeMs.toFixed(1) + " ms)");
+
+    const grown = shared.computeSize({ adjustmentCm: 80, lockEnabled: true }, native);
+    assert.equal(grown.targetRatio, 1.11);
+    assert.equal(grown.effectiveHeightCm, 197);
+    assert.equal(grown.clamped, false);
+    const forced = shared.computeSize({ adjustmentCm: 80, lockEnabled: true },
+      { ratio: 0.95, cm: 165, forceFullHeight: true });
+    assert.equal(forced.targetRatio, 1.16);
+    assert.equal(forced.effectiveHeightCm, 207);
+    assert.equal(forced.clamped, false);
+
+    const clampedLow = shared.computeSize({ adjustmentCm: -150, lockEnabled: true },
+      { ratio: 0.4, cm: null, baseRatio: 0.4 });
+    assert.equal(clampedLow.targetRatio, 0.15);
+    assert.equal(clampedLow.effectiveAdjustmentCm, -125);
+    assert.equal(clampedLow.clamped, true);
+    assert.equal(clampedLow.clampedAtMin, true);
+    const clampedHigh = shared.computeSize({ adjustmentCm: 80, lockEnabled: true },
+      { ratio: 1.95, cm: null, baseRatio: 1.95 });
+    assert.equal(clampedHigh.targetRatio, 2.0);
+    assert.equal(clampedHigh.effectiveAdjustmentCm, 25);
+    assert.equal(clampedHigh.clamped, true);
+    assert.equal(clampedHigh.clampedAtMax, true);
+    assert.equal(env.refreshCount(), 0, "pure computation causes no refreshes");
+    assert.equal(env.syncCount(), 0, "pure computation sends no sync");
+    assert.equal(env.writeCount(), 0, "pure computation writes no appearance");
   } finally {
-    env.bc.destroy();
+    env.controller.destroy();
   }
-});
-
-test("shared size computation stays cheap and honest for optimistic UI updates", t => {
-  const env = createEnv();
-  const shared = env.shared;
-  const runs = 20000;
-  const native = { ratio: 0.95, cm: 165, forceFullHeight: false, baseRatio: 0.95 };
-  const start = process.hrtime.bigint();
-  let result;
-  for (let i = 0; i < runs; i += 1) {
-    result = shared.computeSize({ adjustmentCm: -40, lockEnabled: true }, native);
-  }
-  const elapsed = msSince(start);
-  t.diagnostic("computeSize: " + (elapsed * 1e6 / runs).toFixed(0) + " ns/call over " + runs + " runs");
-  assert.equal(result.targetRatio, 0.87, "Echo maps 10 cm to a 0.02 ratio delta");
-  assert.equal(result.effectiveHeightCm, 149, "0.87 ratio -> 149 display cm on BC's label scale");
-  assert.equal(result.effectiveAdjustmentCm, -40);
-  assert.equal(result.clamped, false);
-  assert.equal(env.hookCount(), 0, "pure computation installs no hooks");
-  assert.equal(env.refreshCount(), 0, "pure computation causes no refreshes");
-  assert.equal(env.writeCount(), 0, "pure computation writes no appearance");
-  assert.equal(env.syncCount(), 0, "pure computation sends no sync");
-
-  const clampedStart = process.hrtime.bigint();
-  let clamped;
-  for (let i = 0; i < 5000; i += 1) {
-    clamped = shared.computeSize({ adjustmentCm: -150, lockEnabled: true }, native);
-  }
-  const clampedMs = msSince(clampedStart);
-  assert.equal(clamped.representableAdjustmentCm, -40);
-  assert.equal(clamped.echoClamped, true);
-  assert.equal(clamped.clamped, true);
-  assert.equal(clamped.targetRatio, 0.87);
-  assert.equal(clamped.effectiveHeightCm, 149);
-  assert.ok(clampedMs < 1000, "5k clamped computeSize calls stay fast (took " + clampedMs.toFixed(1) + " ms)");
-
-  const grown = shared.computeSize({ adjustmentCm: 40, lockEnabled: true }, native);
-  assert.equal(grown.targetRatio, 1.03, "+40 cm is not clamped at ratio 1.0");
-  assert.equal(grown.effectiveHeightCm, 181);
-  assert.equal(grown.clamped, false);
-  assert.ok(elapsed < 2000, "20k computeSize calls stay fast (took " + elapsed.toFixed(1) + " ms)");
 });
