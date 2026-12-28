@@ -34,6 +34,10 @@ Maintained source lives under `Core/`, `UI/` and `Features/`. Run `npm run build
 - Optional feature failures are isolated by the composers and reported as degraded. A missing optional capability does not take down unrelated features; an essential startup failure makes health not ready.
 - See `Documentation/UPDATE-ARCHITECTURE.md`, `Documentation/COMPATIBILITY.md`, `Documentation/FEATURE-DEPENDENCIES.md`, `Documentation/RELEASE-PROCEDURE.md`, `Documentation/LIVE-VERIFICATION.md` and `Documentation/MODSDK-INTEGRATION.md`.
 
+## AI development workflow
+
+Agent instructions start at [AGENTS.md](AGENTS.md). The maintained project knowledge base lives in `AI/` (start with `AI/CURRENT-STATE.md` and `AI/FEATURE-MAP.md`), on-demand specialist skills live in `.agents/skills/<name>/SKILL.md`, and task workflows, checkpoints and decisions live in `AI/workflows/`, `AI/TASK-HANDOFF.md` and `AI/DECISIONS/`. Run `node scripts/check-ai-infra.js` to verify the knowledge base, skills, links and feature-map coverage. This infrastructure is development tooling only and adds no runtime code, dependencies or services.
+
 ## Architecture
 
 Start with [mindmap.md](mindmap.md) for the source-linked architecture map and [Documentation/MODSDK-INTEGRATION.md](Documentation/MODSDK-INTEGRATION.md) for the official Mod SDK integration reference.

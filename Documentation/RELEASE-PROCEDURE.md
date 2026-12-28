@@ -5,7 +5,7 @@ The release model is one permanent DEV userscript on `main` plus verified bundle
 ## Before merging
 
 1. Start from the latest `main` and work on a feature branch (for example `update-resilience`).
-2. For every stage: edit sources, update tests, run `npm run build:bundles`, run `npm test`, inspect the full diff, update `PROGRESS.md`/`AI_STATE.txt` when architecture or state changes, commit and push the branch.
+2. For every stage: edit sources, update tests, run `npm run build:bundles`, run `npm test`, inspect the full diff, update `PROGRESS.md`/`AI_STATE.txt`/`AI/CURRENT-STATE.md` and relevant `AI/` maps when architecture or state changes, commit and push the branch.
 3. Confirm the working tree is clean except intended changes.
 4. Confirm the DEV userscript location: `Puppet-Client-DEV.user.js` at the repository root; the Stable `Puppet-Client.user.js` stays untouched in this repository.
 5. Confirm `Puppet-Client-DEV.user.js` `@version` matches `package.json`; `LOADER_VERSION` is independent and only changes when the loader bootstrap changes.
@@ -27,11 +27,12 @@ The CI workflow `.github/workflows/bond-engine.yml` performs the same build, `gi
 ## Release checklist
 
 - [ ] All stage commits pushed to the working branch.
-- [ ] Full test suite passes (current expectation: 916 tests across 93 test files).
+- [ ] Full test suite passes (current expectation: 877 tests across 93 test files, verified 2026-12-28).
 - [ ] Build succeeds and `dist/` matches source exactly.
 - [ ] `dist/manifest.json` has the intended version, build ID, `minLoaderVersion`, `runtimeContract`, `protocolVersion`, 21 ordered bundles, byte sizes and SHA-256 hashes.
 - [ ] No stale extra file exists in `dist/` (the build refuses to run if one is present).
 - [ ] Build configuration validation passes (`Tests/Build.test.js`).
+- [ ] AI infrastructure check passes when AI docs, skills or `AGENTS.md` change (`node scripts/check-ai-infra.js`).
 - [ ] Loader tests include invalid/incompatible manifest, missing/extra/duplicate/wrong-order bundle, HTML, size/hash, retry exhaustion, CSP/execution failure and newer-build auto-update.
 - [ ] No overwrite of existing account data without a tested additive migration.
 - [ ] No protocol version change unless intentionally designed and tested.

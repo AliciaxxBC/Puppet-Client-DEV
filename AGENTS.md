@@ -1,216 +1,154 @@
-# AGENTS.md — Multi-Agent Development Rules for Puppet Client
+# AGENTS.md — Puppet Client DEV AI Engineering System
 
-This file is the permanent lead-agent contract for this repository.
-It applies to every substantial development task in this project.
-The user's current request may add constraints for one task, but it must not silently break these repository rules.
+This is the central entry point for every AI agent working on Puppet Client DEV. Read it first.
+The user's current request can add limits for one task; do not silently break the rules below.
+Repo facts that change (versions, build, tests) live in [AI/CURRENT-STATE.md](AI/CURRENT-STATE.md); source, `package.json` and `dist/manifest.json` always win over docs.
 
-## Read first
+## 1. What this project is
 
-Before changing anything, read:
+Puppet Client is one shared Bondage Club userscript for consensual Puppeteer/Puppet control. Every player installs the same client and can be a Puppeteer, a Puppet, or both.
+- Target repository: `AliciaxxBC/Puppet-Client-DEV` (DEV). The Stable repository `AliciaxxBC/Puppet-Client` and root `Puppet-Client.user.js` are off-limits.
+- Runtime: plain browser JavaScript IIFE modules, zero runtime dependencies (esbuild is the only dev dependency), Node >= 20 for build/tests. Live Bondage Club behaviour is **NOT TESTED** unless observed in the live game.
+- Repo map:
 
-- `AI_STATE.txt` sections A–C, J and Q. Earlier lettered sections are historical records.
-- `README.md`, `PROGRESS.md`, `Documentation/FILE_INVENTORY.md`, and the relevant spec in `Documentation/`.
-- `package.json`, `dist/manifest.json`, and the actual source files for the area you touch.
+| Path | Role |
+|---|---|
+| `Puppet-Client-DEV.user.js` | DEV loader 0.23.0 + account runtime. Do not edit for ordinary features. |
+| `package.json` | App version + test/build scripts (lead-owned). |
+| `scripts/build-config.js` | Single source for bundles, module order, versions, assets (lead-owned). |
+| `scripts/build-bundles.js`, `scripts/optimise.js`, `scripts/benchmark.js` | Build, minify, Node VM benchmark. |
+| `Core/`, `UI/` | Core systems (`runtime-1`/`runtime-2`) and panel workspaces (`runtime-2`). |
+| `Features/` | Lazy control workspaces, shared pure models, Puppet executors (`runtime-2`). |
+| `dist/`, `dist/manifest.json` | Generated bundles + manifest + logo. Never hand-edit. |
+| `Tests/` | 93 Node `node:test` + `node:vm` files with mocked game/DOM/SDK. |
+| `Documentation/` | Detailed specs and history (can be stale; check source). |
+| `AI/`, `.agents/skills/` | Maintained AI knowledge base + on-demand specialist skills. |
+| `AI_STATE.txt`, `PROGRESS.md` | Large detailed history records; consult only relevant entries. |
 
-Documentation can be stale. Check the source, `package.json` and `dist/manifest.json` before trusting any version or interface. Never assume the repo matches old docs.
+## 2. Read only what the task needs
 
-## Lead-only delegation
+Always: this file, [AI/CURRENT-STATE.md](AI/CURRENT-STATE.md), and [AI/TASK-HANDOFF.md](AI/TASK-HANDOFF.md) when resuming. Check Git state first.
+Then load only the relevant references:
+- Architecture, code location, dependencies: [AI/ARCHITECTURE.md](AI/ARCHITECTURE.md), [AI/FEATURE-MAP.md](AI/FEATURE-MAP.md), [AI/DEPENDENCY-MAP.md](AI/DEPENDENCY-MAP.md), [AI/COMPATIBILITY-MATRIX.md](AI/COMPATIBILITY-MATRIX.md).
+- Rules, pitfalls, performance, diagnostics: [AI/CODING-STANDARDS.md](AI/CODING-STANDARDS.md), [AI/KNOWN-PITFALLS.md](AI/KNOWN-PITFALLS.md), [AI/PERFORMANCE-RULES.md](AI/PERFORMANCE-RULES.md), [AI/TOOLING.md](AI/TOOLING.md).
+- Settled decisions: [AI/DECISIONS/README.md](AI/DECISIONS/README.md); task procedures: `AI/workflows/` below.
+- Detailed specs: `Documentation/<TOPIC>.md`, `mindmap.md`, `Documentation/FILE_INVENTORY.md`.
+- Do not load every skill or every document for every task. Search first (`code_search`, `glob`, `read_files`), read narrow ranges, follow the real call chain, and verify old notes against current source.
 
-- The top-level conversation agent is always the lead. It owns planning, delegation, coordination, integration, validation, review and the final report.
-- Spawned workers are implementation specialists. Use Freebuff's native `spawn_agents` tool and the `freebuff-projects-subagent` agent type where appropriate.
-- Workers must be real independent agent executions. Never simulate workers with personas or multiple roles in one conversation.
-- Workers cannot spawn more agents. Only the lead delegates.
-- Use only real tools and supported arguments. Do not invent agent types, flags or capabilities.
-- Give workers enough context to work without guessing. A worker gets the conversation as it was at spawn time, not later changes or later reports.
+| Task | Start with |
+|---|---|
+| New/changed control or executor | `AI/FEATURE-MAP.md`, `feature-development` skill, `Core/Control-Catalogue.js`, `scripts/build-config.js` |
+| Tethering, permissions, packets | `Core/Bond-Engine.js`, `Core/Session.js`, `Core/Transport.js`, `multiplayer` skill |
+| UI workspaces or mini controls | `ui-development` skill, shared tokens in `Core/Puppeteer-Core.js`, target workspace |
+| Performance concern | `AI/PERFORMANCE-RULES.md`, `performance-engineering` skill, `scripts/benchmark.js` |
+| Game/BC/Mod SDK/Echo compatibility | `AI/COMPATIBILITY-MATRIX.md`, `bc-compatibility` skill |
+| Storage, migration, validation, trust | `security` skill, `Core/Storage.js`, `Tests/Migration.test.js` |
+| Review or release | `code-auditing` / `release-management` skills, `AI/workflows/` |
 
-## When to use parallel agents
+## 3. Architecture essentials (do not break)
 
-- Small or single-file task: the lead does it directly. Do not spawn workers just to look busy.
-- Substantial feature: the default team is 6 workers plus the lead when six independent work packages exist. Actively use all six. Do not restrict a substantial task to three or four workers without a clear reason.
-- If fewer than six independent work packages exist, use fewer agents. Do not create artificial work.
-- Very large task: up to 6 workers in one `spawn_agents` call, with extra batches where justified. Never exceed 20 running agents.
-- Spawn only independent work packages. If two packages need the same file, redesign the split or do those changes sequentially.
-- Never assign the same file to two concurrent agents.
-- All agents share one working tree. Do not claim isolated Git worktrees or separate per-agent branches.
+- **Delivery:** the loader resolves the `main` commit, validates manifest v2 (`dist/manifest.json`), and verifies UTF-8 byte size, format and SHA-256 of every bundle/asset from the same commit before execution. Required startup bundles, in order: `bootstrap` (`Core/Vendor-Mod-SDK.js` + `Core/Mod-SDK.js`), `runtime-1` (core systems), `runtime-2` (Session, UI shell, catalogue, shared models, executors). Optional on demand: `branding` + 17 `control-<id>` bundles. `dist/` is generated by `npm run build:bundles`; CI runs `git diff --exit-code -- dist`.
+- **Features:** catalogue metadata in `Core/Control-Catalogue.js` (must match workspace strings exactly); lazy workspace `Features/Controls/<Name>.js`; shared pure model `Features/<Name>-Shared.js`; executor `Features/Executors/<Name>.js` registering commands with `Core/Puppet-Features.js`; composer installs in dependency order (e.g. Sedate before Speech Controls and Words) and uninstalls in reverse; each workspace defines its `mini` for pinned mini controls via `PuppetClientMiniShared`. Reuse these systems; do not create duplicates.
+- **State:** `Core/Storage.js` is the only account store (`Player.ExtensionSettings.PuppetClient`, schema 3, additive migrations, unknown fields preserved, newer schema rejected, read-back/rollback; no authoritative `localStorage`). `Core/Control-State.js` + `Core/Puppet-Core.js` + `Core/Puppeteer-Core.js` + `Core/Session.js` own control revisions, `operationId`s, requested/imposed records, tombstones and confirmation.
+- **Multiplayer:** `PUPPET/1` via `Core/Transport.js` (hidden room messages + BCX beep fallback). Sender identity comes only from the server envelope, never the packet body. `Core/Bond-Engine.js` is a pure state machine (relationship/consent/Safeword/permissions); `Core/Session.js` orchestrates peer verification, journal retries, reconciliation and one owned `ChatRoomCharacterUpdate` hook. Validation and authorization stay in engine/Session/executor, never only in the GUI.
+- **Hooks and Mod SDK:** one registration named `PuppetClient` (identity 1.31.0, vendored Mod SDK 1.2.0). Use owned, removable hooks via `Core/Compatibility.js` or the frozen `PuppetClientModSDK.api`; chain `next(args)` while passive; never overwrite game functions; remove every hook on cleanup. BCX/BC+ coexist through priority chaining.
+- **UI:** shared `--pc-*` tokens and `pc-*` classes from `Core/Puppeteer-Core.js`; scoped styles only; `textContent` for player/remote text (no `innerHTML`); stacking only from `Core/Layers.js` (watermark below panel, Text Overlay above panel); accessible, responsive and reduced-motion aware.
+- **Performance:** lazy per-control bundles; no idle timers, observers, listeners, polling or DOM scans; work only while active/visible; reuse nodes and shared models; clean up everything. Never trade loader integrity, security or reliability for speed.
+- **Versions are separate:** app/userscript 0.40.0; DEV loader 0.23.0; manifest v2 / `minLoaderVersion` 0.22.0; runtime contract 1; protocol `PUPPET/1` message version 1; storage schema 3; Mod SDK identity 1.31.0. Never treat them as one. Ordinary features and control bundles do not bump the loader or `minLoaderVersion`.
+- **Removed features stay removed:** Safemode, old profile-menu/Synchronisation UI, Perception `both`, Attention Spotlight, Key Confusion, Input Delay, standalone Echo receiver addon.
 
-## Adaptive team roles
+## 4. Commands and safe change loop
 
-Assign only the roles a task needs. One agent may cover several roles on a small task.
+No lint or typecheck script exists. Run the smallest check that covers the change:
 
-1. **Core Architecture Specialist** — core systems, runtime, state, storage, session, transport, shared infrastructure.
-2. **Feature Implementation Specialist** — feature modules, registration, lifecycle, dependencies, feature logic.
-3. **UI Specialist** — components, styling, interactions, dashboard and settings UI, consistency and accessibility.
-4. **Integration and Compatibility Specialist** — cross-module analysis, interface compatibility, dependency checks, regression investigation, fixes only in assigned files.
-5. **Testing and Quality Specialist** — unit, integration and regression tests, build checks, failure reproduction, coverage.
-6. **Independent Auditor and Optimiser** — independent review of architecture, security, reliability, unintended behavior, requirement coverage and optimisation opportunities. It is read-only and does not edit the files it reviews unless the lead explicitly reassigns it after the report.
+- `npm run build:bundles` — regenerate `dist/` bundles + manifest from source (after any `Core/`, `UI/`, `Features/` or `scripts/build-config.js` change).
+- `npm test` — full suite (`node --test`, 93 files); `node --test Tests/<Name>.test.js` — focused; `npm run test:bond-engine`, `npm run test:ui`, `npm run benchmark` also exist.
+- `git diff --exit-code -- dist` — CI check that committed `dist/` matches source.
+- `node --check <file>` — syntax check; `node scripts/check-ai-infra.js` — AI docs/skills/links drift check.
+- Safe loop: edit source -> `npm run build:bundles` -> focused tests -> full `npm test` -> `git diff --exit-code -- dist` -> update docs/maps -> commit source + regenerated `dist/` together. Never hand-edit `dist/`. New test files must be added to `scripts.test` in `package.json` (lead-owned).
+- Docs/AI-only changes: run `node scripts/check-ai-infra.js` and confirm application files, `package.json`, loader and `dist/` are untouched; no full suite or bundle rebuild is needed.
 
-## Task protocol
+| Change scope | Lightest useful verification |
+|---|---|
+| AI docs, skills, `AGENTS.md`, `AI/` | `node scripts/check-ai-infra.js` + scope diff; no build or full suite |
+| One control workspace or shared UI | focused feature/UI test + `npm run build:bundles` + `git diff --exit-code -- dist` |
+| Executor, shared model, core, storage, loader | focused suites (see `testing` skill) + full `npm test` + build + dist check |
+| Performance-sensitive path | relevant `Tests/*Performance*.test.js`; `npm run benchmark` only when measured paths change |
 
-### Phase A — Understand
+## 5. Quality gate and evidence
 
-Read the full request. Inspect the relevant architecture, existing instructions, tests, build scripts and dependencies. Record the current branch, `git status` and any uncommitted user changes.
+Every substantial change must pass this gate: solves the real request; preserves existing behaviour; fits the architecture; has no unintended side effects; keeps performance and compatibility; handles lifecycle/cleanup; passes relevant tests/build; updates docs/maps; stays in authorised scope.
+Evidence levels: source inspection, static analysis, automated tests (Node VM/mocks), successful build, live runtime. Only live runtime proves live behaviour; report live Bondage Club/BCX/BC+/Echo/browser checks as **NOT TESTED** unless actually observed. Never claim work, tests, commits or deployment that did not happen.
+Workflows: [task-investigation](AI/workflows/task-investigation.md), [feature-implementation](AI/workflows/feature-implementation.md), [bug-investigation](AI/workflows/bug-investigation.md), [swarm-execution](AI/workflows/swarm-execution.md), [independent-review](AI/workflows/independent-review.md), [release-verification](AI/workflows/release-verification.md).
+Work selection: investigate intelligently, implement efficiently, verify the important things. Prefer a targeted fix over a rewrite, the lightest verification that gives confidence, and no repo-wide audit/test sweep for routine changes. Map changed files to tests with the `testing` skill and [AI/FEATURE-MAP.md](AI/FEATURE-MAP.md).
 
-### Phase B — Architect
+## 6. Specialist skills (`.agents/skills/`)
 
-Split the task into work packages. For each package define:
+Freebuff discovers project skills at `.agents/skills/<name>/SKILL.md` (YAML frontmatter `name` + `description`) and loads them on demand. The user can ask an agent to use a named skill. Load only the applicable skill(s):
 
-- Objective and exact scope.
-- Files the agent may edit.
-- Files the agent must not edit.
-- Dependencies and required interfaces.
-- Completion criteria and required tests.
+| Skill | Use for |
+|---|---|
+| `architecture` | Understanding components, tracing execution paths, mapping dependencies before a cross-cutting change. |
+| `feature-development` | Adding/changing a control, executor, shared model, mini, persistence or UI wiring safely. |
+| `performance-engineering` | Hot paths, timers/observers, DOM updates, storage/transport load, bundle size, measurement. |
+| `ui-development` | Workspaces, panels, popups, minis, shared tokens/styles, accessibility and responsive behaviour. |
+| `bc-compatibility` | Game APIs/DOM, Mod SDK hooks, BCX/BC+/Echo interactions, version-dependent behaviour. |
+| `multiplayer` | Transport, packets, Session, permissions, sync, control state and other players' views. |
+| `testing` | Choosing and running the lightest useful verification; honest evidence reporting. |
+| `security` | Trust boundaries, validation, authorization, manifest integrity, storage privacy, DOM safety. |
+| `code-auditing` | Independent read-only review of finished changes against spec and quality gate. |
+| `release-management` | Git safety, version consistency, build/test/release checklist, push verification, rollback. |
 
-Define shared interfaces and data contracts before parallel work starts. Do not launch work that depends on unfinished work.
+## 7. Knowledge base, checkpoints and handoff
 
-### Phase C — Delegate
+- [AI/CURRENT-STATE.md](AI/CURRENT-STATE.md) is the short verified snapshot (versions, build, tests). Keep it short and replace it after substantial work; never paste history.
+- [AI/TASK-HANDOFF.md](AI/TASK-HANDOFF.md): for substantial tasks keep one concise checkpoint (objective, status, completed, files changed, discoveries, decisions, outstanding tasks, blockers, next action, verification + evidence level). Update at milestones and before context limits/handoff; replace the slot, do not append. Clear it on completion. A resuming agent reads `AGENTS.md`, `CURRENT-STATE`, the checkpoint, then verifies Git state and source before continuing.
+- `PROGRESS.md` and `AI_STATE.txt` are detailed historical records: add only a concise entry to `PROGRESS.md` for substantial work; update `AI_STATE.txt` only when architecture/state/guidance changes (keep it concise, do not redesign or append huge summaries). Source wins over all docs.
+- Update `AI/` maps when architecture, bundles, hooks, storage, protocol or performance design changes. Record settled architectural decisions as short ADRs in [AI/DECISIONS/README.md](AI/DECISIONS/README.md) (supersede, do not rewrite history). Run `node scripts/check-ai-infra.js` after changing AI infrastructure.
 
-Launch independent packages together in one `spawn_agents` call when possible. Every spawn prompt must be self-contained and include:
+## 8. Lead and worker rules (real agents only)
 
-- Scope, exclusive owned files, and forbidden files.
-- Relevant architecture and interfaces.
-- Project rules, build and test commands.
-- Whether the worker is read-only or may edit.
-- The required completion report.
+- The top-level agent is always the lead: it owns planning, delegation, coordination, integration, validation, review and the final report. Spawned workers are implementation specialists.
+- Use Freebuff's native `spawn_agents` with real agent types (`freebuff-projects-subagent`, `researcher-web`, `freebuff-auditor`). Never simulate workers with personas or fake parallelism. Verified limits: up to 6 agents per call, up to 20 concurrent code subagents with Projects access; not available in Plan or sponsored runs; all workers share one working tree (no isolated worktrees); workers cannot spawn agents and report only to the lead.
+- Small or single-file task: the lead does it directly. Substantial feature with six independent packages: use six workers; use fewer when fewer truly independent packages exist. Never create artificial work and never assign the same file to two concurrent agents.
+- Every worker prompt is self-contained: objective, exact owned files, forbidden files, architecture/contracts, relevant rules, verification allowed, report format. Every worker report covers: status/summary, files changed, exact commands and outcomes, tests (passed/failed/not run/blocked), unresolved risks, what it did not do.
+- Adaptive roles: core architecture; feature implementation; UI; integration/compatibility; testing/QA; independent auditor/optimiser (read-only during review). The lead relays findings between workers, integrates the actual diff, checks wiring, runs final validation itself, and launches one independent read-only auditor for substantial work before merging.
 
-Spawned workers may not automatically receive this file. Put the needed rules in every worker prompt.
+## 9. File ownership and shared chokepoints
 
-### Phase D — Coordinate
+The lead owns these unless it explicitly assigns one owner for one round: `package.json`, `scripts/build-config.js`, `Puppet-Client-DEV.user.js`, `dist/` and `dist/manifest.json`, `AGENTS.md`, `AI_STATE.txt`, `PROGRESS.md`, `AI/CURRENT-STATE.md`, shared documentation.
+Workers normally own disjoint source/test/AI files under `Core/`, `UI/`, `Features/`, `Tests/`, `AI/`, `.agents/skills/`, `Documentation/`. The lead does the final `dist` rebuild; workers must not race on generated output or shared docs.
 
-Workers report only to the lead. There is no assumed direct worker-to-worker channel. The lead relays decisions and findings between workers. If new dependencies appear, launch a second batch or do the integration work itself. Do not assume a worker saw anything created after its spawn.
+## 10. Repository rules
 
-### Phase E — Integrate
-
-The lead inspects the actual Git diff. Respect exclusive file ownership and never overwrite another agent's work. Check imports, exports, registrations, feature wiring and dependencies. Verify that new behavior is connected to the real runtime, not only present in a file. Remove temporary artifacts where appropriate.
-
-### Phase F — Validate
-
-The lead owns final validation and runs the checks itself. Do not trust worker summaries alone.
-
-- For substantial work, the auditor or QA agent independently reviews the finished changes.
-- If a test fails: find the responsible change, reproduce it, delegate a focused repair where useful, and rerun the affected tests.
-- Rerun the complete suite before declaring success.
-- Never hide, skip or weaken tests to get a pass.
-
-## Worker completion report
-
-Each worker must report:
-
-1. Status and summary of work done.
-2. Files changed.
-3. Exact commands run and their outcomes.
-4. Tests: passed, failed, not run, or blocked.
-5. Unresolved problems and risks.
-6. Anything it did not do.
-
-Never claim work, tests, commits or results that did not happen.
-
-## File ownership and shared chokepoints
-
-The lead owns these unless it explicitly assigns one owner for one round:
-
-- `package.json`, `scripts/build-config.js`, `Puppet-Client.user.js`
-- `dist/` and `dist/manifest.json`
-- `PROGRESS.md`, `AI_STATE.txt`, `README.md`, shared documentation
-
-Workers normally own disjoint source and test files under `Core/`, `UI/`, `Features/`, `Tests/` and `Documentation/`.
-
-The lead does the final `dist` rebuild after all source edits. Workers must not race on generated output or shared docs.
-
-## Repository rules
-
-- Maintained source lives in `Core/`, `UI/`, `Features/`, `scripts/`, `Tests/`, and hand-edited `Puppet-Client.user.js`.
-- `dist/*` and `dist/manifest.json` are generated. Never hand-edit them. Run `npm run build:bundles` and commit source with regenerated `dist`.
-- `scripts/build-config.js` is the single source for bundle allow-list, module order and manifest versions. Update related tests when this changes.
-- `.gitattributes` keeps `dist/**` as LF. Bundle byte size and SHA-256 are checked.
-- The project has zero dependencies and uses plain browser JavaScript (IIFE modules), Node >= 20. Do not add packages unless truly required.
-- Version concepts are separate: app `@version` / `package.json`, `LOADER_VERSION`, `minLoaderVersion`, runtime contract, storage schema 3 and protocol `PUPPET/1`. Do not treat them as one version.
-- Storage migrations must be additive, preserve unknown fields, and reject newer unsupported schemas.
-- For `PUPPET/1`, sender identity comes from the server envelope, never from the packet body. Do not silently reinterpret old packets.
-- Keep validation and authorization in `Core/Bond-Engine.js` and `Core/Session.js`, not in the GUI.
-- Keep the single Mod SDK registration named `PuppetClient`.
-- Preserve feature installer dependency order (for example, Sedate before Speech Controls and Words, as defined in `scripts/build-config.js`).
-- Fail closed. Do not add fake fallbacks or swallow errors.
-- Preserve existing optimizations and working behavior. Avoid unrelated refactors, duplicated systems and competing sources of truth.
+- Maintained source lives in `Core/`, `UI/`, `Features/`, `scripts/`, `Tests/`, hand-edited `Puppet-Client-DEV.user.js`, docs and AI infrastructure. `dist/*` is generated; never hand-edit it; `.gitattributes` keeps `dist/**` LF.
+- `scripts/build-config.js` is the single source for bundle allow-list, module order, manifest versions and assets; update related tests (`Tests/Build.test.js`) when it changes.
+- Zero dependencies; plain browser JavaScript (IIFE modules); Node >= 20. Do not add packages, external services or tools unless truly required and the user agrees.
+- Storage migrations are additive, preserve unknown fields and reject newer unsupported schemas. `PUPPET/1` sender identity comes from the server envelope only; never reinterpret old/unsupported packets. Keep validation/authorization in `Core/Bond-Engine.js` and `Core/Session.js`. Keep one Mod SDK registration `PuppetClient`. Preserve feature installer dependency order.
+- Preserve existing optimizations and working behaviour. Fail closed: no fake fallbacks, no swallowed startup errors, no unrelated refactors, no competing sources of truth.
 - Do not edit or commit `.freebuff/project-id` or `.freebuff/.gitignore`.
 
-## Git safety
+## 11. Git safety and automatic deployment
 
-At the start of every task:
+- Start every task: record the current branch and `git status`; identify existing uncommitted changes; never discard them; never run destructive reset/clean commands.
+- Work on a dedicated task branch from the appropriate starting point; never work directly on `main`. Never force-push or rewrite existing history.
+- Standing approval exists for automatic deployment of fully tested, completed substantial work: wait for all agents, integrate and check runtime wiring, run full `npm test` + `npm run build:bundles` + `git diff --exit-code -- dist`, complete independent review and fix findings, update docs, review the full diff, commit intended changes, merge into `main`, push `main` to `origin`, and verify remote `main` contains the commit. Never push incomplete, untested or broken work. If a merge conflict, test failure, auth/permission limit or other blocker prevents a safe push, stop and report the exact issue.
+- Commit only when asked or when the task requires it; commit only intended files (never unrelated user changes). Do not stop after a local commit for completed feature work.
 
-1. Record the current branch and `git status`.
-2. Identify existing uncommitted changes. Never discard them.
-3. Never run destructive reset or clean commands.
+## 12. Required final report
 
-For development tasks:
+Every substantial task ends with: **Summary** (request + done); **Agent activity** (real agents, responsibilities, completion, extra coordination); **Files changed**; **Architecture** (decisions/interfaces); **Testing** (exact commands and actual results split into Passed / Failed / Not run / Blocked); **Git** (branch, commit hash, push success, remote `main` verification, whether `main` changed, or exact blocker); **Remaining work** (honest open problems). Never fabricate agent activity, tests, commits or deployment status.
 
-- Work on a dedicated task branch from the appropriate starting point.
-- Never work directly on `main`.
-- Keep unrelated existing working-tree changes intact.
-- Do not claim per-agent worktree isolation. Agents share the same directory.
-- Inspect changed files before committing. Use meaningful commit messages.
-- Commit only when asked or when the task requires it.
-- Do not force-push or rewrite existing history.
-- The user has given standing approval for the automatic deployment rule below. It applies only to fully tested, completed feature work. Never push incomplete, untested or broken work.
+## 13. Freebuff activation and limits
 
-### Automatic deployment to main
+- Root `AGENTS.md` is Freebuff's persistent project-instruction file (limit 64,000 characters). Freebuff Desktop keeps project instructions **off by default**: enable them in Settings, or include "Follow AGENTS.md" in the task prompt for reliability.
+- Skills are discovered from `.agents/skills/<name>/SKILL.md` (project `.agents/skills` has priority; `.claude/skills` is also supported). They load on demand; there is no custom slash-command registry. Ask the agent to use the named skill, for example: "Use the `feature-development` skill and implement ...".
+- Models are selected by the user/session; project files cannot force a model or remove usage limits. Use stronger reasoning for architecture, security, performance and difficult debugging; use fast direct edits for docs and mechanical changes. See [AI/TOOLING.md](AI/TOOLING.md).
+- MCP servers: none are configured; `.agents/mcp.json` is the supported project config location and should be used only for a trusted, necessary integration with user approval. Do not install arbitrary MCP servers or services.
+- Super-Swarm requests: ask for "Super-Swarm" or name the workflow; the lead applies [swarm-execution](AI/workflows/swarm-execution.md) (independent packages, exclusive files, real parallel workers, independent audit). If subagents are unavailable, the lead uses the documented sequential fallback and says so.
 
-For substantial feature work, finish the task with these steps:
-
-1. Wait until every spawned agent has finished and returned its report.
-2. Integrate all completed changes and check that they are wired into the runtime.
-3. Run the full test suite (`npm test`) and the production build (`npm run build:bundles`, then `git diff --exit-code -- dist`).
-4. Perform an independent regression and quality review.
-5. Fix all issues and repeat validation until every required check passes.
-6. Update the relevant documentation, including `PROGRESS.md` and `AI_STATE.txt` where applicable.
-7. Review the complete `git diff`. Ensure no unrelated existing user changes are included.
-8. Commit the intended changes with a clear, descriptive message.
-9. Merge the task branch into `main` and push `main` to the GitHub repository (`origin`).
-10. Verify that remote `main` contains the new commit.
-
-- Do not stop after a local commit. Pushing tested, successful work to `main` is part of task completion.
-- Never discard unrelated user changes. Never force-push or rewrite history.
-- If a merge conflict, failing test, authentication problem, permission limit or other blocker prevents a safe push, stop and report the exact issue. Do not claim success.
-
-## Testing and build checks
-
-Real commands in this repo:
-
-- `npm run build:bundles` — regenerate bundles and manifest.
-- `npm test` — full test suite (`node --test`, 28 files).
-- `git diff --exit-code -- dist` — CI check that committed `dist` matches source.
-- `node --check <file>` — syntax check.
-- `npm run test:bond-engine`, `npm run test:ui`, `npm run benchmark` — narrower commands.
-
-There is no lint or typecheck script. Tests use Node VM with a mocked game/SDK. Live Bondage Club behavior is not tested by these commands. Report it as **NOT TESTED** unless actually observed in the live game.
-
-## Documentation and project memory
-
-After substantial work:
-
-- Update `PROGRESS.md` with the new task record.
-- Update `AI_STATE.txt` if architecture, state or agent guidance changed. Keep historical sections and update the current section honestly.
-- Update relevant files in `Documentation/`.
-- Record decisions, interfaces, dependencies, test results, known limits and the verification boundary.
-
-Do not duplicate stale information across documents. A source file existing does not mean a feature is complete. Completion means it is wired into the real application and validated.
-
-## Required final report
-
-Every substantial task ends with these sections:
-
-1. **Summary** — what was requested and what was done.
-2. **Agent activity** — number of real agents launched, their responsibilities, which completed, and what needed extra coordination.
-3. **Files changed** — important modified and created files.
-4. **Architecture** — significant decisions and interfaces.
-5. **Testing** — exact commands and actual results, split into Passed / Failed / Not run / Blocked.
-6. **Git** — current branch, commit hash, confirmation that the push succeeded, confirmation that remote `main` contains the commit (or the exact blocker), and whether `main` changed.
-7. **Remaining work** — honest list of open problems.
-
-Never fabricate agent activity, test results, commits or deployment status.
-
-## How this file is activated in Freebuff Desktop
-
-- Root `AGENTS.md` is Freebuff's official persistent project-instruction file (limit 64,000 characters).
-- Desktop keeps project instructions OFF by default. The user must enable the project-instructions setting in Settings for this file to load automatically.
-- For a critical task, including "Follow AGENTS.md" in the prompt adds reliability.
-- Do not create invented `.freebuff` config files. Project skills in `.agents/skills/<name>/SKILL.md` are optional on-demand procedures and do not replace this file.
+Example prompts for future chats:
+- "Follow AGENTS.md. Use the `feature-development` skill to add <feature>."
+- "Super-Swarm: implement <task> with independent work packages and an independent read-only audit."
+- "Use the `code-auditing` skill to review the changes on this branch."
+- "Use the `release-management` skill and prepare <release> for DEV main."
