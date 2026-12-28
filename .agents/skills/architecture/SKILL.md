@@ -24,11 +24,11 @@ Authority order: actual source plus `scripts/build-config.js`, `package.json` an
 
 ## Project architecture in one screen
 
-- One Bondage Club userscript per repository: `Puppet-Client-DEV.user.js` (DEV loader 0.23.0). The Stable `Puppet-Client.user.js` and `AliciaxxBC/Puppet-Client` are off-limits.
+- One Bondage Club userscript per repository: `Puppet-Client-DEV.user.js` (DEV loader; current version in `AI/CURRENT-STATE.md`). The Stable `Puppet-Client.user.js` and `AliciaxxBC/Puppet-Client` are off-limits.
 - The loader resolves the `main` commit, validates `dist/manifest.json` (format 2) and verifies UTF-8 byte size, SHA-256 and format of every bundle and asset before execution.
 - Required startup bundles: `dist/Puppet-Client.bootstrap.js` (`Core/Vendor-Mod-SDK.js`, `Core/Mod-SDK.js`), `dist/Puppet-Client.runtime-1.js` (core systems), `dist/Puppet-Client.runtime-2.js` (Session, UI, shared models, executors).
 - Optional on-demand bundles: `dist/Puppet-Client.branding.js` and 17 `dist/Puppet-Client.control-<id>.js` control workspaces.
-- `scripts/build-config.js` is the single source of truth for bundles, module order, versions and assets. `Core/Control-Catalogue.js` holds frozen metadata (17 controls) so the Control workspace renders before any control bundle loads.
+- `scripts/build-config.js` is the single source of truth for bundles, module order, versions and assets. `Core/Control-Catalogue.js` holds frozen metadata for every control so the Control workspace renders before any control bundle loads.
 - `runtime-1` order: `Core/Layers.js`, `Core/Compatibility.js`, `Core/Contracts.js`, `Core/Health.js`, `Core/Activity-Log.js`, `Core/Control-State.js`, `Core/Storage.js`, `Core/Logo.js`, `Core/Puppeteer-Core.js`, `Core/Puppet-Core.js`, `Core/Transport.js`, `Core/Bond-Engine.js`.
 - `runtime-2`: `Core/Session.js`, Tethering/Control/Active/Logs UI (plus Mini Controls and Active model/sync), feature composers, shared models and all Puppet-side executors.
 - `branding.js` holds only `Core/Branding.js`. Each control bundle holds one `Features/Controls/<Name>.js` workspace (Position Controller also bundles `Features/Position-Icons.js`).
@@ -36,7 +36,7 @@ Authority order: actual source plus `scripts/build-config.js`, `package.json` an
 
 ## Execution paths to trace
 
-- Startup: `Puppet-Client-DEV.user.js` loader, manifest and bundle verification, bootstrap (one Mod SDK registration `PuppetClient` 1.31.0), `runtime-1`, `runtime-2`, then `startRuntime()` account attach. The pre-login panel exists from `Core/Puppeteer-Core.js`; cleanup runs on logout, account switch and pagehide.
+- Startup: `Puppet-Client-DEV.user.js` loader, manifest and bundle verification, bootstrap (one Mod SDK registration `PuppetClient`), `runtime-1`, `runtime-2`, then `startRuntime()` account attach. The pre-login panel exists from `Core/Puppeteer-Core.js`; cleanup runs on logout, account switch and pagehide.
 - Feature command path: Control workspace (`Features/Controls/*.js`) or pinned mini, `Puppeteer-Core` feature API, `sendCommand`, `Core/Transport.js` (PUPPET/1 hidden room message or beep), `Core/Session.js` verification, `Core/Puppet-Core.js` authorization and Control-State persistence, `Puppet-Features` executor (`Features/Executors/*.js`), then response, acknowledgement and presence.
 - Relationship path: `Core/Bond-Engine.js` is the pure state machine; `Core/Session.js` orchestrates verification, consent transactions, journal retries and reconciliation. Authorization and validation stay in engine/session/executor, never only in the GUI.
 - Persistence: `Core/Storage.js` owns `Player.ExtensionSettings.PuppetClient` (schema 3): additive migrations, unknown-field preservation, read-back verification with rollback, 250 ms coalescing for settings/positions, `miniWindows`, `activityLog`, per-control `libraries` and the journal.

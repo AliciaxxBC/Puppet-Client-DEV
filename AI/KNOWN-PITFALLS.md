@@ -24,7 +24,7 @@ Related: [ARCHITECTURE.md](ARCHITECTURE.md), [CODING-STANDARDS.md](CODING-STANDA
    **Rule:** always use `new TextEncoder().encode(...)` (the loader has `getUtf8Encoder()`). Keep manifest validation, UTF-8 byte size, IIFE-wrapper and SHA-256 checks, and verify loader changes with the mocked-browser tests in `Tests/Loader.test.js`. Source: `Puppet-Client-DEV.user.js`, `AI_STATE.txt` section I.
 
 5. **Version concepts are separate.**
-   Current verified values: app/package `0.40.0`; DEV loader `0.23.0`; Stable loader `0.18.0`; manifest format `2`; `minLoaderVersion` `0.22.0`; runtime contract `1`; protocol `PUPPET/1` message version `1`; storage schema `3`; Mod SDK identity `1.31.0`; vendored Mod SDK `1.2.0`.
+   The version concepts are app/package (and userscript `@version`), DEV loader, Stable loader, manifest format, `minLoaderVersion`, runtime contract, protocol/message version, storage schema, Mod SDK identity and vendored SDK. Verified current values live in [CURRENT-STATE.md](CURRENT-STATE.md).
    **Rule:** never treat them as one version. Do not bump `LOADER_VERSION`, `@version`/package version or `MIN_LOADER_VERSION` for ordinary feature or control-bundle releases. Raise `MIN_LOADER_VERSION` only when an older loader genuinely cannot validate the changed manifest. Source: `scripts/build-config.js` comments, `AI_STATE.txt` section A/E, `Tests/Build.test.js`, `Tests/Loader.test.js`.
 
 6. **Wrong repository or loader.**
@@ -38,7 +38,7 @@ Related: [ARCHITECTURE.md](ARCHITECTURE.md), [CODING-STANDARDS.md](CODING-STANDA
    **Rule:** declare real dependencies on module definitions (`Features/Executors/Words.js` uses `dependencies: ["sedate"]`), keep `scripts/build-config.js` order (Sedate before Speech Controls and Words; Speech Rules before Speech Controls; Text-Overlay-Shared before the Text Overlay executor; shared models before executors), and let the composers install in dependency order and uninstall in reverse. Do not rely on load order alone for runtime dependencies. Source: `Core/Puppet-Features.js`, `Features/Executors/Words.js`, `AI_STATE.txt` section Q.
 
 8. **Catalogue and workspace metadata drift.**
-   `Tests/Build.test.js` asserts exact equality between `Core/Control-Catalogue.js` (id, title, description, keywords for all 17 controls) and the literals in each `Features/Controls/<Name>.js`. A control bundle may contain only its workspace (plus `Features/Position-Icons.js` for `position-controller`).
+   `Tests/Build.test.js` asserts exact equality between `Core/Control-Catalogue.js` (id, title, description, keywords for all catalogue controls) and the literals in each `Features/Controls/<Name>.js`. A control bundle may contain only its workspace (plus `Features/Position-Icons.js` for `position-controller`).
    **Rule:** update the catalogue, the workspace, `scripts/build-config.js` (`CONTROL_BUNDLES` and `BUNDLES`) and tests together.
 
 9. **Wrong bundle placement.**
@@ -88,7 +88,7 @@ Related: [ARCHITECTURE.md](ARCHITECTURE.md), [CODING-STANDARDS.md](CODING-STANDA
     **Rule:** never claim live behaviour from tests or a successful build. Report live checks as **NOT TESTED** and list what still needs live observation (`Documentation/LIVE-VERIFICATION.md`).
 
 19. **Toolchain assumptions.**
-    Node >= 20 is required (verified locally: Node v26.15.1, npm 11.21.3), the session shell is Git Bash on Windows, there is no lint or typecheck script, and `npm test` lists 93 test files explicitly in `package.json`. New test files must be added to that `test` script, which the lead owns during parallel work.
+    Node >= 20 is required (verified locally: Node v26.15.1, npm 11.21.3), the session shell is Git Bash on Windows, there is no lint or typecheck script, and `npm test` lists every test file explicitly in `package.json` (count in `CURRENT-STATE.md`). New test files must be added to that `test` script, which the lead owns during parallel work.
     **Rule:** use `node --check <file>` for syntax, `node scripts/check-ai-infra.js` for AI infrastructure checks, and never assume a new test file runs automatically.
 
 ## Agent workflow

@@ -2,6 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-12-28
+**Values in this record:** at acceptance; current verified values are in [../CURRENT-STATE.md](../CURRENT-STATE.md).
 
 ## Context
 
@@ -18,7 +19,7 @@ Puppet Client is one Bondage Club userscript installed once by each player. Appl
 ## Consequences
 
 - Users get application and control updates on next page load; the Stable `Puppet-Client.user.js` stays untouched in this repository.
-- `minLoaderVersion` (currently `0.22.0`) exists only to stop loaders that cannot consume the manifest; do not raise it for ordinary releases.
+- `minLoaderVersion` (value at acceptance `0.22.0`) exists only to stop loaders that cannot consume the manifest; do not raise it for ordinary releases.
 - Loader changes require mocked-browser tests in `Tests/Loader.test.js`; loader/build drift is caught by `Tests/Build.test.js`.
 
 ## Sources

@@ -1,7 +1,7 @@
 # Coding standards
 
 Applies to maintained source in `Core/`, `UI/`, `Features/`, `scripts/` and hand-edited `Puppet-Client-DEV.user.js`.
-The code is the final authority; this file summarises verified conventions for app `0.40.0`.
+The code is the final authority; this file summarises verified conventions. Current verified versions are in [CURRENT-STATE.md](CURRENT-STATE.md).
 Related: [ARCHITECTURE.md](ARCHITECTURE.md), [FEATURE-MAP.md](FEATURE-MAP.md), [COMPATIBILITY-MATRIX.md](COMPATIBILITY-MATRIX.md), [../AGENTS.md](../AGENTS.md).
 
 ## Module shape
@@ -50,8 +50,8 @@ Related: [ARCHITECTURE.md](ARCHITECTURE.md), [FEATURE-MAP.md](FEATURE-MAP.md), [
 
 ## Hooks and feature lifecycle
 
-- There is one Mod SDK registration: `PuppetClient` (`Core/Mod-SDK.js`, identity version `1.31.0`) on the vendored Mod SDK `1.2.0`. Never register a second identity or replace a game function directly.
-- Register hooks through `Core/Compatibility.js` `registerHook(owner, functionName, priority, handler)` (owned, deduplicated, wrapped, disposable) and always call `dispose()` on cleanup. Keep the agreed priority chain in mind: `Core/Transport.js` uses `100`; `Core/Session.js` owns `ChatRoomCharacterUpdate`; BCX-compatible overlap wrappers call `next(args)` while passive; Perception's shadow-only `DrawArousalMeter` redirect uses `Number.MAX_SAFE_INTEGER`; Puppet Size wardrobe/height hooks use priority `1000` (observer `900`).
+- There is one Mod SDK registration: `PuppetClient` (`Core/Mod-SDK.js`) on the vendored Mod SDK (`Core/Vendor-Mod-SDK.js`); current versions are in [CURRENT-STATE.md](CURRENT-STATE.md). Never register a second identity or replace a game function directly.
+- Register hooks through `Core/Compatibility.js` `registerHook(owner, functionName, priority, handler)` (owned, deduplicated, wrapped, disposable) and always call `dispose()` on cleanup. Caveat: the Compat error wrapper can call `next(args)` again after a post-`next` throw, so `Core/Session.js` uses the direct frozen SDK API for its single `ChatRoomCharacterUpdate` hook; do not change it to Compat. Keep the agreed priority chain in mind: `Core/Transport.js` uses `100`; `Core/Session.js` owns `ChatRoomCharacterUpdate`; BCX-compatible overlap wrappers call `next(args)` while passive; Perception's shadow-only `DrawArousalMeter` redirect uses `Number.MAX_SAFE_INTEGER`; Puppet Size wardrobe/height hooks use priority `1000` (observer `900`).
 - A hook must be inert when its feature is inactive, must not throw into game code, and must restore any lent fields in `finally`.
 - Register feature modules through `Core/Puppeteer-Features.js` or `Core/Puppet-Features.js` with `id`, optional `dependencies`, and `register(api)` returning a cleanup function (or object with `unmount`). The composers install in deterministic dependency order, isolate failures and uninstall in reverse.
 - Declare real module dependencies (`Features/Executors/Words.js` uses `dependencies: ["sedate"]`) and keep installer order in `scripts/build-config.js` consistent (Sedate before Speech Controls and Words).

@@ -11,7 +11,7 @@ Goal: ensure the DEV repository is safe, tested, consistent and correctly publis
 
 ## 2. Confirm version and build facts from source
 
-Read `package.json`, `dist/manifest.json`, `scripts/build-config.js` and `Puppet-Client-DEV.user.js`; never trust old prose. Current verified values are in [../CURRENT-STATE.md](../CURRENT-STATE.md) and [../COMPATIBILITY-MATRIX.md](../COMPATIBILITY-MATRIX.md): app/userscript `0.40.0`, DEV loader `0.23.0`, manifest v2, `minLoaderVersion` `0.22.0`, runtime contract `1`, protocol `PUPPET/1`, storage schema `3`, 21 bundles (3 required startup + branding + 17 controls). Ordinary feature/control releases do not bump loader or `minLoaderVersion`; check whether the task genuinely changed versions.
+Read `package.json`, `dist/manifest.json`, `scripts/build-config.js` and `Puppet-Client-DEV.user.js`; never trust old prose. Verified current values live in [../CURRENT-STATE.md](../CURRENT-STATE.md); ownership and rules are in [../COMPATIBILITY-MATRIX.md](../COMPATIBILITY-MATRIX.md). Ordinary feature/control releases do not bump the loader or `minLoaderVersion`; check whether the task genuinely changed versions.
 
 ## 3. Run the checks
 
@@ -33,7 +33,7 @@ git diff --name-only main...HEAD
 git diff --stat main...HEAD
 ```
 
-Confirm no application files (`Core/`, `UI/`, `Features/`, `Tests/`, `scripts/build-config.js`, `Puppet-Client-DEV.user.js`, `Puppet-Client.user.js`, `package.json`, `dist/`) changed. CI (`.github/workflows/bond-engine.yml`) rebuilds, checks `git diff --exit-code -- dist` and runs `npm test` on every push. Full checklist: [../../Documentation/RELEASE-PROCEDURE.md](../../Documentation/RELEASE-PROCEDURE.md).
+Confirm no application files (`Core/`, `UI/`, `Features/`, `Tests/`, `scripts/build-config.js`, `Puppet-Client-DEV.user.js`, `Puppet-Client.user.js`, `package.json`, `dist/`) changed. CI (`.github/workflows/bond-engine.yml`) rebuilds, checks `git diff --exit-code -- dist`, validates AI infrastructure (`node scripts/check-ai-infra.js`) and runs `npm test` on every push. Full checklist: [../../Documentation/RELEASE-PROCEDURE.md](../../Documentation/RELEASE-PROCEDURE.md).
 
 ## 4. Review and document
 
@@ -47,7 +47,7 @@ Confirm no application files (`Core/`, `UI/`, `Features/`, `Tests/`, `scripts/bu
 2. Merge the task branch into `main`; re-run build, dist check and tests after any conflict resolution. Never force-push or rewrite history.
 3. Push `main` to `origin` (standing approval applies only to fully tested, completed substantial work). If auth/permission/conflict blocks the push, stop and report the exact blocker — do not claim success.
 4. Verify remote: `git ls-remote origin refs/heads/main` equals local `git rev-parse HEAD`; `git status --short` clean.
-5. When a real app release was published, verify the raw DEV files from that exact commit: `Puppet-Client-DEV.user.js`, `dist/manifest.json`, all 21 bundles and `dist/puppetlogo.png`; compare bytes/SHA-256 with the commit and manifest; confirm `buildId` is the first 16 hex characters of SHA-256 over ordered `path:sha256` lines (bundles then `asset:` lines); confirm manifest `version` matches `package.json` and URLs still target DEV `main`.
+5. When a real app release was published, verify the raw DEV files from that exact commit: `Puppet-Client-DEV.user.js`, `dist/manifest.json`, all bundles listed in the manifest and `dist/puppetlogo.png`; compare bytes/SHA-256 with the commit and manifest; confirm `buildId` is the first 16 hex characters of SHA-256 over ordered `path:sha256` lines (bundles then `asset:` lines); confirm manifest `version` matches `package.json` and URLs still target DEV `main`.
 6. Report branch, commit hash, push result, remote verification, whether `main` changed, exact checks run and any remaining live **NOT TESTED** items.
 
 ## Rollback

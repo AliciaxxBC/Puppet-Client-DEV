@@ -18,7 +18,7 @@ All source modules are in `../scripts/build-config.js` `BUNDLES`. The build vali
 | `branding` (optional) | runtime-1 | `Core/Branding.js` reads the loader-verified `PuppetClientBrandingAsset` and `Core/Logo.js` fallback. |
 | `control-<id>` (optional, 17) | runtime-2 + loader | One workspace each in `Features/Controls/`; `control-position-controller` additionally bundles `Features/Position-Icons.js` before its workspace. The control registers its mount/mini with `UI/Control-Panel.js`; the workspace may use shared models already in runtime-2. |
 
-Rule: never move a module across bundles or change order without editing `../scripts/build-config.js`, running `npm run build:bundles`, and running `Tests/Build.test.js` / the relevant feature tests. Ordinary new or renamed control bundles need no loader change (loader 0.23.0 reads optional bundles from the validated manifest).
+Rule: never move a module across bundles or change order without editing `../scripts/build-config.js`, running `npm run build:bundles`, and running `Tests/Build.test.js` / the relevant feature tests. Ordinary new or renamed control bundles need no loader change (the DEV loader derives optional bundles and control ids from the validated manifest).
 
 ## 2. Runtime module dependencies
 
