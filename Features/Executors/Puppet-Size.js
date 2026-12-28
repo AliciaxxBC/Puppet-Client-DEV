@@ -2,19 +2,23 @@
  * State owner for the puppetSize.set / puppetSize.clear / puppetSize.get
  * commands. The selected Bondage Club appearance item is the source of truth:
  * this executor only keeps the logical { adjustmentCm, lockEnabled } control
- * state, asks the Bondage Club adapter to equip/remove the matching Puppet
- * Client height asset and publishes one canonical snapshot for the panel and
- * puppeteer presence.
+ * state, asks the Bondage Club adapter to equip/remove the matching height
+ * asset in Echo Clothing Ext's shared Height Adjustment group (额外身高_Luzi)
+ * and publishes one canonical snapshot for the panel and puppeteer presence.
  *
  * - set: equips the selected asset (all 24 values, including the neutral 0 cm
- *   item); an independent lock toggle on the already-worn asset writes nothing.
+ *   item 身高0cm); an explicit set replaces any group occupant, including
+ *   Echo's non-height tools. An independent lock toggle on the already-worn
+ *   asset writes nothing.
  * - clear: Reset equips the neutral 0 cm item and unlocks; when the wardrobe
- *   assets are unavailable it removes only a recognized Puppet Client item.
+ *   assets are unavailable it removes only a recognized height item and never
+ *   touches Echo's non-height tools (缩小地上, 缩小浮空).
  * - get: reconciles hooks, a locked target and unlocked wardrobe-origin
  *   changes before returning the snapshot.
- * - Startup adopts a worn Puppet Client height item with the lock off and never
- *   deletes it. Unlocked external changes are adopted into state, verified
- *   imposed records and presence. No timers or polling exist.
+ * - Startup adopts a worn recognized height item with the lock off and never
+ *   deletes or rewrites it; a non-height occupant or empty slot stays neutral.
+ *   Unlocked external changes are adopted into state, verified imposed records
+ *   and presence. No timers or polling exist.
  */
 (() => {
   "use strict";
@@ -184,7 +188,7 @@
         const reason = typeof bc.assetsReason === "string" && bc.assetsReason.trim()
           ? bc.assetsReason.trim() : "";
         if (bc.assetsAvailable !== true) {
-          return new Error(reason || "Puppet Size height assets are unavailable.");
+          return new Error(reason || "Height Adjustment assets are unavailable.");
         }
         return new Error(reason || "Puppet Size is unavailable.");
       }
@@ -248,9 +252,9 @@
         return snapshot();
       }
 
-      // Reset returns to the neutral 0 cm item and unlocks. If the wardrobe
-      // assets are unavailable, removing only a recognized Puppet Client item
-      // is the safe cleanup path (foreign items are never touched).
+      // Reset returns to the neutral 0 cm item (身高0cm) and unlocks. If the
+      // wardrobe assets are unavailable, removing only a recognized height item
+      // is the safe cleanup path (Echo's non-height tools are never touched).
       function resetState() {
         const before = cloneState(state);
         let bc = {};
@@ -273,7 +277,8 @@
       }
 
       // Event-driven reconciliation for explicit get (panel open): re-arm the
-      // hooks, enforce a missing locked item once, or adopt an external
+      // hooks, enforce a missing locked target once (the adapter replaces any
+      // group occupant, including Echo's non-height tools), or adopt an external
       // wardrobe change that happened while the observer was unavailable.
       function reconcile() {
         let bc = {};
@@ -371,9 +376,11 @@
         throw new Error("Puppet Size Bondage Club helper did not return a valid controller.");
       }
 
-      // Adopt any worn known height asset once at startup, with the lock off.
-      // Never delete or rewrite it: Puppet-Core restore later replays an
-      // enabled lock record over this through puppetSize.set.
+      // Adopt any worn recognized height asset once at startup, with the lock
+      // off, and keep an existing imposed record aligned. Never delete or
+      // rewrite it: a non-height Echo occupant or an empty slot stays neutral,
+      // and Puppet-Core restore later replays an enabled lock record over this
+      // through puppetSize.set.
       try {
         const initial = controller.read();
         if (initial && initial.known === true) {
@@ -381,7 +388,10 @@
             adjustmentCm: initial.wornAdjustmentCm,
             lockEnabled: false
           });
-          if (adopted) state = cloneState(adopted);
+          if (adopted) {
+            state = cloneState(adopted);
+            persistAdoptedState(adopted, false);
+          }
         }
       } catch (error) {
         console.warn("[Puppet Client Puppet Size] Initial wardrobe read failed:", error);

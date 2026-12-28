@@ -17,8 +17,8 @@ const MINUS = "\u2212";
 const ALL_CM = Array.from({ length: 24 }, (_, index) => -150 + index * 10);
 const NEUTRAL_INDEX = 15;
 const assetNameForCm = cm => cm < 0
-  ? "PuppetClient_Height_M" + Math.abs(cm)
-  : cm > 0 ? "PuppetClient_Height_P" + cm : "PuppetClient_Height_0";
+  ? "身高减" + Math.abs(cm) + "cm"
+  : cm > 0 ? "身高加" + cm + "cm" : "身高0cm";
 const formatForCm = cm => cm === 0 ? "0 cm" : (cm > 0 ? "+" : MINUS) + Math.abs(cm) + " cm";
 
 function snapshotForCm(cm, lockEnabled = false, extra = {}) {
@@ -86,7 +86,7 @@ test("panel: compact one-slider layout with 24 aligned ticks and one active tick
   ticks.forEach((tick, index) => {
     assert.equal(tick.tagName, "BUTTON");
     assert.equal(dataValue(tick, "data-index"), String(index));
-    assert.equal(tick.getAttribute("aria-label"), formatForCm(ALL_CM[index]).replace(MINUS, "-"),
+    assert.equal(tick.getAttribute("aria-label"), env.shared.HEIGHT_ASSETS[index].description,
       "tick " + index + " label matches its shared description");
     const left = String(tick.style.left || "");
     assert.ok(left.includes("--ps-thumb") && left.includes("/ 23") && left.includes(String(index)),
@@ -260,24 +260,46 @@ test("reset, presence adoption, offline and unavailable states", () => {
   assert.equal(ctx.sent.length, before, "presence synchronization sends nothing");
   cleanup();
 
-  // Unavailable assets disable the controls and explain why.
+  // A non-height item (for example Echo's utility item) in the shared group
+  // shows a short non-blocking note; moving the slider still replaces it.
+  const foreign = mountPanel(snapshotForCm(0, false, {
+    equipped: false,
+    applied: false,
+    wornAssetName: "缩小地上",
+    wornAdjustmentCm: null,
+    hasForeignItem: true,
+    applicationStatus: "not-applied"
+  }));
+  const foreignStatus = statusNode(foreign.workspace);
+  assert.ok(foreignStatus);
+  assert.equal(isShown(foreignStatus), true, "another group item note is shown");
+  assert.equal(foreignStatus.textContent.trim(), "Another item is equipped in the Height Adjustment slot.");
+  assert.equal(sliderNode(foreign.workspace).disabled, false, "the slider stays usable");
+  assert.equal(lockNode(foreign.workspace).checked, false);
+  tickNodes(foreign.workspace)[20].click();
+  const foreignSet = sentByCommand(foreign.ctx, "puppetSize.set");
+  assert.equal(foreignSet.length, 1);
+  assert.deepEqual(plain(foreignSet[0].payload), { adjustmentCm: 50, lockEnabled: false });
+  foreign.cleanup();
+
+  // Unavailable assets disable the slider/lock and explain why.
   const broken = mountPanel(makeSnapshot({
     adjustmentCm: -40,
-    assetName: "PuppetClient_Height_M40",
+    assetName: assetNameForCm(-40),
     equipped: false,
     applied: false,
     wornAssetName: null,
     wornAdjustmentCm: null,
     assetsAvailable: false,
-    assetsReason: "Puppet Size height assets are unavailable on this client.",
+    assetsReason: null,
     supported: false,
     hookActive: true,
     applicationStatus: "unavailable"
   }));
   const brokenStatus = statusNode(broken.workspace);
   assert.ok(brokenStatus);
-  assert.equal(isShown(brokenStatus), true, "unavailable reason is shown");
-  assert.match(brokenStatus.textContent, /unavailable/i);
+  assert.equal(isShown(brokenStatus), true, "unavailable message is shown");
+  assert.equal(brokenStatus.textContent.trim(), "Height Adjustment assets are unavailable on the Puppet.");
   assert.equal(sliderNode(broken.workspace).disabled, true, "slider is disabled while unavailable");
   assert.equal(lockNode(broken.workspace).disabled, true, "lock is disabled while unavailable");
   broken.cleanup();

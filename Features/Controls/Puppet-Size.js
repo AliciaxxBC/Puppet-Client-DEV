@@ -1,11 +1,12 @@
 /* Puppet Client Puppet Size control workspace.
- * Compact controller for the selected Puppet's height wardrobe items. The
- * workspace has one card: a value label, a 24-position number-line slider
- * (integer index 0..23; adjustment = -150 + index * 10 cm), an independent
- * lock toggle and one Reset button. The slider moves only the selected
- * wardrobe item; it never changes the lock. Lock, Reset, persistence, presence
- * and mini-control sync use the generic control-state path. The Puppet
- * executor owns the real state and equips the wardrobe items.
+ * Compact controller for the selected Puppet's height item in the shared
+ * Height Adjustment wardrobe section (Echo group 额外身高_Luzi). The workspace
+ * has one card: a value label, a 24-position number-line slider (integer index
+ * 0..23; adjustment = -150 + index * 10 cm), an independent lock toggle and
+ * one Reset button. Every slider position equips the matching Height Adjustment
+ * wardrobe asset through the Puppet executor; the slider never changes the
+ * lock. Lock, Reset, persistence, presence and mini-control sync use the
+ * generic control-state path. The Puppet executor owns the real state.
  */
 (() => {
   "use strict";
@@ -53,10 +54,10 @@
   const NEUTRAL_INDEX = Number.isInteger(neutralIdx) ? neutralIdx : Math.round((0 - MIN_CM) / 10);
   const DEBOUNCE_MS = 120;
   const TITLE = typeof SHARED.TITLE === "string" && SHARED.TITLE ? SHARED.TITLE : "Puppet Size";
-  const DESCRIPTION = "Adjust the Puppet's size through synchronized appearance height, independently of their normal height.";
+  const DESCRIPTION = "Adjust the Puppet's height by equipping the matching item in the shared Height Adjustment wardrobe section.";
   const KEYWORDS = [
-    "size", "height", "tall", "short", "shrink", "grow", "scale",
-    "appearance", "synchronized", "lock", "height lock"
+    "size", "height", "height adjustment", "wardrobe", "tall", "short",
+    "shrink", "grow", "scale", "appearance", "synchronized", "lock", "height lock"
   ];
   const SNAPSHOT_ONLY_KEYS = [
     "assetName", "equipped", "applied", "wornAssetName", "wornAdjustmentCm",
@@ -69,22 +70,32 @@
   const MIN_LABEL = SHARED.formatAdjustment(MIN_CM);
   const MAX_LABEL = SHARED.formatAdjustment(MAX_CM);
 
+  // The one authoritative table is Shared.HEIGHT_ASSETS. Fail closed if it is
+  // missing or inconsistent instead of inventing local labels or asset names.
   const HEIGHT_ASSETS = (() => {
-    if (Array.isArray(SHARED.HEIGHT_ASSETS) && SHARED.HEIGHT_ASSETS.length === STEP_COUNT) {
-      return SHARED.HEIGHT_ASSETS.slice().sort((a, b) => Number(a.index) - Number(b.index));
+    const source = SHARED.HEIGHT_ASSETS;
+    if (!Array.isArray(source) || source.length !== STEP_COUNT) return null;
+    const entries = [];
+    const seen = new Set();
+    for (const raw of source) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const index = raw.index;
+      if (!Number.isInteger(index) || index < MIN_INDEX || index > MAX_INDEX || seen.has(index)) return null;
+      const expectedCm = SHARED.stepIndexToAdjustment(index);
+      if (expectedCm === null || raw.adjustmentCm !== expectedCm) return null;
+      if (typeof raw.assetName !== "string" || !raw.assetName) return null;
+      if (typeof raw.description !== "string" || !raw.description) return null;
+      seen.add(index);
+      entries.push(raw);
     }
-    const list = [];
-    for (let index = MIN_INDEX; index <= MAX_INDEX; index += 1) {
-      const cm = SHARED.stepIndexToAdjustment(index);
-      if (cm === null) continue;
-      list.push({
-        index,
-        adjustmentCm: cm,
-        description: SHARED.formatAdjustment(cm).replace("\u2212", "-")
-      });
-    }
-    return list;
+    if (entries.length !== STEP_COUNT) return null;
+    return entries.sort((a, b) => a.index - b.index);
   })();
+  if (!HEIGHT_ASSETS) {
+    console.error("[Puppet Client Puppet Size] Shared height asset table is invalid.");
+    return;
+  }
+  const ASSET_BY_INDEX = new Map(HEIGHT_ASSETS.map(entry => [entry.index, entry]));
 
   function isPlainObject(value) {
     return !!value && typeof value === "object" && !Array.isArray(value);
@@ -123,7 +134,7 @@
     if (snap.assetsAvailable === false) {
       return {
         unavailable: true,
-        message: message || "Puppet Size height assets are unavailable on the Puppet."
+        message: message || "Height Adjustment assets are unavailable on the Puppet."
       };
     }
     if (snap.supported === false || snap.applicationStatus === "unavailable") {
@@ -295,7 +306,7 @@
       controls: [
         {
           type: "range",
-          label: "Size adjustment",
+          label: "Height adjustment",
           min: MIN_INDEX,
           max: MAX_INDEX,
           step: 1,
@@ -440,7 +451,7 @@
         const initialIndex = stateIndex(state);
         sliderInput.value = String(initialIndex);
         setAttr(sliderInput, "data-pc-size-slider", "");
-        setAttr(sliderInput, "aria-label", "Puppet Size adjustment");
+        setAttr(sliderInput, "aria-label", "Height Adjustment item selection");
         setAttr(sliderInput, "aria-valuemin", String(MIN_INDEX));
         setAttr(sliderInput, "aria-valuemax", String(MAX_INDEX));
         setAttr(sliderInput, "aria-valuenow", String(initialIndex));
@@ -451,15 +462,11 @@
       const tickStrip = UI.make("div", "ps-ticks");
       if (tickStrip) {
         setAttr(tickStrip, "role", "group");
-        setAttr(tickStrip, "aria-label", "Height adjustment steps");
-      }
-      const assetByIndex = new Map();
-      for (const entry of HEIGHT_ASSETS) {
-        const entryIndex = Number(entry && entry.index);
-        if (Number.isInteger(entryIndex)) assetByIndex.set(entryIndex, entry);
+        setAttr(tickStrip, "aria-label", "Height Adjustment steps");
       }
       for (let index = MIN_INDEX; index <= MAX_INDEX; index += 1) {
-        const entry = assetByIndex.get(index) || null;
+        const entry = ASSET_BY_INDEX.get(index);
+        if (!entry) continue;
         const tick = UI.make("button", "ps-tick");
         if (!tick) continue;
         tick.type = "button";
@@ -467,10 +474,8 @@
         setAttr(tick, "tabindex", "-1");
         setAttr(tick, "data-pc-size-tick", "");
         setAttr(tick, "data-index", String(index));
-        const cm = entry && Number.isFinite(Number(entry.adjustmentCm))
-          ? Number(entry.adjustmentCm) : SHARED.stepIndexToAdjustment(index);
-        const label = entry && typeof entry.description === "string" && entry.description
-          ? entry.description : SHARED.formatAdjustment(cm === null ? 0 : cm).replace("\u2212", "-");
+        // Echo-style label for the tile at this height position.
+        const label = entry.description;
         setAttr(tick, "aria-label", label);
         setAttr(tick, "title", label);
         setAttr(tick, "aria-pressed", "false");
@@ -520,13 +525,13 @@
       const resetButton = UI.button({
         label: "Reset",
         variant: "ghost",
-        title: "Equip 0 cm and turn the lock off.",
+        title: "Equip the 0 cm Height Adjustment item and turn the lock off.",
         onClick: resetSize
       });
       if (resetButton) {
         try { resetButton.classList.add("ps-reset"); } catch (_) {}
         setAttr(resetButton, "data-pc-size-reset", "");
-        setAttr(resetButton, "aria-label", "Reset Puppet Size to 0 cm and unlock");
+        setAttr(resetButton, "aria-label", "Reset Puppet Size to 0 cm and unlock the Height Adjustment item");
       }
       appendTo(footer, statusCtl && statusCtl.node, resetButton);
 
@@ -606,8 +611,11 @@
         if (avail.unavailable) return avail.message;
         if (snapshot && snapshot.assetsAvailable !== false && snapshot.supported !== false &&
             !pendingRequest && !debounceHandle) {
-          if (snapshot.hasForeignItem === true) {
-            return "An unrecognised item occupies the Puppet Size wardrobe slot.";
+          if (snapshot.hasForeignItem === true && snapshot.equipped !== true) {
+            // Non-blocking note: another item (for example Echo's utility item)
+            // is in the shared Height Adjustment slot. Selecting a height or
+            // Reset replaces it.
+            return "Another item is equipped in the Height Adjustment slot.";
           }
           if (snapshot.equipped === false) {
             if (snapshot.adjustmentCm !== 0) {
@@ -643,7 +651,8 @@
         }
         if (resetButton) {
           // Reset also works as a cleanup path while assets are unavailable:
-          // the executor falls back to removing only Puppet Client's item.
+          // the executor falls back to removing only a recognised height item
+          // and leaves other shared-group items (for example Echo's) untouched.
           resetButton.disabled = offline;
         }
       }

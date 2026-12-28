@@ -232,10 +232,10 @@ function makeSnapshot(overrides = {}) {
   const base = {
     adjustmentCm: 0,
     lockEnabled: false,
-    assetName: "PuppetClient_Height_0",
+    assetName: "身高0cm",
     equipped: true,
     applied: true,
-    wornAssetName: "PuppetClient_Height_0",
+    wornAssetName: "身高0cm",
     wornAdjustmentCm: 0,
     hasForeignItem: false,
     assetsAvailable: true,
@@ -440,7 +440,7 @@ function sliderNode(rootNode) {
     let found = null;
     walk(rootNode, node => {
       if (!found && node.tagName === "INPUT" && node.type === "range" &&
-          node.getAttribute("aria-label") === "Puppet Size adjustment") found = node;
+          /Puppet Size adjustment|Height Adjustment/i.test(node.getAttribute("aria-label") || "")) found = node;
     });
     return found;
   })();

@@ -139,8 +139,8 @@
     {
       id: "puppet-size",
       title: "Puppet Size",
-      description: "Adjust the Puppet's size through synchronized appearance height, independently of their normal height.",
-      keywords: ["size", "height", "tall", "short", "shrink", "grow", "scale", "appearance", "synchronized", "lock", "height lock"]
+      description: "Adjust the Puppet's height by equipping the matching item in the shared Height Adjustment wardrobe section.",
+      keywords: ["size", "height", "height adjustment", "wardrobe", "tall", "short", "shrink", "grow", "scale", "appearance", "synchronized", "lock", "height lock"]
     }
   ];
 

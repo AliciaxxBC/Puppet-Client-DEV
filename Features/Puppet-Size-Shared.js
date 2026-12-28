@@ -2,10 +2,13 @@
  * Pure helpers shared by the wardrobe, Bondage Club adapter, executor and
  * control panel. No DOM, timers, storage, network or game access.
  *
- * The authoritative height table is HEIGHT_ASSETS: 24 Puppet Client custom
- * wardrobe assets, one per 10 cm step from -150 cm through +80 cm, including a
- * real 0 cm asset. The slider index (0..23), centimetres, asset name and
- * HeightRatio delta are all derived from that one table.
+ * The authoritative height table is HEIGHT_ASSETS: 24 wardrobe assets in Echo
+ * Clothing Ext's shared Height Adjustment group (额外身高_Luzi), one per 10 cm
+ * step from -150 cm through +80 cm, including a real 0 cm asset. Names follow
+ * Echo's existing convention so the 8 original Echo height assets are adopted
+ * instead of duplicated (身高加10cm..40cm, 身高减10cm..40cm). The slider index
+ * (0..23), centimetres, asset name and HeightRatio delta are all derived from
+ * that one table.
  *
  * Ratio convention (same scale Echo Clothing Ext documents): 10 cm = 0.02
  * Bondage Club HeightRatio, so one centimetre is 0.002 HeightRatio.
@@ -23,8 +26,10 @@
     get: "puppetSize.get"
   });
   const ASSET_FAMILY = "Female3DCG";
-  const ASSET_GROUP = "PuppetClient_Height";
-  const GROUP_DESCRIPTION = "Puppet Size";
+  // Echo Clothing Ext's existing Height Adjustment group. Never create a
+  // separate Puppet Client group.
+  const ASSET_GROUP = "额外身高_Luzi";
+  const GROUP_DESCRIPTION = "🍔Height Adjustment";
 
   const MIN_CM = -150;
   const MAX_CM = 80;
@@ -39,7 +44,6 @@
   const MIN_HEIGHT_RATIO = 0.15;
   const MAX_HEIGHT_RATIO = 2.0;
 
-  const ASSET_PREFIX = "PuppetClient_Height_";
   const APPLICATION_STATUSES = Object.freeze(["applied", "not-applied", "unavailable"]);
 
   function round6(value) {
@@ -60,16 +64,24 @@
       ? value.trim().slice(0, maxLength) : null;
   }
 
+  // Echo's existing asset names: 身高减<abs>cm for negative, 身高加<n>cm for
+  // positive. The neutral asset uses the same convention.
   function assetNameForCm(cm) {
-    if (cm < 0) return ASSET_PREFIX + "M" + String(Math.abs(cm));
-    if (cm > 0) return ASSET_PREFIX + "P" + String(cm);
-    return ASSET_PREFIX + "0";
+    if (cm < 0) return "身高减" + String(Math.abs(cm)) + "cm";
+    if (cm > 0) return "身高加" + String(cm) + "cm";
+    return "身高0cm";
   }
 
-  // ASCII-only text for Bondage Club Change Clothes labels.
+  // Echo-style ASCII labels for Bondage Club Change Clothes tiles: "+10cm",
+  // "-40cm", "0cm".
   function assetDescriptionForCm(cm) {
-    if (cm === 0) return "0 cm";
-    return (cm > 0 ? "+" : "-") + String(Math.abs(cm)) + " cm";
+    if (cm === 0) return "0cm";
+    return (cm > 0 ? "+" : "-") + String(Math.abs(cm)) + "cm";
+  }
+
+  function sortOverrideForIndex(index) {
+    if (!isInteger(index) || index < MIN_STEP_INDEX || index > MAX_STEP_INDEX) return null;
+    return String(index).padStart(2, "0") + ":";
   }
 
   const HEIGHT_ASSETS = Object.freeze((() => {
@@ -88,6 +100,11 @@
   })());
 
   const ASSET_NAMES = Object.freeze(HEIGHT_ASSETS.map(entry => entry.assetName));
+  // The 8 height assets Echo already registers (-40..-10 cm, +10..+40 cm).
+  const ECHO_ORIGINAL_NAMES = Object.freeze([
+    "身高减40cm", "身高减30cm", "身高减20cm", "身高减10cm",
+    "身高加10cm", "身高加20cm", "身高加30cm", "身高加40cm"
+  ]);
   const BY_CM = new Map(HEIGHT_ASSETS.map(entry => [entry.adjustmentCm, entry]));
   const BY_INDEX = new Map(HEIGHT_ASSETS.map(entry => [entry.index, entry]));
   const BY_NAME = new Map(HEIGHT_ASSETS.map(entry => [entry.assetName, entry]));
@@ -160,6 +177,10 @@
 
   function isHeightAssetName(name) {
     return typeof name === "string" && BY_NAME.has(name);
+  }
+
+  function isEchoOriginalAssetName(name) {
+    return typeof name === "string" && ECHO_ORIGINAL_NAMES.includes(name);
   }
 
   // Clamp a Bondage Club HeightRatio to a safe render range. Non-finite input
@@ -237,6 +258,8 @@
     MAX_HEIGHT_RATIO,
     HEIGHT_ASSETS,
     ASSET_NAMES,
+    ECHO_ORIGINAL_NAMES,
+    sortOverrideForIndex,
     stepIndexToAdjustment,
     adjustmentToStepIndex,
     defaultState,
@@ -247,6 +270,7 @@
     assetForIndex,
     adjustmentForAssetName,
     isHeightAssetName,
+    isEchoOriginalAssetName,
     clampHeightRatio,
     formatAdjustment,
     sanitiseSnapshot

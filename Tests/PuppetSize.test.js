@@ -1,21 +1,31 @@
 "use strict";
 
-// Focused Puppet Size checks: 24-step model, real wardrobe registration
-// semantics (fake BC), height hook, executor/commands, lock, reset and
-// failure handling. These tests do not replace a live Bondage Club check.
+// Focused Puppet Size checks: 24-step model, shared Echo Height Adjustment
+// wardrobe (Echo-first adoption, Echo-late merge, Echo extra items), height
+// hook, executor/commands, lock, reset and failure handling. These tests do
+// not replace a live Bondage Club check.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  requireSource, plain, silentConsole, FAMILY, GROUP, ALL_CM, FILES,
+  requireSource, plain, silentConsole, FAMILY, GROUP, GROUP_DESCRIPTION, ALL_CM, FILES,
   round6, assetNameForCm, assetDescriptionForCm, loadShared, createBCEnv,
   createExecutorEnv
 } = require("./PuppetSizeHarness.js");
 
 const NEUTRAL_INDEX = 15; // -150 + 15 * 10 = 0
+const ECHO_EXTRAS = Object.freeze(["缩小地上", "缩小浮空"]);
 
-test("shared model: 24 exact steps, strict index mapping and state helpers", () => {
+function networkCount(game) {
+  return game.writeCalls().length + game.refreshCalls().length +
+    game.syncCalls() + game.itemUpdateCalls().length;
+}
+
+test("shared model: 24 exact Echo-named steps, strict index mapping and state helpers", () => {
   const SHARED = loadShared();
   assert.equal(SHARED.ASSET_GROUP, GROUP);
+  assert.equal(GROUP, "额外身高_Luzi");
+  assert.equal(SHARED.GROUP_DESCRIPTION, GROUP_DESCRIPTION);
+  assert.equal(GROUP_DESCRIPTION, "🍔Height Adjustment");
   assert.equal(SHARED.STEP_COUNT, 24);
   assert.equal(SHARED.HEIGHT_ASSETS.length, 24);
   assert.equal(SHARED.ASSET_NAMES.length, 24);
@@ -23,6 +33,14 @@ test("shared model: 24 exact steps, strict index mapping and state helpers", () 
   assert.equal(SHARED.NEUTRAL_CM, 0);
   assert.equal(SHARED.NEUTRAL_STEP_INDEX, NEUTRAL_INDEX);
   assert.equal(SHARED.RATIO_PER_CM, 0.002);
+
+  assert.equal(assetNameForCm(-150), "身高减150cm");
+  assert.equal(assetNameForCm(-40), "身高减40cm");
+  assert.equal(assetNameForCm(0), "身高0cm");
+  assert.equal(assetNameForCm(80), "身高加80cm");
+  assert.equal(assetDescriptionForCm(-150), "-150cm");
+  assert.equal(assetDescriptionForCm(0), "0cm");
+  assert.equal(assetDescriptionForCm(80), "+80cm");
 
   ALL_CM.forEach((cm, index) => {
     const entry = SHARED.HEIGHT_ASSETS[index];
@@ -37,7 +55,18 @@ test("shared model: 24 exact steps, strict index mapping and state helpers", () 
     assert.equal(SHARED.assetForAdjustment(cm), entry);
     assert.equal(SHARED.adjustmentForAssetName(assetNameForCm(cm)), cm);
     assert.equal(SHARED.isHeightAssetName(assetNameForCm(cm)), true);
+    assert.equal(SHARED.sortOverrideForIndex(index), String(index).padStart(2, "0") + ":");
+    const echoOriginal = index >= 11 && index <= 14 || index >= 16 && index <= 19;
+    assert.equal(SHARED.ECHO_ORIGINAL_NAMES.includes(assetNameForCm(cm)), echoOriginal);
+    assert.equal(SHARED.isEchoOriginalAssetName(assetNameForCm(cm)), echoOriginal);
   });
+  assert.equal(SHARED.ECHO_ORIGINAL_NAMES.length, 8);
+  assert.equal(SHARED.isHeightAssetName("缩小地上"), false);
+  assert.equal(SHARED.isHeightAssetName("PuppetClient_Height_0"), false);
+  assert.equal(SHARED.sortOverrideForIndex(-1), null);
+  assert.equal(SHARED.sortOverrideForIndex(24), null);
+  assert.equal(SHARED.sortOverrideForIndex(1.5), null);
+
   assert.equal(SHARED.stepIndexToAdjustment(0), -150);
   assert.equal(SHARED.stepIndexToAdjustment(23), 80);
   assert.equal(SHARED.stepIndexToAdjustment(NEUTRAL_INDEX), 0);
@@ -81,18 +110,18 @@ test("shared model: 24 exact steps, strict index mapping and state helpers", () 
   assert.ok(snap);
   assert.equal(snap.adjustmentCm, -40);
   assert.equal(snap.lockEnabled, true);
-  assert.equal(snap.assetName, "PuppetClient_Height_M40");
+  assert.equal(snap.assetName, "身高减40cm");
   assert.equal(snap.equipped, false);
   assert.equal(snap.applied, false);
   assert.equal(snap.applicationStatus, "not-applied");
   assert.equal(Object.prototype.hasOwnProperty.call(snap, "bogus"), false);
   const fallback = SHARED.sanitiseSnapshot({ adjustmentCm: 12 });
   assert.equal(fallback.adjustmentCm, 0);
-  assert.equal(fallback.assetName, "PuppetClient_Height_0");
+  assert.equal(fallback.assetName, "身高0cm");
   assert.equal(SHARED.sanitiseSnapshot(null), null);
 });
 
-test("wardrobe: registers the 24 Puppet Size Change Clothes items once, in order", () => {
+test("wardrobe: registers 24 height items once in Echo's shared Height Adjustment group", () => {
   const env = createBCEnv();
   const { game, wardrobe, shared } = env;
   const available = wardrobe.ensureRegistered();
@@ -102,22 +131,29 @@ test("wardrobe: registers the 24 Puppet Size Change Clothes items once, in order
   assert.equal(wardrobe.isAvailable(), true);
   assert.equal(wardrobe.availability().ok, true);
 
+  // Never a separate Puppet Client group.
+  assert.equal(game.liveGroups.filter(group => group.Name === "PuppetClient_Height").length, 0);
+  assert.equal(game.AssetGroupGet(FAMILY, "PuppetClient_Height"), null);
+  assert.equal(wardrobe.GROUP, GROUP);
+  assert.equal(wardrobe.GROUP_DESCRIPTION, GROUP_DESCRIPTION);
+
   const groups = game.liveGroups.filter(group => group.Name === GROUP);
-  assert.equal(groups.length, 1, "exactly one Puppet Size group");
+  assert.equal(groups.length, 1, "exactly one shared Height Adjustment group");
   const group = groups[0];
   assert.equal(group.Family, FAMILY);
-  assert.equal(group.Description, "Puppet Size");
+  assert.equal(group.Description, "🍔Height Adjustment");
   assert.equal(group.Category, "Appearance");
   assert.equal(group.AllowCustomize, true);
   assert.equal(group.AllowNone, true);
   assert.equal(group.AllowColorize, false);
   assert.equal(group.Clothing, false);
-  assert.equal(group.BodyCosplay, false);
+  assert.equal(group.BodyCosplay, true, "matches Echo's BodyCosplay group config");
   assert.equal(group.IsDefault, false);
   assert.equal(group.Random, false);
   assert.equal(group.HasPreviewImages, false);
+  assert.equal(group.Priority, 10);
 
-  assert.deepEqual(plain(group.Asset.map(asset => asset.Name)), plain(shared.HEIGHT_ASSETS.map(entry => entry.assetName)));
+  assert.deepEqual(plain(group.Asset.map(asset => asset.Name)), plain(shared.ASSET_NAMES));
   const live = game.liveAssets.filter(asset => asset.Group === group);
   assert.equal(live.length, 24, "all 24 assets are live BC assets");
   assert.equal(game.addGroupCalls(), 1);
@@ -152,9 +188,9 @@ test("wardrobe: registers the 24 Puppet Size Change Clothes items once, in order
   const pack = game.wardrobeAssetsForPack();
   assert.equal(pack.length, 24);
   assert.deepEqual(plain(pack.map(asset => asset.Description)), plain(shared.HEIGHT_ASSETS.map(entry => entry.description)));
-  assert.equal(pack[0].Description, "-150 cm");
-  assert.equal(pack[NEUTRAL_INDEX].Description, "0 cm");
-  assert.equal(pack[23].Description, "+80 cm");
+  assert.equal(pack[0].Description, "-150cm");
+  assert.equal(pack[NEUTRAL_INDEX].Description, "0cm");
+  assert.equal(pack[23].Description, "+80cm");
   assert.equal(new Set(pack.map(asset => asset.Description)).size, 24);
 
   // Idempotent: repeated calls never duplicate the group or assets.
@@ -180,12 +216,169 @@ test("wardrobe: registers the 24 Puppet Size Change Clothes items once, in order
   game.attachPCItem(game.player, "ForeignHeightItem");
   found = wardrobe.findItem(game.player);
   assert.equal(found.known, false);
+  assert.equal(found.assetName, "ForeignHeightItem");
   assert.equal(found.adjustmentCm, null);
   assert.equal(found.index, null);
 });
 
-test("wardrobe: AssetLoadAll/AssetBuildDescription hooks, previews and foreign-group conflict", () => {
-  const env = createBCEnv();
+test("Echo compatibility: adopt existing Echo assets/group, merge Echo's late duplicate group and restore dialog", () => {
+  // ---- Echo loaded first: preserve Echo's 8 original height assets and its
+  // two utility assets; add only the 16 missing height assets.
+  const env = createBCEnv({ echoFirst: true });
+  const { game, wardrobe, shared } = env;
+  const echo = game.echoInfo();
+  assert.ok(echo);
+  const reg = wardrobe.ensureRegistered();
+  assert.equal(reg.ok, true);
+  assert.equal(reg.count, 24);
+  assert.equal(game.addGroupCalls(), 1, "no new group is created when Echo's group exists");
+  assert.equal(game.addAssetCalls().length, 26, "10 Echo assets + 16 missing height assets");
+  const groups = game.liveGroups.filter(item => item.Name === GROUP);
+  assert.equal(groups.length, 1);
+  const group = groups[0];
+  assert.equal(group, echo.group);
+  assert.equal(group.Description, "🍔Height Adjustment");
+  assert.deepEqual(plain(group.Asset.map(asset => asset.Name)), [...ECHO_EXTRAS, ...plain(shared.ASSET_NAMES)]);
+  assert.equal(group.Asset.length, 26);
+  assert.equal(group.Asset[0], echo.extras[0], "Echo 缩小地上 identity preserved");
+  assert.equal(group.Asset[1], echo.extras[1], "Echo 缩小浮空 identity preserved");
+  assert.equal(echo.extras[0].echoMarker, "shrink-ground");
+  assert.equal(echo.extras[1].echoMarker, "shrink-float");
+  assert.deepEqual(plain(echo.extras[1].OverrideHeight), { Height: 400, Priority: 20, HeightRatioProportion: 0.2 });
+  assert.deepEqual(plain(echo.extras[0].Effect), ["Slow"]);
+  shared.HEIGHT_ASSETS.forEach((entry, index) => {
+    const asset = group.Asset[index + 2];
+    assert.equal(asset.Name, entry.assetName);
+    assert.equal(asset.Description, entry.description);
+    assert.equal(asset.DialogSortOverride, String(index).padStart(2, "0") + ":");
+    assert.equal(asset, game.AssetGet(FAMILY, GROUP, entry.assetName));
+    assert.equal(asset, wardrobe.asset(entry.adjustmentCm));
+    const originalIndex = echo.heightAssets.indexOf(asset);
+    assert.equal(originalIndex >= 0, shared.ECHO_ORIGINAL_NAMES.includes(entry.assetName),
+      "Echo's original height asset objects are adopted, not duplicated");
+  });
+  const liveShared = game.liveAssets.filter(asset => asset.Group && asset.Group.Name === GROUP);
+  assert.equal(liveShared.length, 26);
+  assert.equal(new Set(liveShared.map(asset => asset.Name)).size, 26, "no duplicated height names");
+  assert.ok(game.wardrobeGroups().includes(group));
+  const pack = game.wardrobeAssetsForPack();
+  assert.equal(pack.filter(asset => shared.isHeightAssetName(asset.Name)).length, 24);
+  assert.equal(pack.length, 26, "Change Clothes also lists Echo's 2 utility items from the shared group");
+  assert.equal(wardrobe.isAvailable(), true);
+
+  // Echo's utility item in the shared group is reported as non-height.
+  const otherWithExtra = game.other;
+  game.attachPCItem(otherWithExtra, "缩小地上");
+  const extraFound = wardrobe.findItem(otherWithExtra);
+  assert.equal(extraFound.known, false);
+  assert.equal(extraFound.assetName, "缩小地上");
+  assert.equal(extraFound.adjustmentCm, null);
+  assert.equal(extraFound.index, null);
+
+  // Preview hook: only our 24 height tiles use the empty-path label tile;
+  // Echo's utility tile keeps its normal preview path.
+  const controller = env.create({
+    getPolicy: () => ({ adjustmentCm: 0, lockEnabled: false }),
+    onExternalChange: () => {}
+  });
+  assert.ok(controller);
+  game.resetCounts();
+  game.DrawAssetPreview(10, 20, wardrobe.asset(10), { Description: "Craft" });
+  assert.equal(game.previewRequests().length, 0, "no PNG request for a height tile");
+  assert.equal(game.previewBoxes().length, 1);
+  assert.equal(game.previewBoxes()[0].path, "");
+  assert.equal(game.previewBoxes()[0].description, "+10cm");
+  game.DrawAssetPreview(1, 2, echo.extras[0], {});
+  assert.equal(game.previewRequests().length, 1, "Echo utility tile keeps the normal preview path");
+  assert.match(game.previewRequests()[0], /缩小地上\.png$/);
+  assert.equal(echo.extras[0].Description, "缩小地上");
+  controller.destroy();
+  assert.equal(game.hookCount(), 0);
+
+  // ---- Echo loads late (its callOriginal path bypasses Mod SDK hooks and
+  // creates a duplicate group + duplicate height names). AppearanceLoad must
+  // reconcile before Change Clothes builds its group list.
+  const late = createBCEnv({ echoAssetFilter: true });
+  const { game: lateGame, wardrobe: lateWardrobe, shared: lateShared } = late;
+  const handle = lateWardrobe.install(lateGame.modApi);
+  assert.equal(handle.ok, true);
+  assert.equal(lateGame.liveGroups.filter(item => item.Name === GROUP).length, 1);
+  assert.equal(lateWardrobe.isAvailable(), true);
+
+  const echoLate = lateGame.registerEchoGroup();
+  assert.ok(echoLate);
+  const duplicated = lateGame.liveGroups.filter(item => item.Name === GROUP);
+  assert.equal(duplicated.length, 2, "Echo's late load created a duplicate group");
+  assert.equal(echoLate.group, lateGame.AssetGroupGet(FAMILY, GROUP), "BC looks up Echo's newer group");
+  assert.equal(lateWardrobe.isAvailable(), false, "duplicate groups fail closed until reconciled");
+
+  const appearanceGroups = lateGame.AppearanceLoad();
+  const mergedGroups = lateGame.liveGroups.filter(item => item.Name === GROUP);
+  assert.equal(mergedGroups.length, 1, "duplicate group is merged");
+  const merged = mergedGroups[0];
+  assert.equal(merged, echoLate.group, "Echo's indexed group is canonical");
+  assert.equal(lateGame.AssetGroupGet(FAMILY, GROUP), merged);
+  assert.equal(appearanceGroups.filter(item => item.Name === GROUP).length, 1,
+    "Change Clothes list contains one Height Adjustment section");
+  assert.equal(appearanceGroups.find(item => item.Name === GROUP), merged);
+  assert.equal(lateWardrobe.isAvailable(), true);
+  assert.equal(lateWardrobe.ensureRegistered().ok, true);
+
+  assert.deepEqual(plain(merged.Asset.map(asset => asset.Name)), [...ECHO_EXTRAS, ...plain(lateShared.ASSET_NAMES)]);
+  assert.equal(merged.Asset.length, 26);
+  assert.equal(merged.Asset[0], echoLate.extras[0]);
+  assert.equal(merged.Asset[1], echoLate.extras[1]);
+  assert.equal(echoLate.extras[0].echoMarker, "shrink-ground");
+  assert.equal(echoLate.extras[1].echoMarker, "shrink-float");
+  lateShared.HEIGHT_ASSETS.forEach((entry, index) => {
+    const asset = merged.Asset[index + 2];
+    assert.equal(asset.Name, entry.assetName);
+    assert.equal(asset.Description, entry.description);
+    assert.equal(asset.DialogSortOverride, String(index).padStart(2, "0") + ":");
+    assert.equal(asset.Group, merged);
+    assert.equal(asset, lateGame.AssetGet(FAMILY, GROUP, entry.assetName));
+    assert.equal(asset, lateWardrobe.asset(entry.adjustmentCm));
+    if (lateShared.ECHO_ORIGINAL_NAMES.includes(entry.assetName)) {
+      assert.ok(echoLate.heightAssets.includes(asset), "late Echo height asset object is kept");
+    }
+  });
+  const lateLive = lateGame.liveAssets.filter(asset => asset.Group && asset.Group.Name === GROUP);
+  assert.equal(lateLive.length, 26, "duplicate height/group assets are removed from the live catalog");
+  assert.equal(new Set(lateLive.map(asset => asset.Name)).size, 26);
+  assert.equal(lateGame.assetMap.get(GROUP + "/" + lateShared.ASSET_NAMES[0]), merged.Asset[2]);
+  assert.equal(lateGame.assetMap.get(GROUP + "/缩小地上"), echoLate.extras[0]);
+
+  // DialogInventoryBuild: Echo's custom-asset validation removes its original
+  // 8 height items (and 2 utility items) for a non-tagged target; our
+  // post-hook restores all 24 height items, sorted and without duplicates,
+  // keeping the real worn flag on the worn Echo original.
+  lateGame.attachPCItem(lateGame.other, "身高加10cm");
+  lateGame.DialogInventoryBuild(lateGame.other, merged);
+  let inv = lateGame.dialogInventory();
+  assert.equal(inv.length, 24, "non-tagged target still sees all 24 height items");
+  assert.deepEqual(plain(inv.map(row => row.Asset.Description)),
+    plain(lateShared.HEIGHT_ASSETS.map(entry => entry.description)));
+  assert.equal(new Set(inv.map(row => row.Asset.Name)).size, 24);
+  assert.ok(inv.every(row => lateShared.isHeightAssetName(row.Asset.Name)));
+  assert.ok(inv.every(row => row.Asset.Group === merged));
+  const restoredWorn = inv.filter(row => row.IsWorn === true);
+  assert.equal(restoredWorn.length, 1, "only the worn restored tile is marked worn");
+  assert.equal(restoredWorn[0].Asset.Name, "身高加10cm");
+  assert.equal(inv.filter(row => row.IsWorn !== true).length, 23);
+
+  // Player/tagged target: Echo keeps its assets; no extra entries are added.
+  lateGame.DialogInventoryBuild(lateGame.player, merged);
+  inv = lateGame.dialogInventory();
+  assert.equal(inv.length, 26, "24 height items + 2 Echo utility items, no duplicates");
+  assert.equal(inv.filter(row => lateShared.isHeightAssetName(row.Asset.Name)).length, 24);
+  assert.equal(new Set(inv.map(row => row.Asset.Name)).size, 26);
+
+  handle.destroy();
+  assert.equal(lateGame.hookCount(), 0);
+});
+
+test("wardrobe: AssetLoadAll/AssetBuildDescription hooks, previews, teardown and API failure fail closed", () => {
+  const env = createBCEnv({ echoFirst: true });
   const { game, wardrobe, shared } = env;
   const controller = env.create({
     getPolicy: () => ({ adjustmentCm: 0, lockEnabled: false }),
@@ -196,17 +389,24 @@ test("wardrobe: AssetLoadAll/AssetBuildDescription hooks, previews and foreign-g
   const groupsBefore = game.addGroupCalls();
   const assetsBefore = game.addAssetCalls().length;
 
-  // BC's async CSV description pass overwrites labels; the post-hook restores them.
+  // BC's async CSV description pass overwrites labels; the post-hook restores
+  // the shared group label and the 24 height descriptions/sort order.
   game.AssetBuildDescription(FAMILY);
   const groupAfterDesc = game.liveGroups.find(item => item.Name === GROUP);
-  assert.equal(groupAfterDesc.Description, "Puppet Size");
+  assert.equal(groupAfterDesc.Description, GROUP_DESCRIPTION);
   assert.deepEqual(
-    plain(groupAfterDesc.Asset.map(asset => asset.Description)),
+    plain(groupAfterDesc.Asset.filter(asset => shared.isHeightAssetName(asset.Name)).map(asset => asset.Description)),
     plain(shared.HEIGHT_ASSETS.map(entry => entry.description))
   );
+  for (const asset of groupAfterDesc.Asset) {
+    if (!shared.isHeightAssetName(asset.Name)) continue;
+    const entry = shared.HEIGHT_ASSETS[shared.adjustmentToStepIndex(shared.adjustmentForAssetName(asset.Name))];
+    assert.equal(asset.DialogSortOverride, shared.sortOverrideForIndex(entry.index));
+  }
   assert.equal(wardrobe.isAvailable(), true);
 
-  // AssetLoadAll wipes the live arrays (stale maps stay); our post-hook re-adds once.
+  // AssetLoadAll wipes the live arrays (stale maps stay); our post-hook
+  // re-registers the shared group and all 24 height items once.
   game.AssetLoadAll();
   assert.equal(game.liveGroups.filter(item => item.Name === GROUP).length, 1);
   const group = game.liveGroups.find(item => item.Name === GROUP);
@@ -221,13 +421,16 @@ test("wardrobe: AssetLoadAll/AssetBuildDescription hooks, previews and foreign-g
   assert.equal(game.addGroupCalls(), groupsBefore + 1);
   assert.equal(game.addAssetCalls().length, assetsBefore + 24);
 
-  // Preview hook skips non-existent PNGs for our assets, normal assets still draw.
+  // Preview hook skips non-existent PNGs for our 24 assets; normal assets draw.
   game.resetCounts();
   game.DrawAssetPreview(10, 20, wardrobe.asset(10), { Description: "Craft" });
-  assert.equal(game.previewRequests().length, 0, "no PNG request for a Puppet Size tile");
+  assert.equal(game.previewRequests().length, 0, "no PNG request for a Height Adjustment tile");
   assert.equal(game.previewBoxes().length, 1);
   assert.equal(game.previewBoxes()[0].path, "");
-  assert.equal(game.previewBoxes()[0].description, "+10 cm");
+  assert.equal(game.previewBoxes()[0].description, "+10cm");
+  game.DrawAssetPreview(1, 2, wardrobe.asset(-40), {});
+  assert.equal(game.previewRequests().length, 0);
+  assert.equal(game.previewBoxes()[1].description, "-40cm");
   game.DrawAssetPreview(1, 2, game.AssetGet(FAMILY, "Height", "H0950"), {});
   assert.equal(game.previewRequests().length, 1);
   assert.match(game.previewRequests()[0], /H0950\.png$/);
@@ -236,18 +439,31 @@ test("wardrobe: AssetLoadAll/AssetBuildDescription hooks, previews and foreign-g
   assert.equal(game.hookCount(), 0, "destroy removes wardrobe and adapter hooks");
   assert.equal(wardrobe.isAvailable(), true, "assets stay registered after hook teardown");
 
-  // Existing foreign group under our name: fail closed and never touch it.
-  const conflict = createBCEnv({ foreignGroup: true });
-  assert.equal(conflict.game.addGroupCalls(), 1, "wardrobe does not add a duplicate group");
-  assert.equal(conflict.game.addAssetCalls().length, 1);
-  assert.equal(conflict.wardrobe.ensureRegistered().ok, false);
-  assert.equal(conflict.wardrobe.isAvailable(), false);
-  const kept = conflict.game.liveGroups.filter(item => item.Name === GROUP);
-  assert.equal(kept.length, 1);
-  assert.deepEqual(plain(kept[0].Asset.map(asset => asset.Name)), ["ForeignHeightItem"]);
+  // Registration failure reports unavailability and never half-registers.
+  const broken = createBCEnv({ registrationFailure: true });
+  assert.equal(broken.game.addGroupCalls(), 0);
+  const brokenReg = broken.wardrobe.ensureRegistered();
+  assert.equal(brokenReg.ok, false);
+  assert.match(brokenReg.reason, /registration failed/i);
+  assert.equal(broken.wardrobe.availability().ok, false);
+  assert.equal(broken.wardrobe.isAvailable(), false);
+  assert.equal(broken.game.liveGroups.filter(item => item.Name === GROUP).length, 0);
+  assert.equal(broken.game.liveAssets.filter(asset => asset.Group && asset.Group.Name === GROUP).length, 0);
+  const brokenController = broken.create({
+    getPolicy: () => ({ adjustmentCm: 0, lockEnabled: false }),
+    onExternalChange: () => {}
+  });
+  assert.ok(brokenController);
+  const read = brokenController.read();
+  assert.equal(read.assetsAvailable, false);
+  assert.equal(read.supported, false);
+  assert.ok(typeof read.assetsReason === "string" && read.assetsReason.length > 0);
+  assert.equal(brokenController.equip(10).ok, false);
+  brokenController.destroy();
+  assert.equal(broken.game.hookCount(), 0);
 });
 
-test("executor: all 24 values equip the exact asset, adjust height and sync once", () => {
+test("executor: all 24 values equip the exact shared-group asset, adjust height and sync once", () => {
   const env = createExecutorEnv();
   const cleanup = env.register();
   const { game, commands, announcements } = env;
@@ -265,6 +481,7 @@ test("executor: all 24 values equip the exact asset, adjust height and sync once
     const item = game.findItem(game.player, GROUP);
     assert.ok(item, cm + " cm wears an item");
     assert.equal(item.Asset.Name, name);
+    assert.equal(item.Group, GROUP);
     assert.equal(game.player.Appearance.filter(entry => entry.Asset.Group.Name === GROUP).length, 1);
     assert.equal(game.player.Appearance.filter(entry => entry.Asset.Group.Name === "Clothes").length, 1,
       "unrelated clothing is preserved");
@@ -279,6 +496,7 @@ test("executor: all 24 values equip the exact asset, adjust height and sync once
     assert.equal(game.syncCalls(), 1);
     assert.deepEqual(plain(game.itemUpdateCalls().map(call => call.group)), [GROUP]);
     assert.equal(round6(game.player.HeightRatio), round6(0.95 + cm * 0.002));
+    assert.equal(game.AssetGroupGet(FAMILY, "PuppetClient_Height"), null);
 
     for (const key of keys) {
       assert.equal(Object.prototype.hasOwnProperty.call(result, key), true, "snapshot key " + key);
@@ -309,59 +527,69 @@ test("executor: all 24 values equip the exact asset, adjust height and sync once
   cleanup();
 });
 
-test("height hook: any character wearing an asset gets one delta; remote render sends nothing", () => {
-  const env = createExecutorEnv();
+test("height hook: any character wearing any of the 24 height assets gets one delta; Echo extras and remote renders send nothing", () => {
+  const env = createExecutorEnv({ echoFirst: true });
   const cleanup = env.register();
   const { game } = env;
   game.resetCounts();
 
-  game.attachPCItem(game.other, assetNameForCm(-70));
+  // Echo's non-height utility item in the shared group never changes height.
+  game.attachPCItem(game.other, "缩小地上");
   game.render(game.other);
-  assert.equal(round6(game.other.HeightRatio), round6(0.98 - 70 * 0.002));
+  assert.equal(round6(game.other.HeightRatio), 0.98, "Echo utility item leaves the native ratio untouched");
 
-  game.attachPCItem(game.other, assetNameForCm(0));
-  game.render(game.other);
-  assert.equal(round6(game.other.HeightRatio), 0.98, "neutral 0 cm asset keeps native ratio");
+  // Every one of the 24 height assets (Echo originals, new negatives, 0 cm,
+  // new positives) adds its exact delta once on top of the native ratio.
+  ALL_CM.forEach(cm => {
+    game.attachPCItem(game.other, assetNameForCm(cm));
+    game.render(game.other);
+    assert.equal(round6(game.other.HeightRatio), round6(0.98 + cm * 0.002), String(cm) + " cm on a remote character");
+  });
 
+  // ForceFullHeight forces BC's base ratio to 1 and bypasses height
+  // modifiers; the asset delta must not override that setting.
+  game.player.VisualSettings.ForceFullHeight = true;
   game.attachPCItem(game.other, assetNameForCm(80));
   game.render(game.other);
-  assert.equal(round6(game.other.HeightRatio), round6(0.98 + 80 * 0.002));
-
-  // ForceFullHeight makes BC's base ratio 1; the asset delta still applies once.
-  game.player.VisualSettings.ForceFullHeight = true;
-  game.render(game.other);
-  assert.equal(round6(game.other.HeightRatio), round6(1 + 80 * 0.002));
+  assert.equal(round6(game.other.HeightRatio), 1);
   game.player.VisualSettings.ForceFullHeight = false;
 
   game.render(game.player);
   assert.equal(round6(game.player.HeightRatio), 0.95, "player without our item is untouched");
-  assert.equal(game.writeCalls().length + game.refreshCalls().length +
-    game.syncCalls() + game.itemUpdateCalls().length, 0);
+  game.attachPCItem(game.player, "缩小地上");
+  game.render(game.player);
+  assert.equal(round6(game.player.HeightRatio), 0.95, "Echo utility item on the player leaves height untouched");
+  assert.equal(networkCount(game), 0);
   cleanup();
 });
 
-test("lock: protects the equipped asset through Change Clothes; unlock adopts cleanly", () => {
-  const env = createExecutorEnv();
+test("lock: protects the equipped height item through Change Clothes and over Echo extras; unlock adopts cleanly", () => {
+  const env = createExecutorEnv({ echoFirst: true });
   const cleanup = env.register();
   const { game, commands, announcements } = env;
   const set = commands.get("puppetSize.set").handler;
   const get = commands.get("puppetSize.get").handler;
+  const echo = game.echoInfo();
 
   set({ adjustmentCm: 40, lockEnabled: false });
+  const worn40 = game.findItem(game.player, GROUP);
+  assert.equal(worn40.Asset.Name, assetNameForCm(40));
+  assert.ok(echo.heightAssets.includes(worn40.Asset), "40 cm equips Echo's original height asset");
+
   game.resetCounts();
   const announcementsBefore = announcements.length;
   set({ adjustmentCm: 40, lockEnabled: true });
-  assert.equal(game.writeCalls().length + game.refreshCalls().length +
-    game.syncCalls() + game.itemUpdateCalls().length, 0, "locking an already-worn item writes nothing");
+  assert.equal(networkCount(game), 0, "locking an already-worn item writes nothing");
   assert.ok(announcements.length > announcementsBefore, "state change is announced");
   assert.equal(game.findItem(game.player, GROUP).Asset.Name, assetNameForCm(40));
 
-  // Change Clothes attempts to replace the locked item.
+  // Change Clothes attempts to replace the locked item with another height item.
   game.wardrobeSelect(assetNameForCm(-150));
   assert.equal(game.findItem(game.player, GROUP).Asset.Name, assetNameForCm(40),
     "locked item is restored");
   assert.equal(game.writeCalls().length, 1);
   assert.equal(game.writeCalls()[0].name, assetNameForCm(40));
+  assert.equal(game.writeCalls()[0].group, GROUP);
   assert.equal(game.refreshCalls().length, 2, "BC refresh + our quiet refresh");
   assert.equal(game.syncCalls(), 2, "BC sync + one correction account sync");
   assert.equal(game.itemUpdateCalls().length, 1, "one single-group room correction");
@@ -372,6 +600,22 @@ test("lock: protects the equipped asset through Change Clothes; unlock adopts cl
   assert.equal(snap.lockEnabled, true);
   assert.equal(snap.equipped, true);
   assert.equal(snap.applicationStatus, "applied");
+
+  // Change Clothes attempts to equip Echo's utility item over the locked item.
+  game.resetCounts();
+  game.wardrobeSelect("缩小地上");
+  assert.equal(game.findItem(game.player, GROUP).Asset.Name, assetNameForCm(40),
+    "lock re-asserts over Echo's non-height utility item");
+  assert.equal(game.writeCalls().length, 1);
+  assert.equal(game.writeCalls()[0].name, assetNameForCm(40));
+  assert.equal(game.itemUpdateCalls().length, 1);
+  assert.equal(game.itemUpdateCalls()[0].group, GROUP);
+  assert.equal(round6(game.player.HeightRatio), round6(0.95 + 40 * 0.002));
+  assert.ok(game.AssetGet(FAMILY, GROUP, "缩小地上"), "Echo utility asset is still registered");
+  snap = get({});
+  assert.equal(snap.adjustmentCm, 40);
+  assert.equal(snap.lockEnabled, true);
+  assert.equal(snap.hasForeignItem, false);
 
   // Change Clothes attempts to remove the locked item.
   game.resetCounts();
@@ -385,8 +629,7 @@ test("lock: protects the equipped asset through Change Clothes; unlock adopts cl
   game.resetCounts();
   const beforeUnlock = announcements.length;
   set({ adjustmentCm: 40, lockEnabled: false });
-  assert.equal(game.writeCalls().length + game.refreshCalls().length +
-    game.syncCalls() + game.itemUpdateCalls().length, 0, "unlocking writes nothing");
+  assert.equal(networkCount(game), 0, "unlocking writes nothing");
   assert.ok(announcements.length > beforeUnlock);
 
   game.resetCounts();
@@ -402,13 +645,36 @@ test("lock: protects the equipped asset through Change Clothes; unlock adopts cl
   assert.equal(snap.equipped, true);
   assert.equal(snap.wornAssetName, assetNameForCm(-150));
   assert.equal(snap.wornAdjustmentCm, -150);
+  assert.equal(snap.hasForeignItem, false);
+
+  // External Change Clothes selection of Echo's utility item while unlocked:
+  // adopted as neutral without removing or rewriting the Echo item.
+  game.resetCounts();
+  game.wardrobeSelect("缩小地上");
+  assert.equal(game.findItem(game.player, GROUP).Asset.Name, "缩小地上");
+  assert.equal(game.refreshCalls().length, 1, "only BC's own refresh");
+  assert.equal(game.syncCalls(), 1, "only BC's own sync");
+  assert.equal(game.writeCalls().length, 0);
+  assert.equal(game.itemUpdateCalls().length, 0);
+  assert.equal(round6(game.player.HeightRatio), 0.95);
+  snap = get({});
+  assert.equal(snap.adjustmentCm, 0);
+  assert.equal(snap.lockEnabled, false);
+  assert.equal(snap.equipped, false);
+  assert.equal(snap.applied, false);
+  assert.equal(snap.wornAssetName, "缩小地上");
+  assert.equal(snap.wornAdjustmentCm, null);
+  assert.equal(snap.hasForeignItem, true);
+  assert.equal(snap.applicationStatus, "not-applied");
+  assert.equal(game.findItem(game.player, GROUP).Asset.Name, "缩小地上", "get never removes an Echo utility item");
 
   // External removal while unlocked is adopted locally with no network traffic.
   game.resetCounts();
-  game.remoteApply(null);
+  game.wardrobeSelect(null);
   assert.equal(game.findItem(game.player, GROUP), null);
-  assert.equal(game.writeCalls().length + game.refreshCalls().length +
-    game.syncCalls() + game.itemUpdateCalls().length, 0);
+  assert.equal(game.refreshCalls().length, 1, "only BC's own refresh");
+  assert.equal(game.syncCalls(), 1, "only BC's own sync");
+  assert.equal(game.writeCalls().length + game.itemUpdateCalls().length, 0);
   snap = get({});
   assert.equal(snap.adjustmentCm, 0);
   assert.equal(snap.lockEnabled, false);
@@ -416,13 +682,15 @@ test("lock: protects the equipped asset through Change Clothes; unlock adopts cl
   assert.equal(snap.applied, false);
   assert.equal(snap.wornAssetName, null);
   assert.equal(snap.wornAdjustmentCm, null);
+  assert.equal(snap.hasForeignItem, false);
   assert.equal(snap.applicationStatus, "not-applied");
   assert.equal(game.player.Appearance.filter(entry => entry.Asset.Group.Name === "Clothes").length, 1);
   cleanup();
 });
 
-test("reset: clear equips the neutral 0 cm asset, unlocks, and invalid payloads are rejected", () => {
-  const env = createExecutorEnv();
+test("reset, startup adoption, unavailable fallback and cleanup", () => {
+  // ---- Reset equips 身高0cm and unlocks; Change Clothes works afterwards.
+  const env = createExecutorEnv({ echoFirst: true });
   const cleanup = env.register();
   const { game, commands, announcements } = env;
   const set = commands.get("puppetSize.set").handler;
@@ -432,16 +700,18 @@ test("reset: clear equips the neutral 0 cm asset, unlocks, and invalid payloads 
   set({ adjustmentCm: -40, lockEnabled: true });
   game.resetCounts();
   const snap = clear({});
-  assert.equal(game.findItem(game.player, GROUP).Asset.Name, "PuppetClient_Height_0",
-    "Reset equips the neutral 0 cm wardrobe item");
+  assert.equal(game.findItem(game.player, GROUP).Asset.Name, "身高0cm",
+    "Reset equips the neutral 0 cm shared-group item");
   assert.equal(game.writeCalls().length, 1);
-  assert.equal(game.writeCalls()[0].name, "PuppetClient_Height_0");
+  assert.equal(game.writeCalls()[0].name, "身高0cm");
+  assert.equal(game.writeCalls()[0].group, GROUP);
   assert.equal(game.refreshCalls().length, 1);
   assert.equal(game.syncCalls(), 1);
   assert.equal(game.itemUpdateCalls().length, 1);
+  assert.equal(game.itemUpdateCalls()[0].group, GROUP);
   assert.equal(snap.adjustmentCm, 0);
   assert.equal(snap.lockEnabled, false);
-  assert.equal(snap.assetName, "PuppetClient_Height_0");
+  assert.equal(snap.assetName, "身高0cm");
   assert.equal(snap.equipped, true);
   assert.equal(snap.applied, true);
   assert.equal(snap.applicationStatus, "applied");
@@ -452,13 +722,12 @@ test("reset: clear equips the neutral 0 cm asset, unlocks, and invalid payloads 
   assert.equal(get({}).adjustmentCm, 70);
   assert.equal(get({}).lockEnabled, false);
 
-  // Reset again is a no-write no-op when 0 cm is already worn; clear from 70 equips 0.
+  // Reset again equips 0 cm; a further Reset is a no-write no-op.
   clear({});
   game.resetCounts();
   const announcementsBeforeIdle = announcements.length;
   const idle = clear({});
-  assert.equal(game.writeCalls().length + game.refreshCalls().length +
-    game.syncCalls() + game.itemUpdateCalls().length, 0, "reset at neutral writes nothing");
+  assert.equal(networkCount(game), 0, "reset at neutral writes nothing");
   assert.equal(announcements.length, announcementsBeforeIdle, "reset at neutral does not re-announce");
   assert.equal(idle.adjustmentCm, 0);
   assert.equal(idle.lockEnabled, false);
@@ -467,77 +736,131 @@ test("reset: clear equips the neutral 0 cm asset, unlocks, and invalid payloads 
   for (const bad of [-37, 16, 43, 85, 5, -160, 10.5, "10"]) {
     assert.throws(() => set({ adjustmentCm: bad, lockEnabled: false }), /invalid/i);
   }
-  assert.equal(game.writeCalls().length + game.refreshCalls().length +
-    game.syncCalls() + game.itemUpdateCalls().length, 0);
-  cleanup();
-});
+  assert.equal(networkCount(game), 0);
 
-test("startup adoption, foreign items in our slot, unavailable assets and cleanup", () => {
-  // Startup adopts an already-worn 0..80 cm item without rewriting it.
-  const adopted = createExecutorEnv();
+  // Explicit set replaces Echo's utility occupant with the selected height item.
+  game.attachPCItem(game.player, "缩小地上");
+  game.resetCounts();
+  const replaced = set({ adjustmentCm: 20, lockEnabled: false });
+  assert.equal(replaced.adjustmentCm, 20);
+  assert.equal(replaced.equipped, true);
+  assert.equal(replaced.hasForeignItem, false);
+  assert.equal(game.findItem(game.player, GROUP).Asset.Name, assetNameForCm(20));
+  assert.equal(game.writeCalls().length, 1);
+  assert.equal(game.writeCalls()[0].name, assetNameForCm(20));
+  assert.ok(game.AssetGet(FAMILY, GROUP, "缩小地上"), "Echo utility asset stays registered");
+  cleanup();
+
+  // ---- Startup adopts an already-worn height item (including Echo originals)
+  // without rewriting it.
+  const adopted = createExecutorEnv({ echoFirst: true });
   adopted.game.attachPCItem(adopted.game.player, assetNameForCm(20));
   adopted.game.resetCounts();
   const cleanupAdopted = adopted.register();
-  const snap = adopted.commands.get("puppetSize.get").handler({});
-  assert.equal(snap.adjustmentCm, 20);
-  assert.equal(snap.lockEnabled, false);
-  assert.equal(snap.equipped, true);
-  assert.equal(snap.assetName, assetNameForCm(20));
+  const adoptedSnap = adopted.commands.get("puppetSize.get").handler({});
+  assert.equal(adoptedSnap.adjustmentCm, 20);
+  assert.equal(adoptedSnap.lockEnabled, false);
+  assert.equal(adoptedSnap.equipped, true);
+  assert.equal(adoptedSnap.assetName, assetNameForCm(20));
+  assert.equal(adoptedSnap.applicationStatus, "applied");
   adopted.game.CharacterLoadCanvas(adopted.game.player);
-  assert.equal(adopted.game.writeCalls().length + adopted.game.refreshCalls().length +
-    adopted.game.syncCalls() + adopted.game.itemUpdateCalls().length, 0);
+  assert.equal(networkCount(adopted.game), 0);
   assert.equal(round6(adopted.game.player.HeightRatio), round6(0.95 + 20 * 0.002));
   cleanupAdopted();
 
-  // A foreign item occupying our group is never overwritten or removed.
-  const foreign = createExecutorEnv();
-  foreign.game.attachPCItem(foreign.game.player, "ForeignHeightItem");
-  foreign.game.resetCounts();
-  const cleanupForeign = foreign.register();
-  const foreignSnap = foreign.commands.get("puppetSize.get").handler({});
-  assert.equal(foreignSnap.adjustmentCm, 0);
-  assert.equal(foreignSnap.equipped, false);
-  assert.equal(foreignSnap.hasForeignItem, true);
-  assert.throws(
-    () => foreign.commands.get("puppetSize.set").handler({ adjustmentCm: 10, lockEnabled: false }),
-    /unrecognised/i
-  );
-  assert.throws(() => foreign.commands.get("puppetSize.clear").handler({}), /unrecognised/i);
-  assert.equal(foreign.game.findItem(foreign.game.player, GROUP).Asset.Name, "ForeignHeightItem");
-  assert.equal(foreign.game.writeCalls().length + foreign.game.refreshCalls().length, 0);
-  cleanupForeign();
+  // ---- Startup with Echo's utility occupant stays neutral and never removes it.
+  const extraEnv = createExecutorEnv({ echoFirst: true });
+  extraEnv.game.attachPCItem(extraEnv.game.player, "缩小地上");
+  extraEnv.game.resetCounts();
+  const cleanupExtra = extraEnv.register();
+  const extraSnap = extraEnv.commands.get("puppetSize.get").handler({});
+  assert.equal(extraSnap.adjustmentCm, 0);
+  assert.equal(extraSnap.lockEnabled, false);
+  assert.equal(extraSnap.equipped, false);
+  assert.equal(extraSnap.applied, false);
+  assert.equal(extraSnap.hasForeignItem, true);
+  assert.equal(extraSnap.wornAssetName, "缩小地上");
+  assert.equal(extraSnap.wornAdjustmentCm, null);
+  assert.equal(extraSnap.assetsAvailable, true);
+  assert.equal(extraSnap.applicationStatus, "not-applied");
+  assert.equal(extraEnv.game.findItem(extraEnv.game.player, GROUP).Asset.Name, "缩小地上");
+  assert.equal(networkCount(extraEnv.game), 0);
+  cleanupExtra();
 
-  // Registration failure reports unavailability; set fails closed, clear stays safe.
-  const broken = createExecutorEnv({ registrationFailure: true });
-  broken.game.resetCounts();
-  const cleanupBroken = broken.register();
-  const brokenSnap = broken.commands.get("puppetSize.get").handler({});
-  assert.equal(brokenSnap.assetsAvailable, false);
-  assert.equal(brokenSnap.supported, false);
-  assert.equal(brokenSnap.applicationStatus, "unavailable");
-  assert.ok(typeof brokenSnap.assetsReason === "string" && brokenSnap.assetsReason.length > 0);
+  // ---- Assets unavailable (registration failure): set fails closed; Reset
+  // with an Echo utility occupant does nothing and leaves the Echo item alone.
+  const brokenExtra = createExecutorEnv({ echoFirst: true, registrationFailure: true });
+  brokenExtra.game.attachPCItem(brokenExtra.game.player, "缩小地上");
+  brokenExtra.game.resetCounts();
+  const cleanupBrokenExtra = brokenExtra.register();
+  const brokenExtraSnap = brokenExtra.commands.get("puppetSize.get").handler({});
+  assert.equal(brokenExtraSnap.assetsAvailable, false);
+  assert.equal(brokenExtraSnap.supported, false);
+  assert.equal(brokenExtraSnap.applicationStatus, "unavailable");
+  assert.equal(brokenExtraSnap.adjustmentCm, 0);
+  assert.equal(brokenExtraSnap.lockEnabled, false);
+  assert.equal(brokenExtraSnap.equipped, false);
+  assert.equal(brokenExtraSnap.hasForeignItem, true);
+  assert.equal(brokenExtraSnap.wornAssetName, "缩小地上");
+  assert.ok(typeof brokenExtraSnap.assetsReason === "string" && brokenExtraSnap.assetsReason.length > 0);
   assert.throws(
-    () => broken.commands.get("puppetSize.set").handler({ adjustmentCm: 10, lockEnabled: false }),
-    /unavailable|registration failed|not registered|not ready/i
+    () => brokenExtra.commands.get("puppetSize.set").handler({ adjustmentCm: 10, lockEnabled: false }),
+    /unavailable|Height Adjustment/i
   );
-  assert.equal(broken.commands.get("puppetSize.clear").handler({}).adjustmentCm, 0);
-  assert.equal(broken.game.writeCalls().length + broken.game.refreshCalls().length +
-    broken.game.syncCalls() + broken.game.itemUpdateCalls().length, 0);
-  cleanupBroken();
+  const brokenClear = brokenExtra.commands.get("puppetSize.clear").handler({});
+  assert.equal(brokenClear.adjustmentCm, 0);
+  assert.equal(brokenClear.lockEnabled, false);
+  assert.equal(brokenClear.hasForeignItem, true);
+  assert.equal(brokenExtra.game.findItem(brokenExtra.game.player, GROUP).Asset.Name, "缩小地上",
+    "Reset never removes Echo's utility item");
+  assert.equal(networkCount(brokenExtra.game), 0);
+  assert.equal(brokenExtra.game.removeCalls().length, 0);
+  assert.equal(brokenExtra.game.liveGroups.find(group => group.Name === GROUP).Asset.length, 10,
+    "Echo's group assets are untouched when Puppet Client registration fails");
+  cleanupBrokenExtra();
 
-  // Cleanup unregisters everything and never strips the worn appearance.
-  const env = createExecutorEnv();
-  const cleanup = env.register();
-  env.commands.get("puppetSize.set").handler({ adjustmentCm: -40, lockEnabled: true });
-  assert.ok(env.presence(), "presence snapshot is published");
-  assert.equal(env.presence().puppetSize.adjustmentCm, -40);
-  const writes = env.game.writeCalls().length;
-  const syncs = env.game.syncCalls();
-  cleanup();
-  assert.equal(env.commands.size, 0);
-  assert.equal(env.presence(), null);
-  assert.equal(env.game.hookCount(), 0, "all Mod SDK hooks are removed");
-  assert.equal(env.game.findItem(env.game.player, GROUP).Asset.Name, assetNameForCm(-40));
-  assert.equal(env.game.writeCalls().length, writes);
-  assert.equal(env.game.syncCalls(), syncs);
+  // ---- Assets unavailable with a recognized height occupant: Reset falls
+  // back to removing only that height item (Echo's original asset).
+  const brokenHeight = createExecutorEnv({ echoFirst: true, registrationFailure: true });
+  brokenHeight.game.attachPCItem(brokenHeight.game.player, assetNameForCm(-40));
+  brokenHeight.game.resetCounts();
+  const cleanupBrokenHeight = brokenHeight.register();
+  const beforeReset = brokenHeight.commands.get("puppetSize.get").handler({});
+  assert.equal(beforeReset.adjustmentCm, -40);
+  assert.equal(beforeReset.lockEnabled, false);
+  assert.equal(beforeReset.assetsAvailable, false);
+  assert.equal(beforeReset.equipped, true);
+  assert.equal(networkCount(brokenHeight.game), 0);
+  brokenHeight.game.resetCounts();
+  const removedSnap = brokenHeight.commands.get("puppetSize.clear").handler({});
+  assert.equal(removedSnap.adjustmentCm, 0);
+  assert.equal(removedSnap.lockEnabled, false);
+  assert.equal(removedSnap.equipped, false);
+  assert.equal(removedSnap.assetsAvailable, false);
+  assert.equal(brokenHeight.game.writeCalls().length, 0);
+  assert.equal(brokenHeight.game.removeCalls().length, 1);
+  assert.equal(brokenHeight.game.removeCalls()[0].group, GROUP);
+  assert.equal(brokenHeight.game.refreshCalls().length, 1);
+  assert.equal(brokenHeight.game.syncCalls(), 1);
+  assert.equal(brokenHeight.game.itemUpdateCalls().length, 1);
+  assert.equal(brokenHeight.game.itemUpdateCalls()[0].group, GROUP);
+  assert.equal(brokenHeight.game.findItem(brokenHeight.game.player, GROUP), null);
+  assert.equal(brokenHeight.game.player.Appearance.filter(entry => entry.Asset.Group.Name === "Clothes").length, 1);
+  cleanupBrokenHeight();
+
+  // ---- Cleanup unregisters everything and never strips the worn appearance.
+  const envClean = createExecutorEnv();
+  const cleanupClean = envClean.register();
+  envClean.commands.get("puppetSize.set").handler({ adjustmentCm: -40, lockEnabled: true });
+  assert.ok(envClean.presence(), "presence snapshot is published");
+  assert.equal(envClean.presence().puppetSize.adjustmentCm, -40);
+  const writes = envClean.game.writeCalls().length;
+  const syncs = envClean.game.syncCalls();
+  cleanupClean();
+  assert.equal(envClean.commands.size, 0);
+  assert.equal(envClean.presence(), null);
+  assert.equal(envClean.game.hookCount(), 0, "all Mod SDK hooks are removed");
+  assert.equal(envClean.game.findItem(envClean.game.player, GROUP).Asset.Name, assetNameForCm(-40));
+  assert.equal(envClean.game.writeCalls().length, writes);
+  assert.equal(envClean.game.syncCalls(), syncs);
 });

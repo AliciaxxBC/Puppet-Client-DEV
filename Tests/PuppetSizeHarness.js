@@ -1,12 +1,16 @@
 "use strict";
 
-// Minimal Bondage Club fake for the Puppet Size rebuild tests. It mirrors the
-// current BC behavior the feature relies on: real AssetGroupAdd/AssetAdd
-// semantics (group def required, Description = asset Name), AssetLoadAll array
-// resets with stale lookup maps, async AssetBuildDescription overwrites,
-// Mod SDK priority/next hook order, CharacterRefresh ->
-// CharacterAppearanceSetHeightModifiers, DrawAssetPreview preview paths, and
-// free Value:0 Change Clothes inventory.
+// Minimal Bondage Club fake for the Puppet Size tests. It mirrors the current
+// BC + Echo Clothing Ext behavior the feature relies on: real AssetGroupAdd /
+// AssetAdd semantics (group def required, Description = asset Name), Echo's
+// shared group 额外身高_Luzi with its 8 original height assets and two utility
+// assets (缩小地上, 缩小浮空), Echo's late registration bypassing Mod SDK hooks
+// (duplicate group + asset names), Echo's custom-asset dialog filter for
+// non-tagged targets, AssetLoadAll array resets with stale lookup maps, async
+// AssetBuildDescription overwrites, Mod SDK priority/next hook order,
+// AppearanceLoad building the Change Clothes group list after pre-hooks,
+// CharacterRefresh -> CharacterAppearanceSetHeightModifiers, DrawAssetPreview
+// preview paths, and free Value:0 Change Clothes inventory.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -21,7 +25,8 @@ const plain = value => (value === undefined ? undefined : JSON.parse(JSON.string
 const silentConsole = { info() {}, warn() {}, error() {}, log() {} };
 
 const FAMILY = "Female3DCG";
-const GROUP = "PuppetClient_Height";
+const GROUP = "额外身高_Luzi";
+const GROUP_DESCRIPTION = "🍔Height Adjustment";
 const ALL_CM = Object.freeze(Array.from({ length: 24 }, (_, i) => -150 + i * 10));
 const FILES = Object.freeze({
   shared: "Features/Puppet-Size-Shared.js",
@@ -35,10 +40,10 @@ const round6 = value => {
   return Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
 };
 const assetNameForCm = cm => cm < 0
-  ? "PuppetClient_Height_M" + Math.abs(cm)
-  : cm > 0 ? "PuppetClient_Height_P" + cm : "PuppetClient_Height_0";
+  ? "身高减" + Math.abs(cm) + "cm"
+  : cm > 0 ? "身高加" + cm + "cm" : "身高0cm";
 const assetDescriptionForCm = cm =>
-  cm === 0 ? "0 cm" : (cm > 0 ? "+" : "-") + Math.abs(cm) + " cm";
+  cm === 0 ? "0cm" : (cm > 0 ? "+" : "-") + Math.abs(cm) + "cm";
 
 function requireSource(relative) {
   const source = read(relative);
@@ -68,11 +73,16 @@ function createMockBC(options = {}) {
   let removeCalls = [];
   let previewRequests = [];
   let previewBoxes = [];
+  let echoRegistering = false;
+  let echoRegistration = null;
+  let characterAppearanceGroups = [];
 
+  const echoCustomNames = new Set();
   const groupsMap = new Map();
   const assetMap = new Map();
   const liveGroups = [];
   const liveAssets = [];
+  const dialogInventory = [];
   const keyFor = (group, name) => String(group) + "/" + String(name);
 
   function makeGroup(name, def = {}, family = FAMILY) {
@@ -83,7 +93,7 @@ function createMockBC(options = {}) {
       Description: name,
       Asset: [],
       Category: def.Category == null ? "Appearance" : def.Category,
-      IsDefault: def.Default == null ? true : def.Default,
+      IsDefault: def.Default === true,
       AllowNone: allowNone,
       AllowCustomize: typeof def.AllowCustomize === "boolean" ? def.AllowCustomize : true,
       AllowColorize: typeof def.AllowColorize === "boolean" ? def.AllowColorize : true,
@@ -108,12 +118,17 @@ function createMockBC(options = {}) {
       Random: def.Random == null ? true : def.Random,
       Value: def.Value == null ? 0 : def.Value,
       AllowLock: def.AllowLock === true,
+      BodyCosplay: def.BodyCosplay == null ? group.BodyCosplay : def.BodyCosplay === true,
       DialogSortOverride: def.DialogSortOverride,
       ZoomModifier: Math.max(0.9, Math.min(1.0, def.Zoom == null ? 1 : def.Zoom)),
       Difficulty: def.Difficulty == null ? 0 : def.Difficulty,
       DefaultColor: [],
       Layer: [{}],
-      DynamicAllowInventoryAdd() { return true; }
+      Effect: Array.isArray(def.Effect) ? def.Effect.slice() : [],
+      OverrideHeight: def.OverrideHeight && typeof def.OverrideHeight === "object"
+        ? { ...def.OverrideHeight } : undefined,
+      DynamicAllowInventoryAdd() { return true; },
+      DynamicGroupName: group.Name
     };
     group.Asset.push(asset);
     liveAssets.push(asset);
@@ -139,7 +154,9 @@ function createMockBC(options = {}) {
   }
 
   function AssetGroupAdd(family, groupDef) {
-    if (options.registrationFailure === true) throw new Error("simulated registration failure");
+    if (options.registrationFailure === true && !echoRegistering) {
+      throw new Error("simulated registration failure");
+    }
     if (!groupDef || typeof groupDef.Group !== "string" || !groupDef.Group) {
       throw new Error("missing group name");
     }
@@ -151,7 +168,9 @@ function createMockBC(options = {}) {
   }
 
   function AssetAdd(group, assetDef, extendedConfig, groupDef) {
-    if (options.registrationFailure === true) throw new Error("simulated registration failure");
+    if (options.registrationFailure === true && !echoRegistering) {
+      throw new Error("simulated registration failure");
+    }
     // Real BC finds the GroupDef in AssetFemale3DCG or uses the 4th argument.
     const resolved = groupDef && typeof groupDef === "object" ? groupDef : null;
     if (!resolved || resolved.Group !== (group && group.Name)) {
@@ -160,6 +179,50 @@ function createMockBC(options = {}) {
     addAssetCalls.push({ group: group.Name, name: assetDef.Name, withGroupDef: true });
     return registerAsset(group, assetDef);
   }
+
+  // Registers Echo Clothing Ext's shared group the way its AssetManager does:
+  // 8 height items (-40..+40 cm) plus the two utility items in the same group.
+  // Calling this again after our module has registered simulates Echo's late
+  // async load (its callOriginal path bypasses Mod SDK hooks and creates a
+  // duplicate group + duplicate asset names, then overwrites the maps).
+  function registerEchoGroup() {
+    echoRegistering = true;
+    try {
+      const def = {
+        Group: GROUP, Priority: 10, Default: false, Random: false,
+        BodyCosplay: true, Asset: []
+      };
+      const group = AssetGroupAdd(FAMILY, def);
+      group.Description = GROUP_DESCRIPTION;
+      const heightAssets = [];
+      for (const cm of [-40, -30, -20, -10, 10, 20, 30, 40]) {
+        const name = assetNameForCm(cm);
+        const asset = AssetAdd(group, { Name: name, Visible: false, Random: false }, undefined, def);
+        asset.Description = assetDescriptionForCm(cm);
+        heightAssets.push(asset);
+        echoCustomNames.add(name);
+      }
+      const shrinkGround = AssetAdd(group, {
+        Name: "缩小地上", Visible: false, Random: false, Effect: ["Slow"]
+      }, undefined, def);
+      shrinkGround.Description = "缩小地上";
+      shrinkGround.echoMarker = "shrink-ground";
+      const shrinkFloat = AssetAdd(group, {
+        Name: "缩小浮空", Visible: false, Random: false,
+        OverrideHeight: { Height: 400, Priority: 20, HeightRatioProportion: 0.2 }
+      }, undefined, def);
+      shrinkFloat.Description = "缩小浮空";
+      shrinkFloat.echoMarker = "shrink-float";
+      echoCustomNames.add("缩小地上");
+      echoCustomNames.add("缩小浮空");
+      echoRegistration = { group, heightAssets, extras: [shrinkGround, shrinkFloat] };
+      return echoRegistration;
+    } finally {
+      echoRegistering = false;
+    }
+  }
+
+  function echoInfo() { return echoRegistration; }
 
   function AssetGet(family, group, name) { return assetMap.get(keyFor(group, name)) || null; }
   function AssetGroupGet(family, group) { return groupsMap.get(group) || null; }
@@ -324,6 +387,77 @@ function createMockBC(options = {}) {
 
   function InventoryGet(character, group) { return findItem(character, group); }
 
+  function InventoryAvailable(character, name, group) {
+    const asset = AssetGet(FAMILY, group, name);
+    if (!asset) return false;
+    const value = asset.Value == null ? 0 : Number(asset.Value);
+    return !Number.isFinite(value) || value <= 0;
+  }
+
+  const AppearanceItem = {
+    fromAsset(asset) {
+      return {
+        Asset: asset,
+        Group: asset && asset.Group ? asset.Group.Name : null,
+        Color: [],
+        Property: {},
+        Difficulty: 0
+      };
+    }
+  };
+
+  function DialogInventoryAdd(C, item, isWorn, sortOrder) {
+    const asset = item && item.Asset ? item.Asset : null;
+    if (!asset || !asset.Group) return null;
+    const groupName = asset.Group.Name;
+    for (const row of dialogInventory) {
+      if (row.Asset === asset || (row.Asset && row.Asset.Name === asset.Name &&
+          row.Asset.Group && row.Asset.Group.Name === groupName)) return null;
+    }
+    const order = sortOrder != null ? String(sortOrder)
+      : String(asset.DialogSortOverride != null ? asset.DialogSortOverride : "50:") +
+        String(asset.Description || "");
+    const row = { Asset: asset, Group: groupName, SortOrder: order, IsWorn: isWorn === true, Item: item };
+    dialogInventory.push(row);
+    return row;
+  }
+
+  function DialogInventorySort() {
+    dialogInventory.sort((a, b) =>
+      String(a.SortOrder).localeCompare(String(b.SortOrder), undefined, { numeric: true, sensitivity: "base" }));
+  }
+
+  function DialogInventoryBuild(C, focusGroup, isWornList, locksMode) {
+    return runHook("DialogInventoryBuild", [C, focusGroup, false, locksMode === true], () => {
+      dialogInventory.length = 0;
+      if (!focusGroup || !Array.isArray(focusGroup.Asset)) return;
+      for (const asset of focusGroup.Asset) {
+        if (!asset || asset.Enable === false || asset.Wear === false) continue;
+        if (!InventoryAvailable(C, asset.Name, focusGroup.Name)) continue;
+        DialogInventoryAdd(C, AppearanceItem.fromAsset(asset), false);
+      }
+      DialogInventorySort();
+      // Echo's custom-asset validation filters its registered custom assets
+      // (its original 8 height items + 2 utility items) for non-tagged targets.
+      if (options.echoAssetFilter === true && C !== player && !C.echoTagged) {
+        for (let i = dialogInventory.length - 1; i >= 0; i -= 1) {
+          const asset = dialogInventory[i].Asset;
+          if (asset && echoCustomNames.has(asset.Name)) dialogInventory.splice(i, 1);
+        }
+      }
+    });
+  }
+
+  // Real AppearanceLoad builds CharacterAppearanceGroups; our pre-hook must
+  // reconcile duplicate Echo groups before this fallback reads the list.
+  function AppearanceLoad() {
+    return runHook("AppearanceLoad", [], () => {
+      characterAppearanceGroups = liveGroups.filter(group =>
+        group && group.Family === FAMILY && group.IsAppearance() && group.AllowCustomize === true);
+      return characterAppearanceGroups;
+    });
+  }
+
   function AssetLoadAll() {
     return runHook("AssetLoadAll", [], () => { loadBuiltIns(); });
   }
@@ -413,7 +547,9 @@ function createMockBC(options = {}) {
     DrawPreviewBox, DrawAssetPreview, CharacterAppearanceSetHeightModifiers,
     CharacterLoadCanvas, CharacterRefresh, ServerPlayerAppearanceSync,
     ChatRoomCharacterItemUpdate, InventoryWear, InventoryRemove,
-    CharacterAppearanceSetItem, InventoryGet,
+    CharacterAppearanceSetItem, InventoryGet, InventoryAvailable,
+    AppearanceItem, DialogInventoryAdd, DialogInventorySort, DialogInventoryBuild,
+    AppearanceLoad, registerEchoGroup, echoInfo, echoCustomNames,
     attachItem, makeHeightItem, makeClothingItem, findItem, removeItem,
     wardrobeGroups, wardrobeAssetsForPack, wardrobeSelect, remoteApply,
     render(character) { return CharacterAppearanceSetHeightModifiers(character); },
@@ -426,6 +562,8 @@ function createMockBC(options = {}) {
     removeCalls: () => removeCalls.slice(),
     previewRequests: () => previewRequests.slice(),
     previewBoxes: () => previewBoxes.slice(),
+    dialogInventory: () => dialogInventory.slice(),
+    characterAppearanceGroups: () => characterAppearanceGroups.slice(),
     hookCount(name) {
       if (name) return (hooks.get(name) || []).length;
       return [...hooks.values()].reduce((sum, list) => sum + list.length, 0);
@@ -449,6 +587,8 @@ function attachGame(window, game) {
   window.Character = [game.player, game.other];
   window.AssetGroup = game.liveGroups;
   window.Asset = game.liveAssets;
+  window.AssetGroupMap = game.groupsMap;
+  window.AssetMap = game.assetMap;
   window.AssetGet = game.AssetGet;
   window.AssetGroupGet = game.AssetGroupGet;
   window.AssetGroupAdd = game.AssetGroupAdd;
@@ -464,6 +604,14 @@ function attachGame(window, game) {
   window.InventoryRemove = game.InventoryRemove;
   window.CharacterAppearanceSetItem = game.CharacterAppearanceSetItem;
   window.InventoryGet = game.InventoryGet;
+  window.InventoryAvailable = game.InventoryAvailable;
+  window.AppearanceItem = game.AppearanceItem;
+  window.DialogInventory = [];
+  window.DialogMenuMode = "items";
+  window.DialogInventoryAdd = game.DialogInventoryAdd;
+  window.DialogInventorySort = game.DialogInventorySort;
+  window.DialogInventoryBuild = game.DialogInventoryBuild;
+  window.AppearanceLoad = game.AppearanceLoad;
   window.ServerPlayerAppearanceSync = game.ServerPlayerAppearanceSync;
   window.ChatRoomCharacterItemUpdate = game.ChatRoomCharacterItemUpdate;
   window.PuppetClientModSDK = game.modApi ? { api: game.modApi } : null;
@@ -482,11 +630,7 @@ function createBCEnv(options = {}) {
     Date, Math, JSON, Object, Array, Number, String, Boolean, RegExp, Map, Set, Promise
   });
   const runSource = relative => vm.runInContext(requireSource(relative), context, { filename: relative });
-  if (options.foreignGroup === true) {
-    const foreignDef = { Group: GROUP, AllowCustomize: true, Category: "Appearance", Default: false, Random: false, Asset: [] };
-    const foreignGroup = game.AssetGroupAdd(FAMILY, foreignDef);
-    game.AssetAdd(foreignGroup, { Name: "ForeignHeightItem", Visible: false, Random: false }, undefined, foreignDef);
-  }
+  if (options.echoFirst === true) game.registerEchoGroup();
   runSource(FILES.shared);
   runSource(FILES.wardrobe);
   runSource(FILES.bc);
@@ -548,7 +692,7 @@ function createExecutorEnv(options = {}) {
 }
 
 module.exports = {
-  root, read, requireSource, plain, silentConsole, FAMILY, GROUP, ALL_CM, FILES,
+  root, read, requireSource, plain, silentConsole, FAMILY, GROUP, GROUP_DESCRIPTION, ALL_CM, FILES,
   round6, assetNameForCm, assetDescriptionForCm, loadShared, createBCEnv,
   createExecutorEnv, createMockBC, attachGame
 };

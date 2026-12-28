@@ -6,7 +6,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  read, FILES, createBCEnv, createExecutorEnv
+  read, FILES, GROUP, assetNameForCm, createBCEnv, createExecutorEnv
 } = require("./PuppetSizeHarness.js");
 
 function stripComments(source) {
@@ -61,13 +61,15 @@ test("runtime: hook sets stay small, reads/renders do no work, repeated commands
   const set = commands.get("puppetSize.set").handler;
   const get = commands.get("puppetSize.get").handler;
 
-  // 3 wardrobe lifecycle hooks + 2 adapter hooks, each installed exactly once.
+  // 5 wardrobe lifecycle hooks + 2 adapter hooks, each installed exactly once.
   assert.equal(game.hookCount("AssetLoadAll"), 1);
   assert.equal(game.hookCount("AssetBuildDescription"), 1);
   assert.equal(game.hookCount("DrawAssetPreview"), 1);
+  assert.equal(game.hookCount("AppearanceLoad"), 1);
+  assert.equal(game.hookCount("DialogInventoryBuild"), 1);
   assert.equal(game.hookCount("CharacterAppearanceSetHeightModifiers"), 1);
   assert.equal(game.hookCount("CharacterLoadCanvas"), 1);
-  assert.equal(game.hookCount(), 5);
+  assert.equal(game.hookCount(), 7);
 
   set({ adjustmentCm: 30, lockEnabled: false });
   game.resetCounts();
@@ -85,12 +87,12 @@ test("runtime: hook sets stay small, reads/renders do no work, repeated commands
   for (let i = 0; i < 25; i += 1) set({ adjustmentCm: 30, lockEnabled: i % 2 === 0 });
   assert.equal(game.writeCalls().length + game.refreshCalls().length +
     game.syncCalls() + game.itemUpdateCalls().length, 0);
-  assert.equal(game.player.Appearance.filter(item => item.Asset.Group.Name === "PuppetClient_Height").length, 1);
+  assert.equal(game.player.Appearance.filter(item => item.Asset.Group.Name === GROUP).length, 1);
 
   cleanup();
   assert.equal(game.hookCount(), 0, "every hook is removed on cleanup");
   assert.equal(commands.size, 0);
-  assert.equal(game.findItem(game.player, "PuppetClient_Height").Asset.Name, "PuppetClient_Height_P30",
+  assert.equal(game.findItem(game.player, GROUP).Asset.Name, assetNameForCm(30),
     "teardown never strips the worn item");
 
   // Adapter installHooks is idempotent and destroy removes wardrobe + adapter hooks.
@@ -102,11 +104,15 @@ test("runtime: hook sets stay small, reads/renders do no work, repeated commands
   assert.ok(controller);
   assert.equal(raw.game.hookCount("CharacterAppearanceSetHeightModifiers"), 1);
   assert.equal(raw.game.hookCount("CharacterLoadCanvas"), 1);
+  assert.equal(raw.game.hookCount(), 7);
   controller.installHooks();
   controller.installHooks();
   assert.equal(raw.game.hookCount("CharacterAppearanceSetHeightModifiers"), 1);
   assert.equal(raw.game.hookCount("CharacterLoadCanvas"), 1);
   assert.equal(raw.game.hookCount("DrawAssetPreview"), 1);
+  assert.equal(raw.game.hookCount("AppearanceLoad"), 1);
+  assert.equal(raw.game.hookCount("DialogInventoryBuild"), 1);
+  assert.equal(raw.game.hookCount(), 7);
   controller.destroy();
   controller.destroy();
   assert.equal(raw.game.hookCount(), 0);
