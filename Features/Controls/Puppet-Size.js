@@ -381,14 +381,14 @@
           .pc-puppet-size .ps-value{font-size:23px;font-weight:800;letter-spacing:-.02em;line-height:1.1;color:var(--pc-accent-soft);font-variant-numeric:tabular-nums;text-shadow:0 0 18px rgba(var(--pc-accent-rgb),.22);white-space:nowrap}
           .pc-puppet-size .ps-slider{display:grid;gap:3px;min-width:0}
           .pc-puppet-size .ps-track{position:relative;min-width:0;padding:6px 0 2px}
-          .pc-puppet-size .ps-range{display:block;width:100%;min-width:0;height:20px;margin:0;padding:0;border:0;background:transparent;-webkit-appearance:none;appearance:none;accent-color:var(--pc-accent);cursor:pointer;touch-action:pan-y}
+          .pc-puppet-size .ps-range{display:block;width:100%;min-width:0;height:20px;margin:0;padding:0;border:0;background:transparent;box-sizing:border-box;-webkit-appearance:none;appearance:none;accent-color:var(--pc-accent);cursor:pointer;touch-action:pan-y}
           .pc-puppet-size .ps-range:focus{outline:none}
           .pc-puppet-size .ps-range:focus-visible{outline:2px solid var(--pc-accent);outline-offset:3px;border-radius:99px}
           .pc-puppet-size .ps-range:disabled{cursor:not-allowed;opacity:.5}
           .pc-puppet-size .ps-range::-webkit-slider-runnable-track{height:4px;border-radius:99px;background:linear-gradient(90deg,rgba(var(--pc-accent-rgb),.6),rgba(var(--pc-soft-rgb),.24));box-shadow:inset 0 1px 2px rgba(var(--pc-ink-rgb),.65)}
-          .pc-puppet-size .ps-range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:var(--ps-thumb);height:var(--ps-thumb);margin-top:calc((4px - var(--ps-thumb)) / 2);border:2px solid var(--pc-accent-soft);border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff,var(--pc-accent-soft) 44%,var(--pc-accent));box-shadow:0 0 0 3px rgba(var(--pc-accent-rgb),.24),0 2px 6px rgba(var(--pc-ink-rgb),.65)}
+          .pc-puppet-size .ps-range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;box-sizing:border-box;width:var(--ps-thumb);height:var(--ps-thumb);margin-top:calc((4px - var(--ps-thumb)) / 2);border:2px solid var(--pc-accent-soft);border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff,var(--pc-accent-soft) 44%,var(--pc-accent));box-shadow:0 0 0 3px rgba(var(--pc-accent-rgb),.24),0 2px 6px rgba(var(--pc-ink-rgb),.65)}
           .pc-puppet-size .ps-range::-moz-range-track{height:4px;border:0;border-radius:99px;background:linear-gradient(90deg,rgba(var(--pc-accent-rgb),.6),rgba(var(--pc-soft-rgb),.24));box-shadow:inset 0 1px 2px rgba(var(--pc-ink-rgb),.65)}
-          .pc-puppet-size .ps-range::-moz-range-thumb{width:var(--ps-thumb);height:var(--ps-thumb);border:2px solid var(--pc-accent-soft);border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff,var(--pc-accent-soft) 44%,var(--pc-accent));box-shadow:0 0 0 3px rgba(var(--pc-accent-rgb),.24),0 2px 6px rgba(var(--pc-ink-rgb),.65)}
+          .pc-puppet-size .ps-range::-moz-range-thumb{box-sizing:border-box;width:var(--ps-thumb);height:var(--ps-thumb);border:2px solid var(--pc-accent-soft);border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff,var(--pc-accent-soft) 44%,var(--pc-accent));box-shadow:0 0 0 3px rgba(var(--pc-accent-rgb),.24),0 2px 6px rgba(var(--pc-ink-rgb),.65)}
           .pc-puppet-size .ps-ticks{position:relative;height:16px;min-width:0}
           .pc-puppet-size .ps-tick{position:absolute;top:50%;display:flex;align-items:center;justify-content:center;width:10px;height:16px;margin:0;padding:0;border:0;border-radius:99px;background:transparent;transform:translate(-50%,-50%);cursor:pointer}
           .pc-puppet-size .ps-tick:disabled{cursor:not-allowed;opacity:.5}
@@ -479,8 +479,10 @@
         setAttr(tick, "aria-label", label);
         setAttr(tick, "title", label);
         setAttr(tick, "aria-pressed", "false");
-        // Identical inset geometry to the 16px native range thumb: the thumb
-        // centre travels from 8px to (100% - 8px), matching these ticks.
+        // Identical inset geometry to the 16px border-box native range thumb:
+        // the thumb centre travels from 8px to (100% - 8px), matching these
+        // ticks (both WebKit/Chromium and Firefox thumb pseudo-elements use
+        // box-sizing:border-box with width var(--ps-thumb)).
         try {
           tick.style.left = "calc(var(--ps-thumb) / 2 + (100% - var(--ps-thumb)) * " +
             index + " / " + MAX_INDEX + ")";

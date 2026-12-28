@@ -14,6 +14,13 @@ const {
 
 const NEUTRAL_INDEX = 15; // -150 + 15 * 10 = 0
 const ECHO_EXTRAS = Object.freeze(["缩小地上", "缩小浮空"]);
+const EXPECTED_ZOOM = Object.freeze({
+  "-150": -0.3, "-140": -0.28, "-130": -0.26, "-120": -0.24, "-110": -0.22,
+  "-100": -0.2, "-90": -0.18, "-80": -0.16, "-70": -0.14, "-60": -0.12,
+  "-50": -0.1, "-40": -0.08, "-30": -0.06, "-20": -0.04, "-10": -0.02,
+  "0": 0, "10": 0.02, "20": 0.04, "30": 0.06, "40": 0.08,
+  "50": 0.1, "60": 0.12, "70": 0.14, "80": 0.16
+});
 
 function networkCount(game) {
   return game.writeCalls().length + game.refreshCalls().length +
@@ -48,7 +55,11 @@ test("shared model: 24 exact Echo-named steps, strict index mapping and state he
     assert.equal(entry.adjustmentCm, cm);
     assert.equal(entry.assetName, assetNameForCm(cm));
     assert.equal(entry.description, assetDescriptionForCm(cm));
-    assert.equal(entry.deltaRatio, round6(cm * 0.002));
+    assert.equal(entry.zoomModifier, EXPECTED_ZOOM[String(cm)], cm + " cm Echo-style modifier");
+    assert.equal(entry.deltaRatio, entry.zoomModifier, "deltaRatio stays an identical alias");
+    assert.equal(SHARED.zoomModifierForAssetName(assetNameForCm(cm)), entry.zoomModifier);
+    assert.equal(SHARED.withZoomModifier(0.95, assetNameForCm(cm)), round6(0.95 + entry.zoomModifier));
+    assert.equal(SHARED.resolveHeightRatio(0.95, assetNameForCm(cm)), round6(0.95 + entry.zoomModifier));
     assert.equal(SHARED.stepIndexToAdjustment(index), cm);
     assert.equal(SHARED.adjustmentToStepIndex(cm), index);
     assert.equal(SHARED.assetForIndex(index), entry);
@@ -61,6 +72,15 @@ test("shared model: 24 exact Echo-named steps, strict index mapping and state he
     assert.equal(SHARED.isEchoOriginalAssetName(assetNameForCm(cm)), echoOriginal);
   });
   assert.equal(SHARED.ECHO_ORIGINAL_NAMES.length, 8);
+  assert.equal(SHARED.NATIVE_HEIGHT_GROUP, "Height");
+  assert.equal(SHARED.zoomModifierForAssetName("缩小地上"), null);
+  assert.equal(SHARED.withZoomModifier(0.95, "缩小地上"), null);
+  assert.equal(SHARED.withZoomModifier(NaN, assetNameForCm(10)), null);
+  assert.equal(SHARED.resolveHeightRatio(0.95, "缩小地上"), 0.95);
+  assert.equal(SHARED.resolveHeightRatio(0.1, assetNameForCm(-150)), 0.15, "lower render clamp");
+  assert.equal(SHARED.resolveHeightRatio(1.95, assetNameForCm(80)), 2, "upper render clamp");
+  assert.equal(SHARED.withZoomModifier(0.98, assetNameForCm(80)), 1.14, "lookup result is unclamped like Echo's");
+  assert.equal(SHARED.resolveHeightRatio(0.98, assetNameForCm(-150)), 0.68);
   assert.equal(SHARED.isHeightAssetName("缩小地上"), false);
   assert.equal(SHARED.isHeightAssetName("PuppetClient_Height_0"), false);
   assert.equal(SHARED.sortOverrideForIndex(-1), null);
@@ -546,6 +566,19 @@ test("height hook: any character wearing any of the 24 height assets gets one de
     assert.equal(round6(game.other.HeightRatio), round6(0.98 + cm * 0.002), String(cm) + " cm on a remote character");
   });
 
+  // Switching items never accumulates; removing the item restores the native
+  // base ratio on the next render.
+  game.attachPCItem(game.other, assetNameForCm(-150));
+  game.render(game.other);
+  assert.equal(round6(game.other.HeightRatio), round6(0.98 - 150 * 0.002));
+  game.attachPCItem(game.other, assetNameForCm(80));
+  game.render(game.other);
+  assert.equal(round6(game.other.HeightRatio), round6(0.98 + 80 * 0.002),
+    "switch applies only the new asset once");
+  game.removeItem(game.other, GROUP);
+  game.render(game.other);
+  assert.equal(round6(game.other.HeightRatio), 0.98, "removal restores the native ratio");
+
   // ForceFullHeight forces BC's base ratio to 1 and bypasses height
   // modifiers; the asset delta must not override that setting.
   game.player.VisualSettings.ForceFullHeight = true;
@@ -560,6 +593,178 @@ test("height hook: any character wearing any of the 24 height assets gets one de
   game.render(game.player);
   assert.equal(round6(game.player.HeightRatio), 0.95, "Echo utility item on the player leaves height untouched");
   assert.equal(networkCount(game), 0);
+  cleanup();
+});
+
+test("unified lookup: CharacterAppearanceGetCurrentValue extension handles all 24 names once on legacy BC and Echo tools keep OverrideZoom", () => {
+  // ---- Legacy path (BC <= R130): CharacterGetHeight calls
+  // CharacterAppearanceGetCurrentValue("Height","Zoom"). Echo's priority-1
+  // hook adds its 8 private modifiers; our priority-1000 lookup replaces that
+  // sum with native base + the one shared modifier for all 24 names.
+  const legacy = createExecutorEnv({ echoFirst: true, legacyLookup: true });
+  const removeEchoHook = legacy.game.installEchoLookupHook();
+  const cleanupLegacy = legacy.register();
+  const { game } = legacy;
+  assert.equal(game.hookCount("CharacterAppearanceGetCurrentValue"), 2,
+    "Echo hook + extended Puppet Client lookup");
+  assert.equal(game.hookCount("CharacterAppearanceSetHeightModifiers"), 1);
+
+  ALL_CM.forEach(cm => {
+    const name = assetNameForCm(cm);
+    game.attachPCItem(game.other, name);
+    const lookup = game.getCurrentValue(game.other, "Height", "Zoom");
+    assert.equal(round6(lookup), round6(0.98 + cm * 0.002),
+      cm + " cm: extended lookup returns native base + modifier once");
+    game.render(game.other);
+    const expected = round6(Math.max(0, Math.min(1, 0.98 + cm * 0.002)));
+    assert.equal(round6(game.other.HeightRatio), expected,
+      cm + " cm: legacy HeightRatio is clamped native + modifier once");
+  });
+
+  // Other groups/types stay native; non-height Echo utility items keep Echo's
+  // OverrideZoom 0.3 and never get a shared height modifier.
+  game.attachPCItem(game.other, assetNameForCm(-150));
+  assert.equal(game.getCurrentValue(game.other, GROUP, "Name"), assetNameForCm(-150));
+  assert.equal(game.getCurrentValue(game.other, "Height", "Name"), "H0980");
+  game.attachPCItem(game.other, "缩小地上");
+  assert.equal(game.getCurrentValue(game.other, "Height", "Zoom"), 0.3,
+    "Echo OverrideZoom is preserved for Echo utility items");
+  game.render(game.other);
+  assert.equal(round6(game.other.HeightRatio), 0.3);
+  game.attachPCItem(game.other, "缩小浮空");
+  assert.equal(game.getCurrentValue(game.other, "Height", "Zoom"), 0.3);
+
+  // Unknown occupant and removal restore the untouched native baseline.
+  game.attachItem(game.other, GROUP, "UnknownHeightItem");
+  assert.equal(game.getCurrentValue(game.other, "Height", "Zoom"), 0.98);
+  game.removeItem(game.other, GROUP);
+  game.render(game.other);
+  assert.equal(round6(game.other.HeightRatio), 0.98);
+
+  // Switching between Echo originals and custom values does not accumulate.
+  game.attachPCItem(game.other, assetNameForCm(-40));
+  game.render(game.other);
+  assert.equal(round6(game.other.HeightRatio), round6(0.98 - 40 * 0.002), "Echo -40 cm applies once");
+  game.attachPCItem(game.other, assetNameForCm(-150));
+  game.render(game.other);
+  assert.equal(round6(game.other.HeightRatio), round6(0.98 - 150 * 0.002));
+  game.attachPCItem(game.other, assetNameForCm(20));
+  game.render(game.other);
+  assert.equal(round6(game.other.HeightRatio), 1, "legacy positive values clamp at 1.0 like Echo");
+
+  // ForceFullHeight stays at 1 even with a height item worn.
+  game.player.VisualSettings.ForceFullHeight = true;
+  game.attachPCItem(game.other, assetNameForCm(-40));
+  game.render(game.other);
+  assert.equal(round6(game.other.HeightRatio), 1);
+  game.player.VisualSettings.ForceFullHeight = false;
+
+  cleanupLegacy();
+  assert.equal(game.hookCount("CharacterAppearanceGetCurrentValue"), 1, "only Echo's hook remains");
+  assert.equal(game.hookCount(), 1);
+  removeEchoHook();
+  assert.equal(game.hookCount(), 0);
+
+  // ---- The extended lookup also handles Echo's original names when Echo's
+  // own hook is absent (all 24 come from the one shared table).
+  const noEcho = createExecutorEnv({ echoFirst: true, legacyLookup: true });
+  const cleanupNoEcho = noEcho.register();
+  noEcho.game.attachPCItem(noEcho.game.other, assetNameForCm(-40));
+  assert.equal(noEcho.game.getCurrentValue(noEcho.game.other, "Height", "Zoom"), round6(0.98 - 0.08));
+  noEcho.game.render(noEcho.game.other);
+  assert.equal(round6(noEcho.game.other.HeightRatio), round6(0.98 - 0.08));
+  noEcho.game.attachPCItem(noEcho.game.other, assetNameForCm(70));
+  assert.equal(noEcho.game.getCurrentValue(noEcho.game.other, "Height", "Zoom"), round6(0.98 + 0.14));
+  cleanupNoEcho();
+
+  // ---- Live BC R135: CharacterAppearanceGetCurrentValue is never called by
+  // BC, so Echo's hook is dormant and the SetHeightModifiers stage applies the
+  // same shared modifier exactly once (no double with Echo present).
+  const live = createExecutorEnv({ echoFirst: true });
+  const removeLiveEcho = live.game.installEchoLookupHook();
+  const cleanupLive = live.register();
+  live.game.attachPCItem(live.game.other, assetNameForCm(-40));
+  live.game.render(live.game.other);
+  assert.equal(round6(live.game.other.HeightRatio), round6(0.98 - 0.08),
+    "R135: Echo -40 cm applies once via SetHeightModifiers");
+  live.game.attachPCItem(live.game.other, assetNameForCm(80));
+  live.game.render(live.game.other);
+  assert.equal(round6(live.game.other.HeightRatio), round6(0.98 + 0.16),
+    "R135: +80 cm is not clamped by the legacy 0..1 CharacterGetHeight");
+  assert.equal(live.game.getCurrentValue(live.game.other, "Height", "Zoom"), round6(0.98 + 0.16),
+    "direct lookup is also extended for R135/forks");
+
+  // A non-consuming CharacterAppearanceGetCurrentValue call inside
+  // SetHeightModifiers (another mod inspecting height) must not suppress the
+  // modifier, including when the clamped pending value equals the native base.
+  const nativeHeightAsset = live.game.findItem(live.game.player, "Height").Asset;
+  const savedNativeZoom = nativeHeightAsset.ZoomModifier;
+  const removeInspector = live.game.modApi.hookFunction("CharacterAppearanceSetHeightModifiers", 5, (args, next) => {
+    live.game.getCurrentValue(args[0], "Height", "Zoom");
+    return next(args);
+  });
+  live.game.attachPCItem(live.game.player, assetNameForCm(10));
+  live.game.render(live.game.player);
+  assert.equal(round6(live.game.player.HeightRatio), round6(0.95 + 0.02),
+    "inspection call during SetHeightModifiers does not suppress +10 cm");
+  nativeHeightAsset.ZoomModifier = 1;
+  live.game.render(live.game.player);
+  assert.equal(round6(live.game.player.HeightRatio), 1.02,
+    "native base 1.0 collision: inspection call does not suppress +10 cm");
+  nativeHeightAsset.ZoomModifier = savedNativeZoom;
+  removeInspector();
+  cleanupLive();
+  removeLiveEcho();
+});
+
+test("imposed records: startup leaves saved records intact and adoption aligns only enabled unlocked ones", () => {
+  const env = createExecutorEnv({ echoFirst: true });
+  const { game, window } = env;
+  const storeRecords = {
+    "1": { "puppet-size": { controlId: "puppet-size", enabled: true, status: "active", relationshipId: "rel-1", puppetAccountId: "2", puppeteerAccountId: "1", revision: 3, updatedAt: 100, payload: { adjustmentCm: 20, lockEnabled: false } } },
+    "3": { "puppet-size": { controlId: "puppet-size", enabled: false, status: "disabled", relationshipId: "rel-3", puppetAccountId: "2", puppeteerAccountId: "3", revision: 5, updatedAt: 100, payload: { adjustmentCm: -40, lockEnabled: false } } },
+    "4": { "puppet-size": { controlId: "puppet-size", enabled: true, status: "active", relationshipId: "rel-4", puppetAccountId: "2", puppeteerAccountId: "4", revision: 7, updatedAt: 100, payload: { adjustmentCm: 40, lockEnabled: true } } }
+  };
+  const saves = [];
+  window.PuppetClientAccountStore = {
+    memberNumber: 2,
+    getImposedControls() { return storeRecords; },
+    saveImposedControl(record) {
+      saves.push(record);
+      const id = String(record.puppeteerAccountId);
+      if (!storeRecords[id]) storeRecords[id] = {};
+      storeRecords[id][record.controlId] = record;
+    }
+  };
+  window.PuppetClientControls = {
+    imposedRelationshipFor(_store, puppeteerId) {
+      const record = storeRecords[String(puppeteerId)] && storeRecords[String(puppeteerId)]["puppet-size"];
+      return record ? { ok: true, relationshipId: record.relationshipId } : { ok: false };
+    }
+  };
+  const clone = value => JSON.parse(JSON.stringify(value));
+
+  // A worn height item at startup must not rewrite a saved enabled/locked record.
+  game.attachPCItem(game.player, assetNameForCm(-10));
+  const cleanup = env.register();
+  assert.equal(saves.length, 0, "startup adoption does not rewrite imposed records");
+  assert.deepEqual(clone(storeRecords["1"]["puppet-size"].payload), { adjustmentCm: 20, lockEnabled: false });
+  assert.equal(storeRecords["1"]["puppet-size"].revision, 3);
+  assert.equal(storeRecords["4"]["puppet-size"].revision, 7);
+  assert.deepEqual(clone(storeRecords["4"]["puppet-size"].payload), { adjustmentCm: 40, lockEnabled: true });
+
+  // An unlocked external wardrobe change aligns only the enabled unlocked record.
+  game.wardrobeSelect(assetNameForCm(-150));
+  assert.equal(saves.length, 1, "only the enabled unlocked imposed record is aligned");
+  const aligned = storeRecords["1"]["puppet-size"];
+  assert.equal(aligned.revision, 4);
+  assert.equal(aligned.enabled, true);
+  assert.equal(aligned.status, "active");
+  assert.deepEqual(clone(aligned.payload), { adjustmentCm: -150, lockEnabled: false });
+  assert.equal(storeRecords["3"]["puppet-size"].revision, 5, "disabled record is never resurrected");
+  assert.equal(storeRecords["3"]["puppet-size"].enabled, false);
+  assert.deepEqual(clone(storeRecords["3"]["puppet-size"].payload), { adjustmentCm: -40, lockEnabled: false });
+  assert.equal(storeRecords["4"]["puppet-size"].revision, 7, "locked saved record is left to restore");
   cleanup();
 });
 

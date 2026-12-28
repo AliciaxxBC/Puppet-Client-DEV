@@ -308,6 +308,18 @@
   function rollbackCreated(groupList, assetList, createdGroup, createdAssets) {
     try {
       const createdSet = new Set(Array.isArray(createdAssets) ? createdAssets : []);
+      // Remove created asset objects from every group's Asset list, including
+      // a pre-existing Echo group this attempt partially extended. Otherwise a
+      // failed registration would leave non-live objects in Group.Asset and
+      // later reconciliation attempts would keep selecting them.
+      if (createdSet.size > 0) {
+        for (const group of groupList) {
+          if (!group || !Array.isArray(group.Asset) || group.Asset.length === 0) continue;
+          for (let index = group.Asset.length - 1; index >= 0; index -= 1) {
+            if (createdSet.has(group.Asset[index])) group.Asset.splice(index, 1);
+          }
+        }
+      }
       if (createdGroup) {
         if (Array.isArray(createdGroup.Asset)) createdGroup.Asset.length = 0;
         for (let index = groupList.length - 1; index >= 0; index -= 1) {

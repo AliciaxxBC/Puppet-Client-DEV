@@ -61,15 +61,17 @@ test("runtime: hook sets stay small, reads/renders do no work, repeated commands
   const set = commands.get("puppetSize.set").handler;
   const get = commands.get("puppetSize.get").handler;
 
-  // 5 wardrobe lifecycle hooks + 2 adapter hooks, each installed exactly once.
+  // 5 wardrobe lifecycle hooks + 3 adapter hooks (Echo-compatible lookup,
+  // R135 height stage, canvas observer), each installed exactly once.
   assert.equal(game.hookCount("AssetLoadAll"), 1);
   assert.equal(game.hookCount("AssetBuildDescription"), 1);
   assert.equal(game.hookCount("DrawAssetPreview"), 1);
   assert.equal(game.hookCount("AppearanceLoad"), 1);
   assert.equal(game.hookCount("DialogInventoryBuild"), 1);
   assert.equal(game.hookCount("CharacterAppearanceSetHeightModifiers"), 1);
+  assert.equal(game.hookCount("CharacterAppearanceGetCurrentValue"), 1);
   assert.equal(game.hookCount("CharacterLoadCanvas"), 1);
-  assert.equal(game.hookCount(), 7);
+  assert.equal(game.hookCount(), 8);
 
   set({ adjustmentCm: 30, lockEnabled: false });
   game.resetCounts();
@@ -103,16 +105,18 @@ test("runtime: hook sets stay small, reads/renders do no work, repeated commands
   });
   assert.ok(controller);
   assert.equal(raw.game.hookCount("CharacterAppearanceSetHeightModifiers"), 1);
+  assert.equal(raw.game.hookCount("CharacterAppearanceGetCurrentValue"), 1);
   assert.equal(raw.game.hookCount("CharacterLoadCanvas"), 1);
-  assert.equal(raw.game.hookCount(), 7);
+  assert.equal(raw.game.hookCount(), 8);
   controller.installHooks();
   controller.installHooks();
   assert.equal(raw.game.hookCount("CharacterAppearanceSetHeightModifiers"), 1);
+  assert.equal(raw.game.hookCount("CharacterAppearanceGetCurrentValue"), 1);
   assert.equal(raw.game.hookCount("CharacterLoadCanvas"), 1);
   assert.equal(raw.game.hookCount("DrawAssetPreview"), 1);
   assert.equal(raw.game.hookCount("AppearanceLoad"), 1);
   assert.equal(raw.game.hookCount("DialogInventoryBuild"), 1);
-  assert.equal(raw.game.hookCount(), 7);
+  assert.equal(raw.game.hookCount(), 8);
   controller.destroy();
   controller.destroy();
   assert.equal(raw.game.hookCount(), 0);

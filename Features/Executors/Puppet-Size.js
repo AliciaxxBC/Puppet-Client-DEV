@@ -108,9 +108,12 @@
         }
       }
 
-      // Keep verified imposed records aligned with wardrobe-origin changes so
-      // reconnect restore cannot overwrite the worn item with stale state, and
-      // so a removed item is not re-applied on the next login.
+      // Keep verified, ENABLED imposed records aligned with unlocked
+      // wardrobe-origin changes so reconnect restore cannot overwrite the worn
+      // item with stale state, and so a removed item is not re-applied on the
+      // next login. Disabled records (puppeteer Reset/stop) are never
+      // resurrected, and a record whose saved payload still locks the height is
+      // left to Puppet-Core restore instead of being overwritten here.
       function persistAdoptedState(next, removed) {
         try {
           const store = ROOT.PuppetClientAccountStore;
@@ -132,6 +135,8 @@
             if (!records || typeof records !== "object") continue;
             const record = records[CONTROL_ID];
             if (!record || typeof record !== "object") continue;
+            if (record.enabled !== true) continue;
+            if (record.payload && record.payload.lockEnabled === true) continue;
             const relation = Controls.imposedRelationshipFor(store, puppeteerId, own);
             if (!relation || relation.ok !== true ||
                 relation.relationshipId !== record.relationshipId ||
@@ -377,10 +382,12 @@
       }
 
       // Adopt any worn recognized height asset once at startup, with the lock
-      // off, and keep an existing imposed record aligned. Never delete or
-      // rewrite it: a non-height Echo occupant or an empty slot stays neutral,
-      // and Puppet-Core restore later replays an enabled lock record over this
-      // through puppetSize.set.
+      // off. This only seeds the in-memory logical state: never delete or
+      // rewrite the item, and never rewrite imposed records here, because
+      // Puppet-Core restorePersistedCommands() runs immediately after module
+      // installation and must replay any enabled imposed record (including a
+      // saved lock) from its original payload. A non-height Echo occupant or an
+      // empty slot stays neutral.
       try {
         const initial = controller.read();
         if (initial && initial.known === true) {
@@ -388,10 +395,7 @@
             adjustmentCm: initial.wornAdjustmentCm,
             lockEnabled: false
           });
-          if (adopted) {
-            state = cloneState(adopted);
-            persistAdoptedState(adopted, false);
-          }
+          if (adopted) state = cloneState(adopted);
         }
       } catch (error) {
         console.warn("[Puppet Client Puppet Size] Initial wardrobe read failed:", error);

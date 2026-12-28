@@ -11,7 +11,13 @@
  * that one table.
  *
  * Ratio convention (same scale Echo Clothing Ext documents): 10 cm = 0.02
- * Bondage Club HeightRatio, so one centimetre is 0.002 HeightRatio.
+ * Bondage Club HeightRatio, so one centimetre is 0.002 HeightRatio. Each
+ * entry's `zoomModifier` is the Echo-style Height/Zoom modifier; `deltaRatio`
+ * is kept as an identical compatibility alias. `withZoomModifier` mirrors
+ * Echo's `ret + ZoomModifier` lookup result (unclamped, for the
+ * CharacterAppearanceGetCurrentValue stage) and `resolveHeightRatio` is the
+ * single clamped HeightRatio calculation used by the live Bondage Club R135
+ * CharacterAppearanceSetHeightModifiers stage.
  */
 (() => {
   "use strict";
@@ -43,6 +49,8 @@
   const RATIO_PER_CM = 0.002;
   const MIN_HEIGHT_RATIO = 0.15;
   const MAX_HEIGHT_RATIO = 2.0;
+  // Bondage Club's native height group; its ZoomModifier is the base ratio.
+  const NATIVE_HEIGHT_GROUP = "Height";
 
   const APPLICATION_STATUSES = Object.freeze(["applied", "not-applied", "unavailable"]);
 
@@ -88,12 +96,14 @@
     const entries = [];
     for (let index = MIN_STEP_INDEX; index <= MAX_STEP_INDEX; index += 1) {
       const adjustmentCm = MIN_CM + index * STEP_CM;
+      const zoomModifier = round6(adjustmentCm * RATIO_PER_CM);
       entries.push(Object.freeze({
         index,
         adjustmentCm,
         assetName: assetNameForCm(adjustmentCm),
         description: assetDescriptionForCm(adjustmentCm),
-        deltaRatio: round6(adjustmentCm * RATIO_PER_CM)
+        zoomModifier,
+        deltaRatio: zoomModifier
       }));
     }
     return entries;
@@ -183,12 +193,40 @@
     return typeof name === "string" && ECHO_ORIGINAL_NAMES.includes(name);
   }
 
+  // Echo-style modifier lookup for every recognized height asset name (the 8
+  // Echo originals and the 16 added values share this one table). Returns null
+  // for Echo's utility items and unknown names.
+  function zoomModifierForAssetName(name) {
+    if (typeof name !== "string" || !name) return null;
+    const entry = BY_NAME.get(name);
+    return entry ? entry.zoomModifier : null;
+  }
+
+  // Echo's CharacterAppearanceGetCurrentValue lookup formula: base Height/Zoom
+  // value + the recognized asset's ZoomModifier. No clamp here; Bondage Club's
+  // own CharacterGetHeight clamps the returned value on that legacy path.
+  function withZoomModifier(baseZoom, name) {
+    if (typeof baseZoom !== "number" || !Number.isFinite(baseZoom)) return null;
+    const modifier = zoomModifierForAssetName(name);
+    if (modifier === null) return null;
+    return round6(baseZoom + modifier);
+  }
+
   // Clamp a Bondage Club HeightRatio to a safe render range. Non-finite input
   // falls back to a normal 1.0 ratio.
   function clampHeightRatio(ratio) {
     if (typeof ratio !== "number" || !Number.isFinite(ratio)) return 1;
     const clamped = Math.max(MIN_HEIGHT_RATIO, Math.min(MAX_HEIGHT_RATIO, ratio));
     return round6(clamped);
+  }
+
+  // Single HeightRatio calculation for the live BC R135 stage: native base
+  // ratio plus the recognized asset's modifier, clamped and rounded. Unknown
+  // names and the neutral 0 cm asset resolve to the clamped base unchanged.
+  function resolveHeightRatio(baseRatio, name) {
+    const base = typeof baseRatio === "number" && Number.isFinite(baseRatio) ? baseRatio : 1;
+    const next = withZoomModifier(base, name);
+    return clampHeightRatio(next === null ? base : next);
   }
 
   // "−150 cm", "+10 cm", "0 cm" for the UI. The minus sign is U+2212.
@@ -256,6 +294,7 @@
     RATIO_PER_CM,
     MIN_HEIGHT_RATIO,
     MAX_HEIGHT_RATIO,
+    NATIVE_HEIGHT_GROUP,
     HEIGHT_ASSETS,
     ASSET_NAMES,
     ECHO_ORIGINAL_NAMES,
@@ -271,6 +310,9 @@
     adjustmentForAssetName,
     isHeightAssetName,
     isEchoOriginalAssetName,
+    zoomModifierForAssetName,
+    withZoomModifier,
+    resolveHeightRatio,
     clampHeightRatio,
     formatAdjustment,
     sanitiseSnapshot

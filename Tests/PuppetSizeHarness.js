@@ -304,10 +304,52 @@ function createMockBC(options = {}) {
     return item;
   }
 
+  // Native BC CharacterAppearanceGetCurrentValue: walks C.Appearance for the
+  // group and returns the requested value ("None" when no item is worn).
+  function nativeGetCurrentValue(character, group, type) {
+    let ret = "None";
+    if (!character || !Array.isArray(character.Appearance)) return ret;
+    for (let index = 0; index < character.Appearance.length; index += 1) {
+      const item = character.Appearance[index];
+      const asset = item && item.Asset;
+      const assetGroup = asset && asset.Group;
+      if (!assetGroup || assetGroup.Name !== group) continue;
+      if (assetGroup.Family && assetGroup.Family !== character.AssetFamily) continue;
+      switch (type) {
+        case "Name": ret = asset.Name; break;
+        case "Description": ret = asset.Description; break;
+        case "Color": ret = "Default"; break;
+        case "ID": ret = index; break;
+        case "Effect": ret = asset.Effect; break;
+        case "Asset": ret = asset; break;
+        case "Full": ret = item; break;
+        case "Zoom": ret = asset.ZoomModifier; break;
+        default: break;
+      }
+    }
+    return ret;
+  }
+
+  function CharacterAppearanceGetCurrentValue(character, group, type) {
+    return runHook("CharacterAppearanceGetCurrentValue", [character, group, type],
+      () => nativeGetCurrentValue(character, group, type));
+  }
+
   function baseModifier(character) {
     if (!character) return;
     const force = player.VisualSettings && player.VisualSettings.ForceFullHeight === true;
     if (force) { character.HeightRatio = 1; return; }
+    if (options.legacyLookup === true) {
+      // BC <= R130 CharacterGetHeight: CharacterAppearanceGetCurrentValue
+      // (Height/Zoom) clamped to 0..1. Echo's hook and our extended lookup both
+      // run inside this call.
+      const zoom = Number(CharacterAppearanceGetCurrentValue(character, "Height", "Zoom"));
+      character.HeightRatio = Number.isFinite(zoom) ? Math.max(0, Math.min(1, zoom)) : 1;
+      return;
+    }
+    // Live BC R135 CharacterGetHeight: only the native Height item's
+    // ZoomModifier, clamped to 0..1 (CharacterAppearanceGetCurrentValue has no
+    // call sites in R135).
     const item = findItem(character, "Height");
     const zoom = item && item.Asset ? Number(item.Asset.ZoomModifier) : 1;
     character.HeightRatio = Math.max(0, Math.min(1, Number.isFinite(zoom) ? zoom : 1));
@@ -531,6 +573,35 @@ function createMockBC(options = {}) {
     }
   };
 
+  // Simulated Echo Clothing Ext height lookup: priority 1 hook on
+  // CharacterAppearanceGetCurrentValue adding its private 8-modifier table
+  // (and OverrideZoom 0.3 for its two utility items). Real Echo uses
+  // progressiveHook default priority 1.
+  const ECHO_ASSET_ADJUSTMENTS = {
+    缩小地上: { OverrideZoom: 0.3 },
+    缩小浮空: { OverrideZoom: 0.3 },
+    身高加40cm: 0.08,
+    身高加30cm: 0.06,
+    身高加20cm: 0.04,
+    身高加10cm: 0.02,
+    身高减10cm: -0.02,
+    身高减20cm: -0.04,
+    身高减30cm: -0.06,
+    身高减40cm: -0.08
+  };
+
+  function installEchoLookupHook() {
+    return modApi.hookFunction("CharacterAppearanceGetCurrentValue", 1, (args, next) => {
+      const ret = next(args);
+      if (!args || args[1] !== "Height" || args[2] !== "Zoom" || typeof ret !== "number") return ret;
+      const item = findItem(args[0], GROUP);
+      const adjustment = item && item.Asset ? ECHO_ASSET_ADJUSTMENTS[item.Asset.Name] : null;
+      if (typeof adjustment === "number") return ret + adjustment;
+      if (adjustment && typeof adjustment.OverrideZoom === "number") return adjustment.OverrideZoom;
+      return ret;
+    });
+  }
+
   function resetCounts() {
     refreshCalls = [];
     syncCalls = 0;
@@ -545,6 +616,10 @@ function createMockBC(options = {}) {
     player, other, liveGroups, liveAssets, groupsMap, assetMap, hooks, modApi,
     AssetGroupAdd, AssetAdd, AssetGet, AssetGroupGet, AssetLoadAll, AssetBuildDescription,
     DrawPreviewBox, DrawAssetPreview, CharacterAppearanceSetHeightModifiers,
+    CharacterAppearanceGetCurrentValue, installEchoLookupHook,
+    getCurrentValue(character, group, type) {
+      return CharacterAppearanceGetCurrentValue(character, group, type);
+    },
     CharacterLoadCanvas, CharacterRefresh, ServerPlayerAppearanceSync,
     ChatRoomCharacterItemUpdate, InventoryWear, InventoryRemove,
     CharacterAppearanceSetItem, InventoryGet, InventoryAvailable,
@@ -598,6 +673,7 @@ function attachGame(window, game) {
   window.DrawPreviewBox = game.DrawPreviewBox;
   window.DrawAssetPreview = game.DrawAssetPreview;
   window.CharacterAppearanceSetHeightModifiers = game.CharacterAppearanceSetHeightModifiers;
+  window.CharacterAppearanceGetCurrentValue = game.CharacterAppearanceGetCurrentValue;
   window.CharacterLoadCanvas = game.CharacterLoadCanvas;
   window.CharacterRefresh = game.CharacterRefresh;
   window.InventoryWear = game.InventoryWear;

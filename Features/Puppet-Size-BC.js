@@ -6,11 +6,21 @@
  *   contain Echo's non-height tools (缩小地上, 缩小浮空); those items are never
  *   removed or rewritten unless the user explicitly equips a height item or the
  *   lock re-asserts its target over them.
- * - CharacterLoadCanvas(C) calls CharacterAppearanceSetHeightModifiers(C), which
- *   sets C.HeightRatio (native Height item zoom, or 1 when ForceFullHeight is on).
- *   A priority-1000 post-hook adds one recognised height asset's delta once, for
- *   any character wearing it. Echo's CharacterAppearanceGetCurrentValue hook is
- *   dead in current BC (zero call sites), so it is not used.
+ * - One authoritative modifier table lives in Puppet-Size-Shared.js
+ *   (zoomModifier = adjustmentCm × 0.002; Echo originals and the added values
+ *   share it). Two resolution stages use that same table and never sum:
+ *   1. Echo's stage, CharacterAppearanceGetCurrentValue(C, "Height", "Zoom"),
+ *      is dead in live BC R135 (zero call sites across all game scripts) but is
+ *      still called by BC <= R130. A priority-1000 hook extends Echo's effective
+ *      lookup so all 24 recognised names resolve to native Height zoom + the
+ *      shared modifier. It is outermost (Echo's HookManager default priority is
+ *      1), so it replaces Echo's private sum for those names instead of adding
+ *      to it; Echo's OverrideZoom for 缩小地上 / 缩小浮空 stays untouched.
+ *   2. The live BC R135 stage, CharacterAppearanceSetHeightModifiers(C), sets
+ *      C.HeightRatio from the native Height item. A priority-1000 post-hook
+ *      applies the same shared resolver once for any character wearing one of
+ *      the 24 names. When stage 1 already ran inside this computation (legacy
+ *      BC), stage 2 skips, so the modifier is never applied twice.
  * - CharacterLoadCanvas(Player) runs for every local appearance path (Change
  *   Clothes select/remove/cancel, CharacterRefresh, room single-item and full
  *   character sync). A guarded post-observer adopts external wardrobe changes
@@ -28,6 +38,8 @@
   const ROOT = typeof window !== "undefined" ? window : globalThis;
   const SHARED = ROOT.PuppetClientPuppetSizeShared || null;
   if (!SHARED || typeof SHARED.assetForAdjustment !== "function" ||
+      typeof SHARED.withZoomModifier !== "function" ||
+      typeof SHARED.resolveHeightRatio !== "function" ||
       typeof SHARED.ASSET_GROUP !== "string" || !SHARED.ASSET_GROUP) {
     console.error("[Puppet Client Puppet Size] Shared model is unavailable or incompatible.");
     return;
@@ -36,11 +48,12 @@
   const GROUP = SHARED.ASSET_GROUP;
   const FAMILY = typeof SHARED.ASSET_FAMILY === "string" && SHARED.ASSET_FAMILY
     ? SHARED.ASSET_FAMILY : "Female3DCG";
-  const RATIO_PER_CM = Number.isFinite(SHARED.RATIO_PER_CM) ? SHARED.RATIO_PER_CM : 0.002;
-  const MIN_RATIO = Number.isFinite(SHARED.MIN_HEIGHT_RATIO) ? SHARED.MIN_HEIGHT_RATIO : 0.15;
-  const MAX_RATIO = Number.isFinite(SHARED.MAX_HEIGHT_RATIO) ? SHARED.MAX_HEIGHT_RATIO : 2.0;
+  const NATIVE_HEIGHT_GROUP = typeof SHARED.NATIVE_HEIGHT_GROUP === "string" && SHARED.NATIVE_HEIGHT_GROUP
+    ? SHARED.NATIVE_HEIGHT_GROUP : "Height";
+  const LOOKUP_HOOK = "CharacterAppearanceGetCurrentValue";
   const HEIGHT_HOOK = "CharacterAppearanceSetHeightModifiers";
   const OBSERVER_HOOK = "CharacterLoadCanvas";
+  const LOOKUP_PRIORITY = 1000;
   const HEIGHT_PRIORITY = 1000;
   const OBSERVER_PRIORITY = 900;
   const NONE_KEY = "__none__";
@@ -64,19 +77,28 @@
     return text.slice(0, 200);
   }
 
-  function round6(value) {
-    const rounded = Math.round(value * 1000000) / 1000000;
-    return rounded === 0 ? 0 : rounded;
+  function isFiniteNumber(value) {
+    return typeof value === "number" && Number.isFinite(value);
   }
 
-  function clampRatio(value) {
-    if (typeof SHARED.clampHeightRatio === "function") {
-      try {
-        const clamped = SHARED.clampHeightRatio(value);
-        if (typeof clamped === "number" && Number.isFinite(clamped)) return round6(clamped);
-      } catch (error) { /* fall back to local clamp */ }
+  // Thin validated wrappers over the one shared Height/Zoom formula. No local
+  // height math lives in this adapter.
+  function sharedWithZoomModifier(baseZoom, assetName) {
+    try {
+      const value = SHARED.withZoomModifier(baseZoom, assetName);
+      return isFiniteNumber(value) ? value : null;
+    } catch (error) {
+      return null;
     }
-    return round6(Math.max(MIN_RATIO, Math.min(MAX_RATIO, value)));
+  }
+
+  function sharedResolveHeightRatio(baseRatio, assetName) {
+    try {
+      const value = SHARED.resolveHeightRatio(baseRatio, assetName);
+      return isFiniteNumber(value) ? value : null;
+    } catch (error) {
+      return null;
+    }
   }
 
   function assetForAdjustment(cm) {
@@ -110,11 +132,49 @@
     const onExternalChange = typeof opts.onExternalChange === "function" ? opts.onExternalChange : null;
 
     let closed = false;
+    let lookupRemover = null;
     let heightRemover = null;
     let observerRemover = null;
     let wardrobeHandle = null;
     let suppressDepth = 0;
     let lastKey = NONE_KEY;
+    // Per-computation markers (weak, so characters are never retained):
+    // `computing` is set while our CharacterAppearanceSetHeightModifiers hook
+    // runs; `lookupValue` stores the extended value returned by the
+    // CharacterAppearanceGetCurrentValue stage during that computation so the
+    // post-hook can confirm BC actually consumed it before skipping.
+    const computing = new WeakSet();
+    const lookupValue = new WeakMap();
+
+    function forceFullHeight() {
+      const player = playerCharacter();
+      return !!(player && player.VisualSettings && player.VisualSettings.ForceFullHeight === true);
+    }
+
+    // Native Height item zoom (0.9..1.0 in BC), read from the game lookup or
+    // the character appearance. Returns null when no numeric zoom is available.
+    function nativeHeightZoom(character) {
+      let item = null;
+      try {
+        if (typeof ROOT.InventoryGet === "function") {
+          item = ROOT.InventoryGet(character, NATIVE_HEIGHT_GROUP);
+        }
+      } catch (error) { item = null; }
+      if (!item) {
+        try {
+          const appearance = character && Array.isArray(character.Appearance) ? character.Appearance : null;
+          if (appearance) {
+            for (const candidate of appearance) {
+              const asset = candidate && candidate.Asset;
+              const group = asset && asset.Group;
+              if (group && group.Name === NATIVE_HEIGHT_GROUP) { item = candidate; break; }
+            }
+          }
+        } catch (error) { item = null; }
+      }
+      const zoom = item && item.Asset ? item.Asset.ZoomModifier : undefined;
+      return isFiniteNumber(zoom) ? zoom : null;
+    }
 
     function safeFindItem(character) {
       if (!character || typeof character !== "object") return null;
@@ -184,32 +244,102 @@
       };
     }
 
-    // ---- Height application: add one asset delta after BC computes HeightRatio.
-    // Works for every one of the 24 shared height assets (including Echo's 8
-    // original assets) and for every character wearing one. Non-height Echo
-    // items in the same group leave the native result untouched.
-    function heightHook(args, next) {
+    // ---- Height lookup extension (Echo's effective stage). ---------------------
+    // Echo's original override added ZoomModifier for its 8 names on this legacy
+    // function. Ours is installed at priority 1000 (Echo's progressiveHook
+    // default is 1, so ours is outermost): it calls next(args) first, then
+    // resolves the shared Height/Zoom value for all 24 recognised names from
+    // the same Shared table, replacing Echo's sum for those names instead of
+    // adding to it. Echo tools (缩小地上 / 缩小浮空) keep next()'s OverrideZoom.
+    // Live BC R135 never calls this function; it remains inert there.
+    function lookupHook(args, next) {
       const result = typeof next === "function" ? next(args) : undefined;
       try {
-        const character = args && args[0];
+        if (closed) return result;
+        if (!args || args[1] !== "Height" || args[2] !== "Zoom") return result;
+        const character = args[0];
         if (!character || typeof character !== "object") return result;
-        // This setting forces a 1.0 ratio and bypasses native height modifiers;
-        // do not add a delta on top of it.
-        const player = playerCharacter();
-        if (player && player.VisualSettings && player.VisualSettings.ForceFullHeight === true) return result;
+        if (forceFullHeight()) return result;
         const entry = safeFindItem(character);
         if (!entry || !entry.item || entry.known !== true) return result;
-        const cm = entry.adjustmentCm;
-        if (typeof cm !== "number" || !Number.isFinite(cm) || cm === 0) return result;
+        const assetName = typeof entry.assetName === "string" && entry.assetName ? entry.assetName : null;
+        if (!assetName) return result;
+        // Native base only: never reuse next(args)'s result here, because Echo's
+        // priority-1 hook may already have added its own modifier to it. BC's
+        // CharacterGetHeight defaults a missing/non-numeric native zoom to 1.
+        let base = nativeHeightZoom(character);
+        if (base === null) base = 1;
+        const extended = sharedWithZoomModifier(base, assetName);
+        if (extended === null) return result;
+        if (computing.has(character)) {
+          try { lookupValue.set(character, extended); } catch (error) { /* ignore */ }
+        }
+        return extended;
+      } catch (error) { /* never break appearance lookups */ }
+      return result;
+    }
+
+    // ---- Height application (live BC R135 stage). ------------------------------
+    // BC sets C.HeightRatio from the native Height item just before this
+    // post-hook runs. Apply the shared resolver once for any character wearing
+    // any of the 24 recognised names. If the CharacterAppearanceGetCurrentValue
+    // stage already handled this computation (legacy BC) and BC's resulting
+    // HeightRatio reflects a change from BC's native-only value, skip so the
+    // modifier is never applied twice. ForceFullHeight keeps BC's forced 1.0
+    // ratio.
+    function heightHook(args, next) {
+      const character = args && args[0];
+      const isCharacter = !!(character && typeof character === "object");
+      if (isCharacter) {
+        try { lookupValue.delete(character); } catch (error) { /* ignore */ }
+        try { computing.add(character); } catch (error) { /* ignore */ }
+      }
+      let result;
+      try {
+        result = typeof next === "function" ? next(args) : undefined;
+      } finally {
+        if (isCharacter) {
+          try { computing.delete(character); } catch (error) { /* ignore */ }
+        }
+      }
+      try {
+        let pendingLookup;
+        if (isCharacter) {
+          try {
+            pendingLookup = lookupValue.get(character);
+            lookupValue.delete(character);
+          } catch (error) { pendingLookup = undefined; }
+        }
+        if (!isCharacter || closed) return result;
+        if (forceFullHeight()) return result;
+        // Legacy BC consumes the CharacterAppearanceGetCurrentValue result
+        // through CharacterGetHeight's 0..1 clamp. Skip only when the ratio BC
+        // just produced matches that consumed value AND differs from BC's
+        // native-only result; if both coincide (native base 1.0 with a positive
+        // modifier), a non-consuming inspection call cannot be distinguished
+        // from consumption, so Stage 2 applies the shared resolver instead of
+        // letting an inspection call suppress the modifier.
+        if (isFiniteNumber(pendingLookup) && isFiniteNumber(character.HeightRatio)) {
+          const consumed = Math.max(0, Math.min(1, pendingLookup));
+          const nativeZoom = nativeHeightZoom(character);
+          const nativeOnly = nativeZoom === null ? 1 : Math.max(0, Math.min(1, nativeZoom));
+          if (Math.abs(character.HeightRatio - consumed) <= 1e-9 &&
+              Math.abs(character.HeightRatio - nativeOnly) > 1e-9) return result;
+        }
+        const entry = safeFindItem(character);
+        if (!entry || !entry.item || entry.known !== true) return result;
+        const assetName = typeof entry.assetName === "string" && entry.assetName ? entry.assetName : null;
+        if (!assetName || entry.adjustmentCm === 0) return result;
         const propertyRatio = character.HeightRatio;
-        let base = typeof propertyRatio === "number" && Number.isFinite(propertyRatio) ? propertyRatio : null;
-        const returnedRatio = typeof result === "number" && Number.isFinite(result) ? result : null;
+        let base = isFiniteNumber(propertyRatio) ? propertyRatio : null;
+        const returnedRatio = isFiniteNumber(result) ? result : null;
         if (base === null) base = returnedRatio;
         if (base === null) return result;
-        const nextRatio = clampRatio(round6(base + cm * RATIO_PER_CM));
-        if (propertyRatio !== null && propertyRatio !== undefined) {
+        const nextRatio = sharedResolveHeightRatio(base, assetName);
+        if (nextRatio === null) return result;
+        if (isFiniteNumber(propertyRatio)) {
           if (nextRatio !== character.HeightRatio) character.HeightRatio = nextRatio;
-        } else if (returnedRatio === null) {
+        } else {
           character.HeightRatio = nextRatio;
         }
         return returnedRatio !== null ? nextRatio : result;
@@ -491,6 +621,15 @@
           ? wardrobeHandle.reason : "Height Adjustment wardrobe hooks are not active.");
       }
 
+      if (!lookupRemover && typeof ROOT[LOOKUP_HOOK] === "function") {
+        // Optional compatibility stage: live R135 defines this function but
+        // never calls it. Failure here must not disable the live height hook.
+        try {
+          const remover = modApi.hookFunction(LOOKUP_HOOK, LOOKUP_PRIORITY, lookupHook);
+          if (typeof remover === "function") lookupRemover = remover;
+        } catch (error) { /* keep the live R135 height hook working */ }
+      }
+
       if (!heightRemover) {
         if (typeof ROOT[HEIGHT_HOOK] !== "function") {
           reason = reason || "Bondage Club height modifier API is unavailable.";
@@ -531,6 +670,10 @@
     function destroy() {
       if (closed) return;
       closed = true;
+      if (typeof lookupRemover === "function") {
+        try { lookupRemover(); } catch (error) { /* ignore */ }
+      }
+      lookupRemover = null;
       if (typeof heightRemover === "function") {
         try { heightRemover(); } catch (error) { /* ignore */ }
       }
