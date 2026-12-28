@@ -1,8 +1,8 @@
 "use strict";
 
-// Focused coverage for Puppet Size: shared height-scale model, the Bondage
-// Club height hook helper, executor validation/presence/persistence/lifecycle
-// and lightweight runtime invariants. Node VM with mocked game and Mod SDK.
+// Focused coverage for Task 53 Puppet Size: Echo-integrated shared model,
+// independent lock state, Bondage Club appearance sync/rendering adapter,
+// executor / Core persistence and source-level runtime invariants.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -16,6 +16,18 @@ const read = relative => {
 };
 const plain = value => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 const silentConsole = { info() {}, warn() {}, error() {}, log() {} };
+const ECHO_GROUP = "额外身高_Luzi";
+const ECHO_STEP_ITEMS = Object.freeze({
+  "-40": "身高减40cm",
+  "-30": "身高减30cm",
+  "-20": "身高减20cm",
+  "-10": "身高减10cm",
+  "10": "身高加10cm",
+  "20": "身高加20cm",
+  "30": "身高加30cm",
+  "40": "身高加40cm"
+});
+const ECHO_ALL_ASSETS = Object.values(ECHO_STEP_ITEMS).concat(["缩小地上", "缩小浮空"]);
 
 async function flush(count = 20) {
   for (let i = 0; i < count; i += 1) await new Promise(resolve => setImmediate(resolve));
@@ -49,26 +61,57 @@ function createMockBC(options = {}) {
   let hookSeq = 0;
   const hookInstalls = [];
   let refreshCalls = [];
-  const canvasCalls = [];
-  let heightCalls = 0;
+  let syncCalls = 0;
+  let itemUpdateCalls = [];
+  const writeCalls = [];
+  const removeCalls = [];
+  let canvasCalls = 0;
+  let echoEnabled = options.echoEnabled !== false;
   let currentAsset = options.assetName === undefined ? "H0950" : options.assetName;
   let currentZoom = options.zoom === undefined ? 0.95 : options.zoom;
   let forceFullHeight = options.forceFullHeight === true;
-  let overrideBaseRatio = null;
   let refreshError = null;
+  let syncError = null;
+  let updateError = null;
+  let writeError = null;
   const modApiEnabled = options.modApi !== false;
 
-  function makeItem(assetName, zoom) {
+  const heightCatalog = {};
+  for (let value = 900; value <= 1000; value += 10) {
+    const name = "H" + String(value).padStart(4, "0");
+    heightCatalog[name] = {
+      Name: name,
+      Group: { Name: "Height", Family: "Female3DCG", Category: "Appearance" },
+      ZoomModifier: value / 1000,
+      Difficulty: 0,
+      DefaultColor: []
+    };
+  }
+  const echoCatalog = {};
+  for (const name of ECHO_ALL_ASSETS) {
+    echoCatalog[name] = {
+      Name: name,
+      Group: { Name: ECHO_GROUP, Family: "Female3DCG", Category: "Item" },
+      ZoomModifier: 1,
+      Difficulty: 0,
+      DefaultColor: [],
+      Value: 0
+    };
+  }
+
+  function makeHeightItem(assetName, zoom) {
     if (!assetName) return null;
     return {
       Asset: {
         Name: assetName,
-        Group: { Name: "Height" },
+        Group: { Name: "Height", Family: "Female3DCG" },
         ZoomModifier: zoom,
-        Category: "Appearance"
+        Difficulty: 0
       },
       Group: "Height",
-      Property: {}
+      Color: [],
+      Property: {},
+      Difficulty: 0
     };
   }
 
@@ -87,16 +130,47 @@ function createMockBC(options = {}) {
 
   const player = makeCharacter(Number(options.ownId || 2));
   const other = makeCharacter(999);
-  other.Appearance = [makeItem("H0980", 0.98)];
-  other.HeightRatio = 0.98;
 
-  function refreshPlayerAppearance() {
-    const item = makeItem(currentAsset, currentZoom);
-    player.Appearance = item ? [item] : [];
+  function refreshPlayerHeight() {
+    const height = makeHeightItem(currentAsset, currentZoom);
+    const extras = (player.Appearance || []).filter(item =>
+      item && item.Asset && item.Asset.Group && item.Asset.Group.Name !== "Height");
+    player.Appearance = (height ? [height] : []).concat(extras);
     player.VisualSettings = { ForceFullHeight: forceFullHeight };
   }
-  refreshPlayerAppearance();
-  player.HeightRatio = forceFullHeight ? 1 : (currentAsset ? Math.max(0, Math.min(1, currentZoom)) : 1);
+  refreshPlayerHeight();
+  player.HeightRatio = forceFullHeight ? 1 : currentZoom;
+  other.Appearance = [makeHeightItem("H0980", 0.98)];
+  other.HeightRatio = 0.98;
+
+  function vehicleAsset(family, group, name) {
+    if (group === "Height") return heightCatalog[name] || null;
+    if (group === ECHO_GROUP) return echoEnabled ? (echoCatalog[name] || null) : null;
+    return null;
+  }
+
+  function findItem(character, group) {
+    if (!character || !Array.isArray(character.Appearance)) return null;
+    return character.Appearance.find(item =>
+      item && item.Asset && item.Asset.Group && item.Asset.Group.Name === group) || null;
+  }
+
+  function removeItem(character, group) {
+    if (!character || !Array.isArray(character.Appearance)) return;
+    character.Appearance = character.Appearance.filter(item =>
+      !(item && item.Asset && item.Asset.Group && item.Asset.Group.Name === group));
+  }
+
+  function baseHeight(character) {
+    if (!character) return;
+    if (forceFullHeight) {
+      character.HeightRatio = 1;
+      return;
+    }
+    const item = findItem(character, "Height");
+    const zoom = item && item.Asset ? Number(item.Asset.ZoomModifier) : 1;
+    character.HeightRatio = Math.max(0, Math.min(1, Number.isFinite(zoom) ? zoom : 1));
+  }
 
   function runHook(name, args, fallback) {
     const list = (hooks.get(name) || []).slice().sort((a, b) => b.priority - a.priority);
@@ -125,21 +199,42 @@ function createMockBC(options = {}) {
     }
   } : null;
 
-  function baseHeight(character) {
-    heightCalls += 1;
-    if (!character) return;
-    if (character === player) {
-      const base = forceFullHeight
-        ? 1
-        : (typeof overrideBaseRatio === "number"
-          ? overrideBaseRatio
-          : (currentAsset ? currentZoom : 1));
-      character.HeightRatio = Math.max(0, Math.min(1, base));
-    } else {
-      const item = (Array.isArray(character.Appearance) ? character.Appearance : [])
-        .find(entry => entry && entry.Asset && entry.Asset.Group && entry.Asset.Group.Name === "Height");
-      character.HeightRatio = item ? Math.max(0, Math.min(1, Number(item.Asset.ZoomModifier) || 1)) : 1;
-    }
+  function CharacterAppearanceSetHeightModifiers(character) {
+    return runHook("CharacterAppearanceSetHeightModifiers", [character], args => {
+      baseHeight(args[0]);
+      return undefined;
+    });
+  }
+
+  function CharacterRefresh(character, push, refreshDialog) {
+    refreshCalls.push({ character, push: push === true, refreshDialog });
+    if (refreshError) throw refreshError;
+    canvasCalls += 1;
+    CharacterAppearanceSetHeightModifiers(character);
+  }
+
+  function InventoryWear(character, assetName, group, color, difficulty, memberNumber, craft, refresh) {
+    if (writeError) throw writeError;
+    const asset = vehicleAsset("Female3DCG", group, assetName);
+    if (!asset) return null;
+    removeItem(character, group);
+    const item = {
+      Asset: asset,
+      Group: group,
+      Color: Array.isArray(color) ? color.slice() : (asset.DefaultColor || []).slice(),
+      Property: {},
+      Difficulty: (Number(asset.Difficulty) || 0) + (Number.isFinite(difficulty) ? difficulty : 0)
+    };
+    character.Appearance.push(item);
+    writeCalls.push({ character, assetName, group });
+    if (refresh === true) CharacterRefresh(character, true, false);
+    return item;
+  }
+
+  function InventoryRemove(character, group, refresh) {
+    removeItem(character, group);
+    removeCalls.push({ character, group });
+    if (refresh === true) CharacterRefresh(character, true, false);
   }
 
   const game = {
@@ -148,69 +243,89 @@ function createMockBC(options = {}) {
     hooks,
     modApi,
     hookInstalls,
-    playerAppearance: refreshPlayerAppearance,
+    ECHO_GROUP,
+    ECHO_STEP_ITEMS,
+    CharacterAppearanceSetHeightModifiers,
+    CharacterRefresh,
+    InventoryWear,
+    InventoryRemove,
+    InventoryGet(character, group) { return findItem(character, group); },
+    AssetGet(family, group, name) { return vehicleAsset(family, group, name); },
+    AssetGroupGet(family, group) {
+      if (group === "Height") return { Name: "Height" };
+      if (group === ECHO_GROUP) return echoEnabled ? { Name: ECHO_GROUP } : null;
+      return null;
+    },
+    ServerPlayerAppearanceSync() {
+      if (syncError) throw syncError;
+      syncCalls += 1;
+    },
+    ChatRoomCharacterItemUpdate(character, group) {
+      if (updateError) throw updateError;
+      itemUpdateCalls.push({ character, group });
+    },
+    refreshPlayerHeight,
+    addEchoItem(character, name, color) {
+      const asset = vehicleAsset("Female3DCG", ECHO_GROUP, name);
+      if (!asset) return null;
+      removeItem(character, ECHO_GROUP);
+      const item = {
+        Asset: asset, Group: ECHO_GROUP, Color: Array.isArray(color) ? color.slice() : [],
+        Property: {}, Difficulty: 0
+      };
+      character.Appearance.push(item);
+      return item;
+    },
     setHeight(assetName, zoom) {
       currentAsset = assetName;
       currentZoom = zoom;
-      refreshPlayerAppearance();
+      refreshPlayerHeight();
     },
     setForceFullHeight(value) {
       forceFullHeight = value === true;
-      refreshPlayerAppearance();
+      refreshPlayerHeight();
     },
-    setOverrideBaseRatio(value) {
-      overrideBaseRatio = typeof value === "number" && Number.isFinite(value) ? value : null;
-    },
-    setRefreshError(error) {
-      refreshError = error || null;
-    },
-    installCharacterAppearance() {
-      return function CharacterAppearanceSetHeightModifiers(character) {
-        return runHook("CharacterAppearanceSetHeightModifiers", [character], args => {
-          baseHeight(args[0]);
-          return undefined;
-        });
-      };
-    },
-    installCharacterRefresh() {
-      return function CharacterRefresh(character, push, refreshDialog) {
-        refreshCalls.push({ character, push: push === true, refreshDialog });
-        if (refreshError) throw refreshError;
-        canvasCalls.push(character);
-        runHook("CharacterAppearanceSetHeightModifiers", [character], args => {
-          baseHeight(args[0]);
-          return undefined;
-        });
-      };
-    },
+    setEchoEnabled(value) { echoEnabled = value === true; },
+    listEchoAssets() { return ECHO_ALL_ASSETS.slice(); },
+    setRefreshError(error) { refreshError = error || null; },
+    setSyncError(error) { syncError = error || null; },
+    setUpdateError(error) { updateError = error || null; },
+    setWriteError(error) { writeError = error || null; },
     resetCounts() {
       refreshCalls = [];
-      canvasCalls.length = 0;
-      heightCalls = 0;
+      syncCalls = 0;
+      itemUpdateCalls = [];
+      writeCalls.length = 0;
+      removeCalls.length = 0;
+      canvasCalls = 0;
     },
     refreshCalls: () => refreshCalls,
+    syncCalls: () => syncCalls,
+    itemUpdateCalls: () => itemUpdateCalls,
+    writeCalls: () => writeCalls,
+    removeCalls: () => removeCalls,
     canvasCalls: () => canvasCalls,
-    heightCalls: () => heightCalls,
     hookCount(name) {
       if (name) return (hooks.get(name) || []).length;
       return [...hooks.values()].reduce((sum, list) => sum + list.length, 0);
     },
-    runHook,
-    plain
+    runHook
   };
   return game;
 }
 
-function attachMockBC(window, game, options = {}) {
+function attachMockBC(window, game) {
   window.Player = game.player;
-  window.CharacterAppearanceSetHeightModifiers = game.installCharacterAppearance();
-  window.CharacterRefresh = game.installCharacterRefresh();
+  window.CharacterAppearanceSetHeightModifiers = game.CharacterAppearanceSetHeightModifiers;
+  window.CharacterRefresh = game.CharacterRefresh;
+  window.InventoryWear = game.InventoryWear;
+  window.InventoryRemove = game.InventoryRemove;
+  window.InventoryGet = game.InventoryGet;
+  window.AssetGet = game.AssetGet;
+  window.AssetGroupGet = game.AssetGroupGet;
+  window.ServerPlayerAppearanceSync = game.ServerPlayerAppearanceSync;
+  window.ChatRoomCharacterItemUpdate = game.ChatRoomCharacterItemUpdate;
   window.PuppetClientModSDK = game.modApi ? { api: game.modApi } : null;
-  window.InventoryGet = options.inventoryGet === false ? undefined : (character, group) => {
-    if (group !== "Height" || !character || !Array.isArray(character.Appearance)) return null;
-    return character.Appearance.find(item => item && item.Asset && item.Asset.Group && item.Asset.Group.Name === "Height") || null;
-  };
-  if (options.closeCharacter) window.closeCharacter = options.closeCharacter;
 }
 
 function createBCEnv(options = {}) {
@@ -223,16 +338,14 @@ function createBCEnv(options = {}) {
     setTimeout, clearTimeout
   };
   window.window = window;
-  attachMockBC(window, game, options);
+  attachMockBC(window, game);
   if (options.beforeBC) options.beforeBC(window, game);
   const context = vm.createContext({
     window, console: silentConsole, Date, Math, JSON, Object, Array, Number, String, Boolean,
     RegExp, Map, Set, Promise, setTimeout, clearTimeout
   });
-  const sharedSource = requireSource(FILES.shared);
-  const bcSource = requireSource(FILES.bc);
-  vm.runInContext(sharedSource, context, { filename: FILES.shared });
-  vm.runInContext(bcSource, context, { filename: FILES.bc });
+  vm.runInContext(requireSource(FILES.shared), context, { filename: FILES.shared });
+  vm.runInContext(requireSource(FILES.bc), context, { filename: FILES.bc });
   assert.ok(window.PuppetClientPuppetSizeBC, "PuppetClientPuppetSizeBC must be exported");
   return { window, context, game, shared: window.PuppetClientPuppetSizeShared, bcFactory: window.PuppetClientPuppetSizeBC };
 }
@@ -247,7 +360,8 @@ function createExecutorHarness(options = {}) {
     setTimeout, clearTimeout
   };
   window.window = window;
-  attachMockBC(window, game, options);
+  attachMockBC(window, game);
+  if (!options.modApi) window.PuppetClientModSDK = game.modApi ? { api: game.modApi } : null;
   let capturedModule = null;
   window.PuppetClientPuppetFeatures = {
     registerModule(definition) { capturedModule = definition; }
@@ -294,11 +408,8 @@ function createCoreEnv(options = {}) {
   const ownId = String(options.ownId || "2");
   const puppeteerId = String(options.puppeteerId || "1");
   const game = createMockBC({ ...options, ownId });
-  if (options.initialExtensionSettings) {
-    game.player.ExtensionSettings = plain(options.initialExtensionSettings);
-  } else {
-    game.player.ExtensionSettings = {};
-  }
+  game.player.ExtensionSettings = options.initialExtensionSettings
+    ? plain(options.initialExtensionSettings) : {};
   const window = {
     console: silentConsole,
     Player: game.player,
@@ -310,7 +421,7 @@ function createCoreEnv(options = {}) {
     PuppetClientModSDK: { api: game.modApi }
   };
   window.window = window;
-  attachMockBC(window, game, options);
+  attachMockBC(window, game);
   const context = vm.createContext({
     window, console: silentConsole, Date, Math, JSON, Object, Array, Number, String, Boolean,
     RegExp, Map, Set, Promise, setTimeout, clearTimeout
@@ -377,154 +488,112 @@ function createCoreEnv(options = {}) {
   };
 }
 
-test("shared model exposes constants, safe defaults and the BC height-scale conversion", () => {
+test("shared model exposes Echo step constants, mapping helpers and display helpers", () => {
   const SHARED = loadShared();
   assert.equal(Object.isFrozen(SHARED), true, "shared API is frozen");
   assert.equal(SHARED.CONTROL_ID, "puppet-size");
-  assert.equal(Object.isFrozen(SHARED.COMMANDS), true);
-  assert.deepEqual(plain(SHARED.COMMANDS), {
-    set: "puppetSize.set", clear: "puppetSize.clear", get: "puppetSize.get"
-  });
   assert.equal(SHARED.MIN_CM, -150);
   assert.equal(SHARED.MAX_CM, 40);
   assert.equal(SHARED.STEP_CM, 10);
-  assert.equal(SHARED.RATIO_PER_CM, 0.005);
+  assert.equal(SHARED.RATIO_PER_CM, 0.002, "Echo maps 10 cm to 0.02 ZoomModifier delta");
+  assert.equal(SHARED.DISPLAY_RATIO_PER_CM, 0.005, "BC display scale maps 0.01 ratio to 2 cm");
+  assert.equal(SHARED.MIN_ECHO_CM, -40);
+  assert.equal(SHARED.MAX_ECHO_CM, 40);
+  assert.equal(SHARED.ECHO_GROUP, ECHO_GROUP);
   assert.equal(SHARED.MIN_VISUAL_RATIO, 0.15);
-  assert.equal(SHARED.MAX_VISUAL_RATIO, 1.0);
-  assert.equal(Object.isFrozen(SHARED.NATIVE_HEIGHT_CM), true);
+  assert.equal(SHARED.MAX_VISUAL_RATIO, 2.0);
+  assert.equal(Object.isFrozen(SHARED.ECHO_ITEMS), true);
+  for (const [cm, name] of Object.entries(ECHO_STEP_ITEMS)) {
+    assert.equal(SHARED.ECHO_ITEMS[cm], name);
+    assert.equal(SHARED.echoItemForAdjustment(Number(cm)), name);
+    assert.equal(SHARED.adjustmentForEchoItem(name), Number(cm));
+  }
+  assert.equal(SHARED.echoItemForAdjustment(0), null);
+  assert.equal(SHARED.echoItemForAdjustment(-50), null);
+  assert.equal(SHARED.adjustmentForEchoItem("缩小浮空"), null);
+  assert.equal(SHARED.adjustmentForEchoItem("unknown"), null);
+  assert.equal(SHARED.echoItemForAdjustment(-150), null, "stock Echo has no -150 cm asset");
+  assert.deepEqual(
+    [-150, -50, -40, -30, 0, 10, 40].map(cm => SHARED.clampToEchoRange(cm)),
+    [-40, -40, -40, -30, 0, 10, 40]
+  );
+
   assert.equal(SHARED.NATIVE_HEIGHT_CM.H0900, 155);
   assert.equal(SHARED.NATIVE_HEIGHT_CM.H0950, 165);
   assert.equal(SHARED.NATIVE_HEIGHT_CM.H1000, 175);
   assert.equal(Object.keys(SHARED.NATIVE_HEIGHT_CM).length, 11);
-
-  const first = SHARED.defaults();
-  const second = SHARED.defaults();
-  assert.deepEqual(plain(first), { adjustmentCm: 0, lockEnabled: false });
-  assert.notEqual(first, second, "defaults returns a fresh object");
-  first.lockEnabled = true;
-  assert.equal(SHARED.defaults().lockEnabled, false, "defaults is not shared mutable state");
-  assert.deepEqual(plain(SHARED.clone({ a: { b: 1 } })), { a: { b: 1 } });
-  assert.equal(SHARED.clone(null), null);
-  assert.equal(SHARED.clone(undefined), undefined);
-
   assert.equal(SHARED.ratioFromNative(155), 0.9);
-  assert.equal(SHARED.ratioFromNative(165), 0.95);
-  assert.equal(SHARED.ratioFromNative(175), 1);
-  assert.equal(SHARED.ratioFromNative("165"), null);
-  assert.equal(SHARED.heightFromRatio(0.9), 155);
-  assert.equal(SHARED.heightFromRatio(0.95), 165);
-  assert.equal(SHARED.heightFromRatio(1), 175);
-  assert.equal(SHARED.heightFromRatio(0.75), 125);
+  assert.equal(SHARED.heightFromRatio(0.87), 149, "actual rendered BC display height");
+  assert.equal(SHARED.heightFromRatio(1.03), 181, "Echo +40 cm above native 165 cm renders 181 display cm");
   assert.equal(SHARED.heightFromRatio(NaN), null);
 
-  assert.deepEqual(plain(SHARED.nativeFromAsset("H0950", 0.95)), {
-    assetName: "H0950", ratio: 0.95, cm: 165, exact: true
-  });
-  assert.deepEqual(plain(SHARED.nativeFromAsset(" h1000 ", 1.04)), {
-    assetName: "h1000", ratio: 1, cm: 175, exact: true
-  }, "zoom is clamped to BC's 0..1 CharacterGetHeight range");
-  assert.deepEqual(plain(SHARED.nativeFromAsset("CustomHeight", 0.94)), {
-    assetName: "CustomHeight", ratio: 0.94, cm: 163, exact: false
-  });
-  assert.deepEqual(plain(SHARED.nativeFromAsset(null, 0.95)), {
-    assetName: null, ratio: 0.95, cm: null, exact: false
-  });
-  assert.deepEqual(plain(SHARED.nativeFromAsset("", NaN)), {
-    assetName: null, ratio: 1, cm: null, exact: false
-  });
-
+  assert.deepEqual(plain(SHARED.defaults()), { adjustmentCm: 0, lockEnabled: false });
+  assert.equal(SHARED.formatAdjustment(-40), "\u221240 cm");
   assert.equal(SHARED.formatAdjustment(0), "0 cm");
-  assert.equal(SHARED.formatAdjustment(10), "+10 cm");
-  assert.equal(SHARED.formatAdjustment(-40), "\u221240 cm", "display uses the typographic minus");
-  assert.equal(SHARED.formatAdjustment(-150), "\u2212150 cm");
-  assert.equal(SHARED.formatHeight(165), "165 cm");
-  assert.equal(SHARED.formatHeight(124.6), "125 cm");
+  assert.equal(SHARED.formatAdjustment(40), "+40 cm");
+  assert.equal(SHARED.formatHeight(149.4), "149 cm");
   assert.equal(SHARED.formatHeight(null), "Unknown");
-  assert.equal(SHARED.formatScale(0.789), "79%");
-  assert.equal(SHARED.formatScale(NaN), "Unknown");
+  assert.equal(SHARED.formatScale(0.916), "92%");
 });
 
-test("shared model strict normalise vs lenient sanitise enforces range, step and auto-lock rules", () => {
+test("shared model validates strictly, sanitises leniently and keeps lock independent", () => {
   const SHARED = loadShared();
   const DEFAULTS = { adjustmentCm: 0, lockEnabled: false };
-
   for (const value of [null, undefined, [], "set", 1, true]) {
     assert.deepEqual(plain(SHARED.sanitise(value)), DEFAULTS);
   }
-  assert.deepEqual(plain(SHARED.sanitise({ adjustmentCm: -44, lockEnabled: true, extra: 1 })), {
+  assert.deepEqual(plain(SHARED.sanitise({ adjustmentCm: -44, lockEnabled: true })), {
     adjustmentCm: -40, lockEnabled: true
-  }, "lenient sanitise snaps to the nearest 10 cm step");
+  });
   assert.deepEqual(plain(SHARED.sanitise({ adjustmentCm: -999, lockEnabled: "true" })), {
     adjustmentCm: -150, lockEnabled: false
   });
-  assert.deepEqual(plain(SHARED.sanitise({ adjustmentCm: 99, lockEnabled: 1 })), {
-    adjustmentCm: 40, lockEnabled: false
-  });
-  assert.deepEqual(plain(SHARED.sanitise({ adjustmentCm: NaN, lockEnabled: true })), {
-    adjustmentCm: 0, lockEnabled: true
-  });
-  assert.deepEqual(plain(SHARED.sanitise({ adjustmentCm: "20", lockEnabled: false })), DEFAULTS,
-    "string numbers are not coerced");
-  assert.equal(Object.is(SHARED.sanitise({ adjustmentCm: -0, lockEnabled: false }).adjustmentCm, 0), true,
-    "negative zero is normalised to 0");
-
   for (const invalid of [
-    null, undefined, [], "set", 1,
-    {},
-    { adjustmentCm: 0 },
-    { lockEnabled: false },
-    { adjustmentCm: -5, lockEnabled: false },
-    { adjustmentCm: 5, lockEnabled: true },
-    { adjustmentCm: -160, lockEnabled: true },
-    { adjustmentCm: 45, lockEnabled: true },
-    { adjustmentCm: 12.5, lockEnabled: true },
-    { adjustmentCm: "10", lockEnabled: true },
-    { adjustmentCm: NaN, lockEnabled: true },
-    { adjustmentCm: Infinity, lockEnabled: true },
-    { adjustmentCm: 10, lockEnabled: 1 },
-    { adjustmentCm: 10, lockEnabled: "true" },
-    { adjustmentCm: 10, lockEnabled: null }
+    null, undefined, [], "set", 1, {}, { adjustmentCm: 0 }, { lockEnabled: false },
+    { adjustmentCm: -5, lockEnabled: false }, { adjustmentCm: 15, lockEnabled: true },
+    { adjustmentCm: -160, lockEnabled: true }, { adjustmentCm: 45, lockEnabled: true },
+    { adjustmentCm: 12.5, lockEnabled: true }, { adjustmentCm: "10", lockEnabled: true },
+    { adjustmentCm: NaN, lockEnabled: true }, { adjustmentCm: 10, lockEnabled: 1 }
   ]) {
     assert.equal(SHARED.normalise(invalid), null, "strict normalise rejects " + JSON.stringify(invalid));
   }
-  for (const cm of [-150, -120, -100, -50, -10, 0, 10, 20, 40]) {
-    const result = SHARED.normalise({ adjustmentCm: cm, lockEnabled: true, ignored: "x" });
-    assert.deepEqual(plain(result), { adjustmentCm: cm, lockEnabled: true });
+  for (const lockEnabled of [false, true]) {
+    for (const cm of [-150, -40, 0, 10, 40]) {
+      assert.deepEqual(plain(SHARED.normalise({ adjustmentCm: cm, lockEnabled })), {
+        adjustmentCm: cm, lockEnabled
+      }, "zero can be locked and nonzero can be unlocked");
+    }
   }
-  const input = { adjustmentCm: -40, lockEnabled: true };
-  const result = SHARED.normalise(input);
-  assert.notEqual(result, input, "normalise returns a fresh object");
-  result.adjustmentCm = 0;
-  assert.equal(input.adjustmentCm, -40, "input is not mutated");
-  assert.equal(Object.is(SHARED.normalise({ adjustmentCm: -0, lockEnabled: false }).adjustmentCm, 0), true);
-
-  assert.equal(SHARED.isActive(DEFAULTS), false);
   assert.equal(SHARED.isActive({ adjustmentCm: -40, lockEnabled: true }), true);
   assert.equal(SHARED.isActive({ adjustmentCm: 0, lockEnabled: true }), true);
-  assert.equal(SHARED.isActive(null), false);
+  assert.equal(SHARED.isActive({ adjustmentCm: -40, lockEnabled: false }), false);
+  assert.equal(SHARED.requiresEnforcement({ adjustmentCm: -40, lockEnabled: true }), true);
+  assert.equal(SHARED.requiresEnforcement({ adjustmentCm: 0, lockEnabled: true }), false);
+  assert.equal(SHARED.requiresEnforcement({ adjustmentCm: -40, lockEnabled: false }), false);
 
+  // Moving the slider never changes lockEnabled.
   assert.deepEqual(plain(SHARED.withAdjustment({ adjustmentCm: 0, lockEnabled: false }, -40)), {
-    adjustmentCm: -40, lockEnabled: true
+    adjustmentCm: -40, lockEnabled: false
   });
-  assert.deepEqual(plain(SHARED.withAdjustment({ adjustmentCm: -40, lockEnabled: false }, -60)), {
-    adjustmentCm: -60, lockEnabled: true
+  assert.deepEqual(plain(SHARED.withAdjustment({ adjustmentCm: 10, lockEnabled: true }, 0)), {
+    adjustmentCm: 0, lockEnabled: true
   });
-  assert.deepEqual(plain(SHARED.withAdjustment({ adjustmentCm: -40, lockEnabled: true }, 0)), {
-    adjustmentCm: 0, lockEnabled: false
+  assert.deepEqual(plain(SHARED.withAdjustment({ adjustmentCm: -40, lockEnabled: true }, 20)), {
+    adjustmentCm: 20, lockEnabled: true
   });
   for (const invalid of [-155, 45, 5, "10", NaN, null]) {
     assert.equal(SHARED.withAdjustment(DEFAULTS, invalid), null);
   }
-  assert.deepEqual(plain(SHARED.withLock({ adjustmentCm: -40, lockEnabled: true }, false)), {
-    adjustmentCm: -40, lockEnabled: false
-  });
   assert.deepEqual(plain(SHARED.withLock({ adjustmentCm: -40, lockEnabled: false }, true)), {
     adjustmentCm: -40, lockEnabled: true
   });
-  assert.equal(SHARED.withLock({ adjustmentCm: -40, lockEnabled: true }, "true"), null);
+  assert.deepEqual(plain(SHARED.withLock({ adjustmentCm: 0, lockEnabled: true }, false)), {
+    adjustmentCm: 0, lockEnabled: false
+  });
+  assert.equal(SHARED.withLock({ adjustmentCm: 0, lockEnabled: false }, "true"), null);
 });
 
-test("computeSize keeps native height and adjustment separate and clamps to BC's safe range", () => {
+test("computeSize uses Echo's real mapping, clamps honestly and never fabricates height", () => {
   const SHARED = loadShared();
   const native165 = { ratio: 0.95, cm: 165, forceFullHeight: false };
   const native155 = { ratio: 0.90, cm: 155, forceFullHeight: false };
@@ -532,580 +601,645 @@ test("computeSize keeps native height and adjustment separate and clamps to BC's
   const unlocked = SHARED.computeSize({ adjustmentCm: -40, lockEnabled: false }, native165);
   assert.equal(unlocked.active, false);
   assert.equal(unlocked.nativeCm, 165);
-  assert.equal(unlocked.nativeRatio, 0.95);
   assert.equal(unlocked.baseRatio, 0.95);
-  assert.equal(unlocked.targetRatio, 0.95);
-  assert.equal(unlocked.effectiveRatio, 0.95);
-  assert.equal(unlocked.effectiveAdjustmentCm, 0);
-  assert.equal(unlocked.effectiveHeightCm, 165);
-  assert.equal(unlocked.effectiveScale, 1);
-  assert.equal(unlocked.clamped, false);
-  assert.equal(unlocked.rawRatio, 0.95);
+  assert.equal(unlocked.targetRatio, 0.87, "effective preview reflects the selected Echo delta");
+  assert.equal(unlocked.effectiveHeightCm, 149);
+  assert.equal(unlocked.appliedRatio, 0.95, "nothing is applied while unlocked");
+  assert.equal(unlocked.appliedAdjustmentCm, 0);
 
   const shrink = SHARED.computeSize({ adjustmentCm: -40, lockEnabled: true }, native165);
-  assert.equal(shrink.active, true);
-  assert.equal(shrink.rawRatio, 0.75);
-  assert.equal(shrink.targetRatio, 0.75);
+  assert.equal(shrink.rawRatio, 0.87);
+  assert.equal(shrink.targetRatio, 0.87);
   assert.equal(shrink.effectiveAdjustmentCm, -40);
-  assert.equal(shrink.effectiveHeightCm, 125);
-  assert.equal(shrink.effectiveScale, 0.789);
+  assert.equal(shrink.effectiveHeightCm, 149);
+  assert.equal(shrink.effectiveScale, 0.916);
   assert.equal(shrink.clamped, false);
+  assert.equal(shrink.echoClamped, false);
+  assert.equal(shrink.appliedRatio, 0.87);
 
-  for (const cm of [-150, -120, -100, -50, -10, 0, 10, 20, 40]) {
-    const size = SHARED.computeSize({ adjustmentCm: cm, lockEnabled: true }, native155);
-    assert.equal(size.nativeCm, 155, "native height is never changed by adjustment " + cm);
-    assert.equal(size.nativeRatio, 0.90);
-    assert.ok(size.targetRatio >= 0.15 && size.targetRatio <= 1.0);
-  }
-  assert.equal(SHARED.computeSize({ adjustmentCm: -150, lockEnabled: true }, native155).targetRatio, 0.15);
-  assert.equal(SHARED.computeSize({ adjustmentCm: -150, lockEnabled: true }, native155).effectiveHeightCm, 5);
-  assert.equal(SHARED.computeSize({ adjustmentCm: -150, lockEnabled: true }, native155).clampedAtMin, false);
-  assert.equal(SHARED.computeSize({ adjustmentCm: -150, lockEnabled: true }, native165).targetRatio, 0.2);
-  assert.equal(SHARED.computeSize({ adjustmentCm: -150, lockEnabled: true }, native165).effectiveHeightCm, 15);
-  assert.equal(SHARED.computeSize({ adjustmentCm: -120, lockEnabled: true }, native165).effectiveHeightCm, 45);
-  assert.equal(SHARED.computeSize({ adjustmentCm: -100, lockEnabled: true }, native165).effectiveHeightCm, 65);
-  assert.equal(SHARED.computeSize({ adjustmentCm: -50, lockEnabled: true }, native165).effectiveHeightCm, 115);
-  assert.equal(SHARED.computeSize({ adjustmentCm: -10, lockEnabled: true }, native165).effectiveHeightCm, 155);
-  assert.equal(SHARED.computeSize({ adjustmentCm: 10, lockEnabled: true }, native165).effectiveHeightCm, 175);
+  const grow = SHARED.computeSize({ adjustmentCm: 40, lockEnabled: true }, native165);
+  assert.equal(grow.rawRatio, 1.03);
+  assert.equal(grow.targetRatio, 1.03, "+40 cm is not silently clamped at ratio 1.0");
+  assert.equal(grow.effectiveAdjustmentCm, 40);
+  assert.equal(grow.effectiveHeightCm, 181);
+  assert.equal(grow.clamped, false);
 
-  const maxFrom155 = SHARED.computeSize({ adjustmentCm: 40, lockEnabled: true }, native155);
-  assert.equal(maxFrom155.rawRatio, 1.1);
-  assert.equal(maxFrom155.targetRatio, 1.0);
-  assert.equal(maxFrom155.clamped, true);
-  assert.equal(maxFrom155.clampedAtMax, true);
-  assert.equal(maxFrom155.clampedAtMin, false);
-  assert.equal(maxFrom155.effectiveAdjustmentCm, 20);
-  assert.equal(maxFrom155.effectiveHeightCm, 175);
+  const growFrom155 = SHARED.computeSize({ adjustmentCm: 40, lockEnabled: true }, native155);
+  assert.equal(growFrom155.targetRatio, 0.98);
+  assert.equal(growFrom155.effectiveHeightCm, 171);
+  assert.equal(growFrom155.clamped, false);
 
-  const maxFrom165 = SHARED.computeSize({ adjustmentCm: 40, lockEnabled: true }, native165);
-  assert.equal(maxFrom165.targetRatio, 1.0);
-  assert.equal(maxFrom165.clampedAtMax, true);
-  assert.equal(maxFrom165.effectiveAdjustmentCm, 10);
-  assert.equal(maxFrom165.effectiveHeightCm, 175);
+  const tooSmall = SHARED.computeSize({ adjustmentCm: -150, lockEnabled: true }, native165);
+  assert.equal(tooSmall.representableAdjustmentCm, -40);
+  assert.equal(tooSmall.echoClamped, true);
+  assert.equal(tooSmall.clamped, true);
+  assert.equal(tooSmall.targetRatio, 0.87, "stock Echo cannot render below -40 cm");
+  assert.equal(tooSmall.effectiveAdjustmentCm, -40);
+  assert.equal(tooSmall.effectiveHeightCm, 149, "effective height is the actual render, not 15 cm");
+  assert.equal(tooSmall.appliedRatio, 0.87);
 
-  const maxFrom175 = SHARED.computeSize({ adjustmentCm: 40, lockEnabled: true }, { ratio: 1, cm: 175 });
-  assert.equal(maxFrom175.targetRatio, 1.0);
-  assert.equal(maxFrom175.clampedAtMax, true);
-  assert.equal(maxFrom175.effectiveAdjustmentCm, 0);
-  assert.equal(maxFrom175.effectiveHeightCm, 175);
-
-  const exactMax = SHARED.computeSize({ adjustmentCm: 20, lockEnabled: true }, native155);
-  assert.equal(exactMax.targetRatio, 1.0);
-  assert.equal(exactMax.clamped, false, "exactly reaching 175 cm is not clamped");
-  assert.equal(exactMax.effectiveHeightCm, 175);
-
-  const minClamp = SHARED.computeSize(
-    { adjustmentCm: -150, lockEnabled: true },
-    { ratio: 0.2, cm: null, forceFullHeight: false }
-  );
-  assert.equal(minClamp.rawRatio, -0.55);
-  assert.equal(minClamp.targetRatio, 0.15);
-  assert.equal(minClamp.clamped, true);
-  assert.equal(minClamp.clampedAtMin, true);
-  assert.equal(minClamp.clampedAtMax, false);
-  assert.equal(minClamp.effectiveAdjustmentCm, -10);
-
-  const unknownNative = SHARED.computeSize(
-    { adjustmentCm: -40, lockEnabled: true },
-    { ratio: 0.95, cm: null, forceFullHeight: false }
-  );
-  assert.equal(unknownNative.nativeCm, null);
-  assert.equal(unknownNative.effectiveHeightCm, null, "no fabricated centimetre value without native height");
-  assert.equal(unknownNative.targetRatio, 0.75);
-  assert.equal(unknownNative.effectiveScale, 0.789);
-
-  const forced = SHARED.computeSize(
-    { adjustmentCm: -40, lockEnabled: true },
-    { ratio: 0.9, cm: 155, forceFullHeight: true }
-  );
-  assert.equal(forced.baseRatio, 1, "ForceFullHeight sets the display base to HeightRatio 1");
-  assert.equal(forced.targetRatio, 0.8);
-  assert.equal(forced.effectiveAdjustmentCm, -40);
-  assert.equal(forced.effectiveHeightCm, 135);
-  assert.equal(forced.nativeCm, 155, "native height item stays reported separately");
-  const forcedUnlocked = SHARED.computeSize(
-    { adjustmentCm: 0, lockEnabled: false },
-    { ratio: 0.9, cm: 155, forceFullHeight: true }
-  );
-  assert.equal(forcedUnlocked.baseRatio, 1);
-  assert.equal(forcedUnlocked.effectiveHeightCm, 175);
-
-  const customBase = SHARED.computeSize(
-    { adjustmentCm: -40, lockEnabled: true },
-    { ratio: 0.95, cm: 165, forceFullHeight: false, baseRatio: 0.98 }
-  );
-  assert.equal(customBase.baseRatio, 0.98);
-  assert.equal(customBase.targetRatio, 0.78, "adjustment stacks on top of the actual base ratio");
-  assert.equal(customBase.effectiveAdjustmentCm, -40);
-  assert.equal(customBase.effectiveHeightCm, 131);
-});
-
-test("sanitiseSnapshot defensively normalises presence and result snapshots", () => {
-  const SHARED = loadShared();
-  for (const invalid of [null, undefined, "snap", 1, [], true]) {
-    assert.equal(SHARED.sanitiseSnapshot(invalid), null);
-  }
-  const empty = SHARED.sanitiseSnapshot({});
-  assert.ok(empty && typeof empty === "object");
-  assert.equal(empty.adjustmentCm, 0);
-  assert.equal(empty.lockEnabled, false);
-  assert.equal(empty.nativeHeightCm, null);
-  assert.equal(empty.nativeHeightRatio, 1);
-  assert.equal(empty.nativeHeightAsset, null);
-  assert.equal(empty.nativeHeightExact, false);
-  assert.equal(empty.forceFullHeight, false);
-  assert.equal(empty.baseRatio, 1);
-  assert.equal(empty.targetRatio, 1);
-  assert.equal(empty.effectiveRatio, 1);
-  assert.equal(empty.effectiveAdjustmentCm, 0);
-  assert.equal(empty.effectiveHeightCm, null);
-  assert.equal(empty.effectiveScale, 1);
-  assert.equal(empty.clamped, false);
-  assert.equal(empty.clampedAtMax, false);
-  assert.equal(empty.clampedAtMin, false);
-  assert.equal(empty.hookActive, false);
-  assert.equal(empty.supported, false);
-
-  const raw = {
-    adjustmentCm: -40,
-    lockEnabled: true,
-    nativeHeightCm: 165,
-    nativeHeightRatio: 0.95,
-    nativeHeightAsset: "H0950",
-    nativeHeightExact: true,
-    forceFullHeight: false,
-    baseRatio: 0.95,
-    targetRatio: 0.75,
-    effectiveRatio: 0.75,
-    effectiveAdjustmentCm: -40,
-    effectiveHeightCm: 125,
-    effectiveScale: 0.789,
-    clamped: false,
-    clampedAtMax: false,
-    clampedAtMin: false,
-    hookActive: true,
-    supported: true,
-    extra: "ignored"
-  };
-  const clean = SHARED.sanitiseSnapshot(raw);
-  assert.deepEqual(plain(clean), rawWithoutExtra(raw));
-  assert.notEqual(clean, raw);
-  clean.adjustmentCm = 0;
-  assert.equal(raw.adjustmentCm, -40, "input snapshot is not mutated");
-
-  const garbage = SHARED.sanitiseSnapshot({
-    adjustmentCm: "bad",
-    lockEnabled: "yes",
-    nativeHeightCm: "165",
-    nativeHeightRatio: 5,
-    nativeHeightAsset: 7,
-    nativeHeightExact: 1,
-    forceFullHeight: 1,
-    baseRatio: 9,
-    targetRatio: -3,
-    effectiveRatio: "x",
-    effectiveAdjustmentCm: "x",
-    effectiveHeightCm: Infinity,
-    effectiveScale: -4,
-    clamped: "yes",
-    clampedAtMax: 0,
-    clampedAtMin: null,
-    hookActive: 1,
-    supported: "true"
+  const forced = SHARED.computeSize({ adjustmentCm: -40, lockEnabled: true }, {
+    ratio: 0.90, cm: 155, forceFullHeight: true
   });
-  assert.equal(garbage.adjustmentCm, 0);
-  assert.equal(garbage.lockEnabled, false);
-  assert.equal(garbage.nativeHeightCm, null);
-  assert.equal(garbage.nativeHeightRatio, 1);
-  assert.equal(garbage.nativeHeightAsset, null);
-  assert.equal(garbage.nativeHeightExact, false);
-  assert.equal(garbage.forceFullHeight, false);
-  assert.ok(garbage.baseRatio >= 0 && garbage.baseRatio <= 2);
-  assert.ok(garbage.targetRatio >= 0 && garbage.targetRatio <= 2);
-  assert.equal(garbage.effectiveRatio, garbage.targetRatio);
-  assert.equal(garbage.effectiveAdjustmentCm, 0);
-  assert.equal(garbage.effectiveHeightCm, null);
-  assert.equal(garbage.effectiveScale, 0, "negative scales clamp safely to 0");
-  assert.equal(garbage.clamped, false);
-  assert.equal(garbage.hookActive, false);
-  assert.equal(garbage.supported, false);
+  assert.equal(forced.baseRatio, 1);
+  assert.equal(forced.targetRatio, 0.92);
+  assert.equal(forced.nativeCm, 155, "native height stays independently identified");
+  assert.equal(forced.effectiveHeightCm, 159);
 
-  function rawWithoutExtra(value) {
-    const copy = { ...value };
-    delete copy.extra;
-    return copy;
-  }
+  const unknown = SHARED.computeSize({ adjustmentCm: 20, lockEnabled: true }, {
+    ratio: 0.95, cm: null, forceFullHeight: false
+  });
+  assert.equal(unknown.nativeCm, null);
+  assert.equal(unknown.effectiveHeightCm, null, "no fabricated centimetre value");
+  assert.equal(unknown.targetRatio, 0.99);
+  assert.equal(unknown.effectiveScale, 1.042);
+
+  const clean = SHARED.sanitiseSnapshot({
+    adjustmentCm: -150, lockEnabled: true, echoAvailable: true, echoMode: "echo-items",
+    targetRatio: 0.87, effectiveRatio: 0.87, effectiveAdjustmentCm: -40,
+    representableAdjustmentCm: -40, echoClamped: true, effectiveHeightCm: 149,
+    appliedRatio: 0.87, appliedAdjustmentCm: -40, applied: true,
+    synchronised: true, applicationStatus: "applied", extra: "ignored"
+  });
+  assert.equal(clean.adjustmentCm, -150);
+  assert.equal(clean.lockEnabled, true);
+  assert.equal(clean.echoAvailable, true);
+  assert.equal(clean.echoClamped, true);
+  assert.equal(clean.clamped, true, "Echo clamping marks the snapshot as clamped");
+  assert.equal(clean.representableAdjustmentCm, -40);
+  assert.equal(clean.applied, true);
+  assert.equal(clean.synchronised, true);
+  assert.equal(clean.applicationStatus, "applied");
+  assert.equal(Object.prototype.hasOwnProperty.call(clean, "extra"), false);
+  clean.adjustmentCm = 10;
+  assert.equal(clean.echoClamped, true, "sanitised snapshot keeps boolean fields");
+
+  const empty = SHARED.sanitiseSnapshot({});
+  assert.equal(empty.echoAvailable, false, "missing Echo capability fails closed");
+  assert.equal(empty.supported, false);
+  assert.equal(SHARED.sanitiseSnapshot(null), null);
 });
 
-test("BC helper reads native height from InventoryGet or Appearance and reports support", () => {
+test("BC adapter detects stock Echo items and fails closed when Echo is missing", () => {
   const env = createBCEnv();
   const bc = env.bcFactory.create();
   const snap = bc.snapshot();
   assert.equal(snap.supported, true);
-  assert.equal(snap.hookActive, false);
+  assert.equal(snap.echoAvailable, true);
+  assert.equal(snap.echoMode, "echo-items");
+  assert.equal(snap.hookActive, false, "render hook installs on first apply, not on snapshot");
   assert.equal(snap.nativeHeightRatio, 0.95);
   assert.equal(snap.nativeHeightAsset, "H0950");
-  assert.equal(snap.nativeAvailable, true);
   assert.equal(snap.baseRatio, 0.95);
-  assert.equal(snap.appliedRatio, 0.95);
-  assert.equal(snap.forceFullHeight, false);
+  assert.equal(snap.applied, false);
 
-  env.game.setForceFullHeight(true);
-  env.window.CharacterRefresh(env.game.player, false, false);
-  assert.equal(bc.snapshot().forceFullHeight, true);
-  assert.equal(bc.snapshot().baseRatio, 1);
-  assert.equal(bc.snapshot().nativeHeightRatio, 0.95, "native height item is still read independently");
+  const noEchoEnv = createBCEnv({ echoEnabled: false });
+  const noEcho = noEchoEnv.bcFactory.create();
+  const noEchoSnap = noEcho.snapshot();
+  assert.equal(noEchoSnap.supported, false);
+  assert.equal(noEchoSnap.echoAvailable, false);
+  assert.match(noEchoSnap.echoReason, /Echo/);
+  noEchoEnv.game.resetCounts();
+  const result = noEcho.apply({ adjustmentCm: -40, lockEnabled: true });
+  assert.equal(result.applied, false);
+  assert.equal(result.echoAvailable, false);
+  assert.equal(noEchoEnv.game.hookCount(), 0, "no render hook without Echo assets");
+  assert.equal(noEchoEnv.game.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
+  assert.equal(noEchoEnv.game.player.HeightRatio, 0.95, "no misleading local-only override");
+  assert.equal(noEchoEnv.game.refreshCalls().length, 0);
+  assert.equal(noEcho.snapshot().applied, false);
 
-  const scanEnv = createBCEnv({ inventoryGet: false, assetName: "H0900", zoom: 0.9 });
-  assert.equal(scanEnv.window.InventoryGet, undefined);
-  const scanSnap = scanEnv.bcFactory.create().snapshot();
-  assert.equal(scanSnap.supported, true);
-  assert.equal(scanSnap.nativeHeightAsset, "H0900");
-  assert.equal(scanSnap.nativeHeightRatio, 0.9);
-
-  const missingEnv = createBCEnv({ assetName: null, zoom: 1 });
-  const missingSnap = missingEnv.bcFactory.create().snapshot();
-  assert.equal(missingSnap.nativeAvailable, false);
-  assert.equal(missingSnap.nativeHeightAsset, null);
-  assert.equal(missingSnap.nativeHeightRatio, 1);
-  assert.equal(missingSnap.baseRatio, 1);
+  const partialEnv = createBCEnv({
+    beforeBC(window, game) {
+      const original = game.AssetGet;
+      game.AssetGet = (family, group, name) => {
+        if (group === ECHO_GROUP && name === "身高加40cm") return null;
+        return original(family, group, name);
+      };
+      window.AssetGet = game.AssetGet;
+    }
+  });
+  const partial = partialEnv.bcFactory.create();
+  assert.equal(partial.snapshot().echoAvailable, false, "every required Echo step item must exist");
+  assert.equal(partial.snapshot().supported, false);
 });
 
-test("BC helper installs one hook only while locked, applies delta and refreshes locally", () => {
+test("BC adapter equips one Echo item, splits refresh/sync and keeps repeat applies free", () => {
+  const env = createBCEnv();
+  const bc = env.bcFactory.create();
+  const player = env.game.player;
+  player.HeightModifier = -120;
+  player.HeightRatioProportion = 0.35;
+
+  env.game.resetCounts();
+  const applied = bc.apply({ adjustmentCm: -40, lockEnabled: true });
+  assert.equal(applied.applied, true);
+  assert.equal(applied.synchronised, true);
+  assert.equal(applied.refreshed, true);
+  assert.equal(env.game.hookCount("CharacterAppearanceSetHeightModifiers"), 1);
+  assert.deepEqual(env.game.hookInstalls, [{ name: "CharacterAppearanceSetHeightModifiers", priority: 1000 }]);
+  const echoItem = player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP);
+  assert.equal(echoItem.Asset.Name, "身高减40cm");
+  assert.equal(player.Appearance.find(item => item.Asset.Group.Name === "Height").Asset.Name, "H0950",
+    "native Height item is untouched");
+  assert.equal(player.HeightRatio, 0.87, "0.95 + (-40 cm * 0.002) = 0.87");
+  assert.equal(player.HeightModifier, -120);
+  assert.equal(player.HeightRatioProportion, 0.35);
+  assert.equal(env.game.refreshCalls().length, 1);
+  assert.equal(env.game.refreshCalls()[0].character, player);
+  assert.equal(env.game.refreshCalls()[0].push, false);
+  assert.equal(env.game.refreshCalls()[0].refreshDialog, false);
+  assert.equal(env.game.syncCalls(), 1);
+  assert.equal(env.game.itemUpdateCalls().length, 1);
+  assert.equal(env.game.itemUpdateCalls()[0].character, player);
+  assert.equal(env.game.itemUpdateCalls()[0].group, ECHO_GROUP);
+  const snap = bc.snapshot();
+  assert.equal(snap.hookActive, true);
+  assert.equal(snap.applied, true);
+  assert.equal(snap.synchronised, true);
+  assert.equal(snap.appliedRatio, 0.87);
+  assert.equal(snap.appliedAdjustmentCm, -40);
+  assert.equal(snap.baseRatio, 0.95);
+  assert.equal(snap.nativeHeightRatio, 0.95);
+
+  env.game.resetCounts();
+  for (let i = 0; i < 5; i += 1) {
+    const repeat = bc.apply({ adjustmentCm: -40, lockEnabled: true });
+    assert.equal(repeat.applied, true);
+    assert.equal(repeat.refreshed, false);
+  }
+  assert.equal(env.game.refreshCalls().length, 0, "identical applies do not redraw");
+  assert.equal(env.game.syncCalls(), 0, "identical applies do not sync");
+  assert.equal(env.game.itemUpdateCalls().length, 0, "identical applies do not message the room");
+  assert.equal(env.game.writeCalls().length, 0, "identical applies do not rewrite appearance");
+  assert.equal(env.game.hookCount(), 1, "no duplicate hooks");
+
+  env.game.resetCounts();
+  const grown = bc.apply({ adjustmentCm: 40, lockEnabled: true });
+  assert.equal(grown.applied, true);
+  assert.equal(player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高加40cm");
+  assert.equal(player.HeightRatio, 1.03, "+40 cm renders above 1.0; it is not reduced to +20 cm");
+  assert.equal(env.game.refreshCalls().length, 1);
+  assert.equal(env.game.syncCalls(), 1);
+  assert.equal(env.game.itemUpdateCalls().length, 1);
+  assert.equal(bc.snapshot().appliedRatio, 1.03);
+  assert.equal(bc.snapshot().appliedAdjustmentCm, 40);
+
+  // A value outside stock Echo range clamps visibly to -40 cm.
+  env.game.resetCounts();
+  const clamped = bc.apply({ adjustmentCm: -150, lockEnabled: true });
+  assert.equal(clamped.applied, true);
+  assert.equal(player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高减40cm");
+  assert.equal(player.HeightRatio, 0.87);
+  assert.equal(bc.snapshot().echoClamped, true);
+  assert.equal(bc.snapshot().appliedAdjustmentCm, -40);
+
+  // Unlock retains no item, restores native height and keeps the receiver hook.
+  env.game.resetCounts();
+  const unlocked = bc.apply({ adjustmentCm: -150, lockEnabled: false });
+  assert.equal(unlocked.applied, false);
+  assert.equal(unlocked.restored, true);
+  assert.equal(player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
+  assert.equal(player.HeightRatio, 0.95);
+  assert.equal(player.Appearance.filter(item => item.Asset.Group.Name === "Height").length, 1);
+  assert.equal(player.HeightModifier, -120);
+  assert.equal(player.HeightRatioProportion, 0.35);
+  assert.equal(env.game.refreshCalls().length, 1);
+  assert.equal(env.game.syncCalls(), 1);
+  assert.equal(env.game.itemUpdateCalls().length, 1);
+  assert.equal(env.game.hookCount(), 1, "receiver render hook stays while Echo is available");
+  assert.equal(bc.snapshot().applied, false);
+  assert.equal(bc.snapshot().synchronised, false);
+
+  env.game.resetCounts();
+  const noop = bc.apply({ adjustmentCm: -150, lockEnabled: false });
+  assert.equal(noop.restored, false);
+  assert.equal(env.game.refreshCalls().length, 0, "repeat unlock is a no-op");
+  assert.equal(env.game.writeCalls().length, 0);
+  assert.equal(env.game.syncCalls(), 0);
+
+  // Locked at zero is independent state with no appearance override.
+  env.game.resetCounts();
+  const zero = bc.apply({ adjustmentCm: 0, lockEnabled: true });
+  assert.equal(zero.applied, true);
+  assert.equal(player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
+  assert.equal(player.HeightRatio, 0.95);
+  assert.equal(env.game.refreshCalls().length, 0);
+  assert.equal(bc.snapshot().applied, true);
+  assert.equal(bc.snapshot().synchronised, true);
+
+  env.game.resetCounts();
+  bc.apply({ adjustmentCm: 20, lockEnabled: true });
+  assert.equal(player.HeightRatio, 0.99);
+  assert.equal(player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高加20cm");
+  bc.destroy();
+  assert.equal(env.game.hookCount(), 0, "destroy removes the one owned hook");
+  assert.equal(player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false,
+    "destroy restores appearance");
+  assert.equal(env.game.hookInstalls.length, 1, "no hook was duplicated across the whole lifecycle");
+  assert.doesNotThrow(() => bc.destroy());
+});
+
+test("BC adapter preserves a pre-existing Echo item and locked-zero suppresses scaling", () => {
+  const env = createBCEnv();
+  const bc = env.bcFactory.create();
+  const player = env.game.player;
+  const prior = env.game.addEchoItem(player, "缩小浮空", ["#112233"]);
+  prior.Property = { Keep: true };
+  player.HeightRatio = 0.95;
+
+  bc.apply({ adjustmentCm: 10, lockEnabled: true });
+  assert.equal(player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高加10cm");
+  assert.equal(player.HeightRatio, 0.97);
+
+  env.game.resetCounts();
+  bc.apply({ adjustmentCm: 10, lockEnabled: false });
+  const restored = player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP);
+  assert.equal(restored.Asset.Name, "缩小浮空", "user's Echo item is restored exactly");
+  assert.deepEqual(plain(restored.Color), ["#112233"]);
+  assert.deepEqual(plain(restored.Property), { Keep: true });
+  assert.equal(player.HeightRatio, 0.95, "缩小浮空 is not interpreted as a Puppet Size step");
+  assert.equal(env.game.refreshCalls().length, 1);
+  assert.equal(env.game.syncCalls(), 1);
+
+  // A user-worn Echo step item is preserved while locked-zero suppresses it.
+  env.game.addEchoItem(player, "身高减20cm");
+  env.window.CharacterRefresh(player, false, false);
+  assert.equal(player.HeightRatio, 0.91, "unlocked Puppet Client renders an existing Echo step item");
+  env.game.resetCounts();
+  bc.apply({ adjustmentCm: 0, lockEnabled: true });
+  assert.equal(player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高减20cm");
+  assert.equal(player.HeightRatio, 0.95, "locked zero renders the native baseline, not the old Echo item");
+  assert.equal(env.game.refreshCalls().length, 1, "locked zero refreshes to suppress the old item");
+  assert.equal(bc.snapshot().applied, true);
+  bc.apply({ adjustmentCm: 30, lockEnabled: true });
+  assert.equal(player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高加30cm");
+  assert.equal(player.HeightRatio, 1.01);
+  env.game.resetCounts();
+  bc.apply({ adjustmentCm: 30, lockEnabled: false });
+  assert.equal(player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高减20cm");
+  assert.equal(player.HeightRatio, 0.91, "unlock restores the prior Echo adjustment and its renderer");
+  assert.equal(env.game.refreshCalls().length, 1);
+});
+
+test("BC adapter keeps locked-zero and destroy truthful when a pre-existing Echo item matches the selection", () => {
+  const env = createBCEnv();
+  const bc = env.bcFactory.create();
+  const player = env.game.player;
+  env.game.addEchoItem(player, "身高减40cm");
+  player.HeightRatio = 0.95;
+
+  bc.apply({ adjustmentCm: 0, lockEnabled: false });
+  env.window.CharacterRefresh(player, false, false);
+  assert.equal(player.HeightRatio, 0.87, "unlocked hook renders the user's existing matching step item");
+  env.game.resetCounts();
+  bc.apply({ adjustmentCm: -40, lockEnabled: true });
+  assert.equal(player.HeightRatio, 0.87);
+  assert.equal(env.game.refreshCalls().length, 0, "matching item and ratio need no redundant refresh");
+  assert.equal(bc.snapshot().applied, true);
+  assert.equal(bc.snapshot().appliedRatio, 0.87);
+
+  env.game.resetCounts();
+  bc.apply({ adjustmentCm: 0, lockEnabled: true });
+  assert.equal(player.HeightRatio, 0.95, "locked zero suppresses a matching pre-existing step item immediately");
+  assert.equal(env.game.refreshCalls().length, 1);
+  assert.equal(env.game.syncCalls(), 1);
+  assert.equal(bc.snapshot().applied, true);
+  assert.equal(bc.snapshot().appliedRatio, 0.95, "snapshot reports the actual rendered ratio");
+  assert.equal(bc.snapshot().appliedAdjustmentCm, 0);
+
+  bc.apply({ adjustmentCm: -40, lockEnabled: true });
+  assert.equal(player.HeightRatio, 0.87, "re-locking the same item rebuilds the suppressed render");
+  assert.equal(bc.snapshot().appliedRatio, 0.87);
+  env.game.resetCounts();
+  bc.destroy();
+  assert.equal(player.HeightRatio, 0.95, "destroy removes the hook and returns to native rendering");
+  assert.equal(env.game.hookCount(), 0);
+  assert.equal(player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高减40cm",
+    "the user's prior Echo step item is preserved");
+});
+
+test("BC adapter renders remote Echo items, cooperates with other hooks and preserves pose fields", () => {
   const env = createBCEnv();
   const bc = env.bcFactory.create();
   const player = env.game.player;
   const other = env.game.other;
-  player.HeightModifier = -120;
-  player.HeightRatioProportion = 0.35;
 
-  const applied = bc.apply({ adjustmentCm: -40, lockEnabled: true });
-  assert.equal(applied.hookActive, true);
-  assert.equal(applied.applied, true);
-  assert.equal(applied.refreshed, true);
-  assert.equal(applied.targetRatio, 0.75);
-  assert.equal(env.game.hookCount(), 1, "exactly one height hook is installed");
-  assert.equal(env.game.hookInstalls.length, 1);
-  assert.equal(env.game.hookInstalls[0].name, "CharacterAppearanceSetHeightModifiers");
-  assert.equal(env.game.hookInstalls[0].priority, 1000);
-  assert.equal(env.game.refreshCalls().length, 1);
-  assert.equal(env.game.refreshCalls()[0].character, player);
-  assert.equal(env.game.refreshCalls()[0].push, false, "refresh is local-only (Push=false)");
-  assert.equal(env.game.refreshCalls()[0].refreshDialog, false);
-  assert.equal(player.HeightRatio, 0.75);
-  assert.equal(player.HeightModifier, -120, "HeightModifier is never modified");
-  assert.equal(player.HeightRatioProportion, 0.35, "HeightRatioProportion is never modified");
-  assert.equal(player.Appearance[0].Asset.Name, "H0950", "native Height item is untouched");
-  assert.equal(player.Appearance[0].Asset.ZoomModifier, 0.95);
-  const snap = bc.snapshot();
-  assert.equal(snap.hookActive, true);
-  assert.equal(snap.baseRatio, 0.95);
-  assert.equal(snap.appliedRatio, 0.75);
-
-  env.game.resetCounts();
-  const repeat = bc.apply({ adjustmentCm: -40, lockEnabled: true });
-  assert.equal(repeat.hookActive, true);
-  assert.equal(env.game.hookCount(), 1, "repeated apply does not duplicate the hook");
-  assert.equal(env.game.refreshCalls().length, 0, "identical state does not force a redraw");
-
-  env.game.resetCounts();
-  const changed = bc.apply({ adjustmentCm: -80, lockEnabled: true });
-  assert.equal(changed.targetRatio, 0.55);
+  // Default unlocked state installs the receiver hook only when Echo exists.
+  bc.apply({ adjustmentCm: 0, lockEnabled: false });
   assert.equal(env.game.hookCount(), 1);
-  assert.equal(env.game.refreshCalls().length, 1);
-  assert.equal(player.HeightRatio, 0.55);
-
-  // Native height changes and pose refreshes still get our delta on top.
-  env.game.setHeight("H0900", 0.9);
+  assert.equal(env.game.refreshCalls().length, 0, "initial sync of defaults does no refresh");
   env.game.resetCounts();
-  env.window.CharacterRefresh(player, true, false);
-  assert.equal(env.game.refreshCalls().length, 1, "BC's own refresh runs once");
-  assert.equal(env.game.hookCount(), 1, "no second hook installs");
-  assert.equal(player.HeightRatio, 0.5, "0.90 native + (-80 cm * 0.005) = 0.50");
-  assert.equal(player.HeightModifier, -120);
-  assert.equal(player.HeightRatioProportion, 0.35);
-  assert.equal(bc.snapshot().nativeHeightAsset, "H0900");
-  assert.equal(bc.snapshot().baseRatio, 0.9);
-  assert.equal(bc.snapshot().appliedRatio, 0.5);
 
-  // Other characters are never modified by the Player-only hook.
-  const otherBefore = other.HeightRatio;
+  env.game.addEchoItem(other, "身高加20cm");
   env.window.CharacterRefresh(other, false, false);
-  assert.equal(other.HeightRatio, otherBefore);
-  assert.equal(player.HeightRatio, 0.5);
+  assert.equal(other.HeightRatio, 1.02, "remote 0.98 + Echo +20 cm (0.04) = 1.02");
+  assert.equal(env.game.syncCalls(), 0, "receiver path sends no account sync");
+  assert.equal(env.game.itemUpdateCalls().length, 0, "receiver path sends no room message");
+  assert.equal(env.game.refreshCalls().filter(call => call.character === other).length, 1,
+    "only BC's own refresh ran for the remote character");
 
-  // Restrictive poses (All Fours, Hogtied) use HeightModifier and
-  // HeightRatioProportion; the visual delta stacks while those fields stay put.
-  for (const pose of [
-    { name: "All Fours", heightModifier: -260, proportion: 0.15 },
-    { name: "Hogtied", heightModifier: -420, proportion: 0.05 }
-  ]) {
-    player.HeightModifier = pose.heightModifier;
-    player.HeightRatioProportion = pose.proportion;
-    env.game.resetCounts();
-    env.window.CharacterRefresh(player, false, false);
-    assert.equal(player.HeightRatio, 0.5, pose.name + " keeps the locked visual scale");
-    assert.equal(player.HeightModifier, pose.heightModifier, pose.name + " HeightModifier is preserved");
-    assert.equal(player.HeightRatioProportion, pose.proportion, pose.name + " proportion is preserved");
-    assert.equal(env.game.hookCount(), 1, pose.name + " keeps one hook");
-    assert.equal(env.game.refreshCalls().length, 1, pose.name + " runs only BC's refresh");
-  }
+  // A remote Echo non-step item is ignored.
+  env.game.addEchoItem(other, "缩小浮空");
+  env.window.CharacterRefresh(other, false, false);
+  assert.equal(other.HeightRatio, 0.98, "Puppet Size does not hijack Echo's separate 缩小 items");
+  env.game.addEchoItem(other, "身高减40cm");
+  env.window.CharacterRefresh(other, false, false);
+  assert.equal(other.HeightRatio, 0.9, "0.98 - 0.08 = 0.90");
+  assert.equal(other.HeightModifier, 0);
+  assert.equal(other.HeightRatioProportion, 1);
 
-  // Clothing/appearance changes retain the locked height and native Height item.
-  player.Appearance.push({ Asset: { Name: "Cloth", Group: { Name: "Cloth" } }, Group: "Cloth", Property: {} });
-  env.window.CharacterRefresh(player, true, false);
-  assert.equal(player.HeightRatio, 0.5, "clothing changes keep the locked scale");
-  assert.equal(player.Appearance[0].Asset.Name, "H0900", "native Height item stays first and untouched");
-  assert.equal(env.game.hookCount(), 1);
-
-  // Top clamp: native 155 + locked +40 request clamps to BC's 1.0 ceiling.
-  player.HeightModifier = 0;
-  player.HeightRatioProportion = 1;
-  const maxed = bc.apply({ adjustmentCm: 40, lockEnabled: true });
-  assert.equal(maxed.targetRatio, 1);
-  assert.equal(player.HeightRatio, 1);
-
-  // Unlock removes the hook and restores native height with a local refresh.
-  env.game.resetCounts();
-  const cleared = bc.apply({ adjustmentCm: 40, lockEnabled: false });
-  assert.equal(cleared.hookActive, false);
-  assert.equal(cleared.restored, true);
-  assert.equal(env.game.hookCount(), 0, "hook is removed on unlock");
-  assert.equal(env.game.refreshCalls().length, 1);
-  assert.equal(env.game.refreshCalls()[0].push, false);
-  assert.equal(player.HeightRatio, 0.9, "normal BC height is restored from the untouched Height item");
-  assert.equal(player.HeightModifier, 0);
-  assert.equal(player.HeightRatioProportion, 1);
-  const afterSnap = bc.snapshot();
-  assert.equal(afterSnap.hookActive, false);
-  assert.equal(afterSnap.baseRatio, 0.9);
-  assert.equal(afterSnap.appliedRatio, 0.9);
-
-  env.game.resetCounts();
-  const noop = bc.apply({ adjustmentCm: 40, lockEnabled: false });
-  assert.equal(noop.hookActive, false);
-  assert.equal(env.game.refreshCalls().length, 0, "unlocking an inactive target does not redraw");
-
-  // Lock at 0 cm is active state but installs no hook and never redraws.
-  env.game.resetCounts();
-  const zero = bc.apply({ adjustmentCm: 0, lockEnabled: true });
-  assert.equal(zero.hookActive, false);
-  assert.equal(env.game.hookCount(), 0);
-  assert.equal(env.game.refreshCalls().length, 0);
-  assert.equal(player.HeightRatio, 0.9);
-
-  // Repeated lock/unlock toggling never accumulates hooks or stale modifiers.
-  env.game.resetCounts();
-  for (let round = 0; round < 3; round += 1) {
-    bc.apply({ adjustmentCm: -20, lockEnabled: true });
-    assert.equal(env.game.hookCount(), 1, "toggle round " + round + " keeps one hook");
-    assert.equal(player.HeightRatio, 0.8, "toggle round " + round + " applies -10% ratio");
-    bc.apply({ adjustmentCm: -20, lockEnabled: false });
-    assert.equal(env.game.hookCount(), 0, "toggle round " + round + " removes the hook");
-    assert.equal(player.HeightRatio, 0.9, "toggle round " + round + " restores native height");
-  }
-
-  env.game.resetCounts();
-  bc.apply({ adjustmentCm: -40, lockEnabled: true });
-  const destroyed = bc.destroy();
-  assert.equal(destroyed, undefined);
-  assert.equal(env.game.hookCount(), 0, "destroy removes the hook");
-  assert.equal(player.HeightRatio, 0.9, "destroy restores normal appearance");
-  assert.doesNotThrow(() => bc.destroy(), "destroy is idempotent");
-  assert.equal(env.game.hookCount(), 0);
-});
-
-test("BC helper cooperates with nested height hooks and fails safely when BC APIs are unavailable", () => {
-  const env = createBCEnv({ assetName: "H0950", zoom: 0.95 });
-  const player = env.game.player;
-  // Lower-priority addon hook runs inside ours and sets a final base ratio.
-  env.window.PuppetClientModSDK.api.hookFunction("CharacterAppearanceSetHeightModifiers", 10, (args, next) => {
+  // Another mod at lower priority changes the base; our delta stacks on it.
+  env.game.modApi.hookFunction("CharacterAppearanceSetHeightModifiers", 10, (args, next) => {
     const result = next(args);
     if (args[0] === player) player.HeightRatio = 0.98;
     return result;
   });
-  const bc = env.bcFactory.create();
   bc.apply({ adjustmentCm: -40, lockEnabled: true });
-  assert.equal(player.HeightRatio, 0.78, "our delta stacks on the addon-adjusted base");
-  assert.equal(bc.snapshot().baseRatio, 0.98, "snapshot reports the actual base beneath our delta");
-  bc.clear();
-  assert.equal(env.game.hookCount("CharacterAppearanceSetHeightModifiers"), 1,
-    "only the external addon hook remains after clear");
-  assert.equal(player.HeightRatio, 0.98, "native/addon appearance returns after clear");
+  assert.equal(player.HeightRatio, 0.90, "addon base 0.98 + (-0.08) = 0.90");
+  assert.equal(bc.snapshot().appliedRatio, 0.90);
+  assert.equal(bc.snapshot().baseRatio, 0.95, "native BC baseline remains separately identified");
 
-  // Missing game APIs fail closed without installing hooks or changing HeightRatio.
+  // Native height change while locked recalculates from the new baseline.
+  env.game.setHeight("H0900", 0.90);
+  env.game.resetCounts();
+  env.window.CharacterRefresh(player, true, false);
+  assert.equal(player.HeightRatio, 0.90, "other mod base 0.98 is re-applied then our -0.08 delta runs again");
+  env.game.modApi.hookFunction("CharacterAppearanceSetHeightModifiers", 10, (args, next) => next(args));
+  // Replace addon hook with a fresh environment check below for a pure native change.
+  const nativeEnv = createBCEnv();
+  const nativeBc = nativeEnv.bcFactory.create();
+  nativeBc.apply({ adjustmentCm: -40, lockEnabled: true });
+  assert.equal(nativeEnv.game.player.HeightRatio, 0.87);
+  nativeEnv.game.setHeight("H0900", 0.90);
+  nativeEnv.window.CharacterRefresh(nativeEnv.game.player, true, false);
+  assert.equal(nativeEnv.game.player.HeightRatio, 0.82, "new native 0.90 - 0.08 = 0.82");
+  assert.equal(nativeEnv.game.player.Appearance.find(item => item.Asset.Group.Name === "Height").Asset.Name, "H0900");
+  assert.equal(nativeBc.snapshot().nativeHeightRatio, 0.9);
+  assert.equal(nativeBc.snapshot().baseRatio, 0.9);
+  assert.equal(nativeBc.snapshot().appliedRatio, 0.82);
+
+  // Poses change vertical modifiers; the size delta and those fields stay intact.
+  for (const pose of [
+    { name: "All Fours", heightModifier: -260, proportion: 0.15 },
+    { name: "Hogtied", heightModifier: -420, proportion: 0.05 }
+  ]) {
+    nativeEnv.game.player.HeightModifier = pose.heightModifier;
+    nativeEnv.game.player.HeightRatioProportion = pose.proportion;
+    nativeEnv.window.CharacterRefresh(nativeEnv.game.player, false, false);
+    assert.equal(nativeEnv.game.player.HeightRatio, 0.82, pose.name + " preserves the size adjustment");
+    assert.equal(nativeEnv.game.player.HeightModifier, pose.heightModifier);
+    assert.equal(nativeEnv.game.player.HeightRatioProportion, pose.proportion);
+    assert.equal(nativeEnv.game.hookCount(), 1, pose.name + " keeps one hook");
+  }
+
+  // ForceFullHeight makes native base 1.0 while keeping native cm independent.
+  const forcedEnv = createBCEnv({ forceFullHeight: true });
+  const forcedBc = forcedEnv.bcFactory.create();
+  forcedBc.apply({ adjustmentCm: -40, lockEnabled: true });
+  assert.equal(forcedEnv.game.player.HeightRatio, 0.92);
+  assert.equal(forcedBc.snapshot().baseRatio, 1);
+  assert.equal(forcedBc.snapshot().nativeHeightRatio, 0.95);
+  assert.equal(forcedBc.snapshot().nativeHeightAsset, "H0950");
+});
+
+test("BC adapter rolls back failed appearance updates and fails closed on missing APIs", () => {
+  const env = createBCEnv();
+  const bc = env.bcFactory.create();
+  const player = env.game.player;
+  env.game.setRefreshError(new Error("refresh exploded"));
+  env.game.resetCounts();
+  assert.throws(() => bc.apply({ adjustmentCm: -40, lockEnabled: true }),
+    /previous appearance was restored/);
+  assert.equal(player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false,
+    "failed apply does not leave an Echo item behind");
+  assert.equal(player.HeightRatio, 0.95);
+  assert.equal(bc.snapshot().applied, false);
+
+  env.game.setRefreshError(null);
+  env.game.setSyncError(new Error("sync exploded"));
+  env.game.resetCounts();
+  assert.throws(() => bc.apply({ adjustmentCm: -40, lockEnabled: true }),
+    /previous appearance was restored/);
+  assert.equal(player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false,
+    "failed sync rolls back the appearance item");
+  assert.equal(player.HeightRatio, 0.95);
+  assert.equal(bc.snapshot().applied, false);
+
+  env.game.setSyncError(null);
+  bc.apply({ adjustmentCm: 10, lockEnabled: true });
+  assert.equal(player.HeightRatio, 0.97);
+  env.game.setUpdateError(new Error("room update exploded"));
+  assert.throws(() => bc.apply({ adjustmentCm: 20, lockEnabled: true }),
+    /previous appearance was restored/);
+  assert.equal(player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高加10cm",
+    "failed change restores the previous Puppet-owned item");
+  assert.equal(player.HeightRatio, 0.97);
+  env.game.setUpdateError(null);
+  bc.destroy();
+
   const noHookEnv = createBCEnv();
   delete noHookEnv.window.CharacterAppearanceSetHeightModifiers;
-  const noHookController = noHookEnv.bcFactory.create();
-  assert.equal(noHookController.snapshot().supported, false);
-  assert.throws(() => noHookController.apply({ adjustmentCm: -40, lockEnabled: true }),
-    /height controls are unavailable/);
+  const noHook = noHookEnv.bcFactory.create();
+  assert.equal(noHook.snapshot().supported, false);
+  assert.throws(() => noHook.apply({ adjustmentCm: -40, lockEnabled: true }), /height controls are unavailable/);
   assert.equal(noHookEnv.game.hookCount(), 0);
-  assert.equal(noHookEnv.game.player.HeightRatio, 0.95);
-  assert.doesNotThrow(() => noHookController.apply({ adjustmentCm: 0, lockEnabled: false }));
 
   const noRefreshEnv = createBCEnv();
   delete noRefreshEnv.window.CharacterRefresh;
-  const noRefreshController = noRefreshEnv.bcFactory.create();
-  assert.equal(noRefreshController.snapshot().supported, false);
-  assert.throws(() => noRefreshController.apply({ adjustmentCm: 20, lockEnabled: true }),
-    /height controls are unavailable/);
-  assert.equal(noRefreshEnv.game.hookCount(), 0);
+  const noRefresh = noRefreshEnv.bcFactory.create();
+  assert.equal(noRefresh.snapshot().supported, false);
+  assert.throws(() => noRefresh.apply({ adjustmentCm: 20, lockEnabled: true }), /height controls are unavailable/);
 
   const noPlayerEnv = createBCEnv();
   delete noPlayerEnv.window.Player;
-  const noPlayerController = noPlayerEnv.bcFactory.create();
-  assert.equal(noPlayerController.snapshot().supported, false);
-  assert.throws(() => noPlayerController.apply({ adjustmentCm: 20, lockEnabled: true }),
-    /height controls are unavailable/);
-  assert.equal(noPlayerEnv.game.hookCount(), 0);
+  const noPlayer = noPlayerEnv.bcFactory.create();
+  assert.equal(noPlayer.snapshot().supported, false);
+  assert.throws(() => noPlayer.apply({ adjustmentCm: 20, lockEnabled: true }), /height controls are unavailable/);
 
-  // A throwing CharacterRefresh rolls back the hook/delta and rethrows.
-  const failEnv = createBCEnv();
-  const failController = failEnv.bcFactory.create();
-  failEnv.game.setRefreshError(new Error("refresh exploded"));
-  assert.throws(() => failController.apply({ adjustmentCm: -40, lockEnabled: true }), /refresh exploded/);
-  assert.equal(failEnv.game.hookCount(), 0, "hook is rolled back after a failed refresh");
-  assert.equal(failEnv.game.player.HeightRatio, 0.95);
-  assert.equal(failController.snapshot().hookActive, false);
+  const repeatEnv = createBCEnv();
+  const repeat = repeatEnv.bcFactory.create();
+  repeat.apply({ adjustmentCm: -40, lockEnabled: true });
+  delete repeatEnv.window.CharacterAppearanceSetHeightModifiers;
+  assert.throws(() => repeat.apply({ adjustmentCm: -40, lockEnabled: true }), /height controls are unavailable/);
 
-  failEnv.game.setRefreshError(null);
-  assert.doesNotThrow(() => failController.apply({ adjustmentCm: -40, lockEnabled: true }));
-  assert.equal(failEnv.game.player.HeightRatio, 0.75);
-  assert.equal(failEnv.game.hookCount(), 1);
-
-  // The repeat fast path still fails closed if the Player or BC API disappears.
-  const repeatPlayerEnv = createBCEnv();
-  const repeatPlayerController = repeatPlayerEnv.bcFactory.create();
-  repeatPlayerController.apply({ adjustmentCm: -40, lockEnabled: true });
-  delete repeatPlayerEnv.window.Player;
-  assert.throws(() => repeatPlayerController.apply({ adjustmentCm: -40, lockEnabled: true }),
-    /height controls are unavailable/, "repeat apply fails closed without the Player");
-
-  const repeatApiEnv = createBCEnv();
-  const repeatApiController = repeatApiEnv.bcFactory.create();
-  repeatApiController.apply({ adjustmentCm: -40, lockEnabled: true });
-  delete repeatApiEnv.window.CharacterAppearanceSetHeightModifiers;
-  assert.throws(() => repeatApiController.apply({ adjustmentCm: -40, lockEnabled: true }),
-    /height controls are unavailable/, "repeat apply fails closed without the BC height function");
+  // Missing Echo later removes the render hook and cleans up safely.
+  const lostEnv = createBCEnv();
+  const lost = lostEnv.bcFactory.create();
+  lost.apply({ adjustmentCm: -40, lockEnabled: true });
+  assert.equal(lostEnv.game.player.HeightRatio, 0.87);
+  lostEnv.game.setEchoEnabled(false);
+  const lostResult = lost.apply({ adjustmentCm: -40, lockEnabled: true });
+  assert.equal(lostResult.applied, false);
+  assert.equal(lostEnv.game.hookCount(), 0, "hook removed when Echo capability is lost");
+  assert.equal(lostEnv.game.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
+  assert.equal(lostEnv.game.player.HeightRatio, 0.95);
 });
 
-test("executor registers validated commands, presence snapshots and cleanup", () => {
+test("executor exposes commands, snapshots, limits, unavailable state and lazy reconcile", () => {
   const env = createExecutorHarness();
   const cleanup = env.register();
-  assert.equal(typeof cleanup, "function");
   assert.deepEqual([...env.commands.keys()], ["puppetSize.set", "puppetSize.clear", "puppetSize.get"]);
-  const setMeta = env.commands.get("puppetSize.set").metadata;
-  assert.equal(setMeta.controlId, "puppet-size");
-  assert.equal(setMeta.action, "set");
-  assert.deepEqual(plain(setMeta.defaultPayload), { adjustmentCm: 0, lockEnabled: false });
+  assert.equal(env.commands.get("puppetSize.set").metadata.controlId, "puppet-size");
   assert.equal(env.commands.get("puppetSize.clear").metadata.action, "clear");
   assert.equal(env.commands.get("puppetSize.get").metadata.action, "get");
 
-  const initial = env.presence();
-  assert.ok(initial && initial.puppetSize, "presence provider exposes puppetSize metadata");
-  assert.equal(initial.puppetSize.adjustmentCm, 0);
-  assert.equal(initial.puppetSize.lockEnabled, false);
-  assert.equal(initial.puppetSize.nativeHeightCm, 165);
-  assert.equal(initial.puppetSize.nativeHeightRatio, 0.95);
-  assert.equal(initial.puppetSize.nativeHeightAsset, "H0950");
-  assert.equal(initial.puppetSize.nativeHeightExact, true);
-  assert.equal(initial.puppetSize.effectiveHeightCm, 165);
-  assert.equal(initial.puppetSize.hookActive, false);
-  assert.equal(initial.puppetSize.supported, true);
+  const initial = env.presence().puppetSize;
+  assert.equal(initial.adjustmentCm, 0);
+  assert.equal(initial.lockEnabled, false);
+  assert.equal(initial.nativeHeightCm, 165);
+  assert.equal(initial.nativeHeightRatio, 0.95);
+  assert.equal(initial.nativeHeightAsset, "H0950");
+  assert.equal(initial.effectiveHeightCm, 165);
+  assert.equal(initial.echoAvailable, true);
+  assert.equal(initial.echoMode, "echo-items");
+  assert.equal(initial.supported, true);
+  assert.equal(initial.applied, false);
+  assert.equal(initial.hookActive, true, "receiver render hook exists on an Echo-capable client");
   for (const key of [
     "adjustmentCm", "lockEnabled", "nativeHeightCm", "nativeHeightRatio", "nativeHeightAsset",
-    "nativeHeightExact", "forceFullHeight", "baseRatio", "targetRatio", "effectiveRatio",
-    "effectiveAdjustmentCm", "effectiveHeightCm", "effectiveScale", "clamped", "clampedAtMax",
-    "clampedAtMin", "hookActive", "supported"
+    "baseRatio", "targetRatio", "effectiveRatio", "effectiveAdjustmentCm", "representableAdjustmentCm",
+    "echoClamped", "effectiveHeightCm", "effectiveScale", "clamped", "hookActive", "supported",
+    "applied", "appliedRatio", "appliedAdjustmentCm", "appliedHeightCm", "pending",
+    "applicationStatus", "echoAvailable", "echoReason", "echoMode", "synchronised"
   ]) {
-    assert.equal(Object.prototype.hasOwnProperty.call(initial.puppetSize, key), true, "snapshot key: " + key);
+    assert.equal(Object.prototype.hasOwnProperty.call(initial, key), true, "snapshot key: " + key);
   }
-
-  const get = env.commands.get("puppetSize.get").handler();
-  assert.deepEqual(plain(get), plain(initial.puppetSize));
+  assert.deepEqual(plain(env.commands.get("puppetSize.get").handler()), plain(initial));
 
   const set = env.commands.get("puppetSize.set").handler({ adjustmentCm: -40, lockEnabled: true });
   assert.equal(set.adjustmentCm, -40);
   assert.equal(set.lockEnabled, true);
-  assert.equal(set.targetRatio, 0.75);
-  assert.equal(set.effectiveHeightCm, 125);
+  assert.equal(set.targetRatio, 0.87);
+  assert.equal(set.effectiveHeightCm, 149);
   assert.equal(set.effectiveAdjustmentCm, -40);
-  assert.equal(set.hookActive, true);
+  assert.equal(set.appliedAdjustmentCm, -40);
+  assert.equal(set.appliedHeightCm, 149);
+  assert.equal(set.applied, true);
+  assert.equal(set.synchronised, true);
+  assert.equal(set.applicationStatus, "applied");
   assert.equal(set.clamped, false);
-  assert.equal(env.game.player.HeightRatio, 0.75);
-  assert.equal(env.presence().puppetSize.targetRatio, 0.75);
-  assert.equal(env.game.hookCount(), 1);
+  assert.equal(env.game.player.HeightRatio, 0.87);
+  assert.equal(env.presence().puppetSize.applied, true);
+  assert.equal(env.game.syncCalls(), 1);
+  assert.equal(env.game.itemUpdateCalls().length, 1);
 
   for (const invalid of [
     null, undefined, [], "set", {},
-    { adjustmentCm: 5, lockEnabled: true },
-    { adjustmentCm: 50, lockEnabled: true },
-    { adjustmentCm: -160, lockEnabled: true },
-    { adjustmentCm: -40, lockEnabled: "yes" }
+    { adjustmentCm: 5, lockEnabled: true }, { adjustmentCm: 50, lockEnabled: true },
+    { adjustmentCm: -160, lockEnabled: true }, { adjustmentCm: -40, lockEnabled: "yes" }
   ]) {
     assert.throws(() => env.commands.get("puppetSize.set").handler(invalid), /settings are invalid/);
   }
-  assert.equal(env.commands.get("puppetSize.get").handler().adjustmentCm, -40,
-    "invalid commands do not alter applied state");
-  assert.equal(env.game.player.HeightRatio, 0.75);
+  assert.equal(env.commands.get("puppetSize.get").handler().adjustmentCm, -40);
+  assert.equal(env.game.player.HeightRatio, 0.87);
 
-  const clamp = env.commands.get("puppetSize.set").handler({ adjustmentCm: 40, lockEnabled: true });
-  assert.equal(clamp.clamped, true);
-  assert.equal(clamp.clampedAtMax, true);
-  assert.equal(clamp.effectiveAdjustmentCm, 10);
-  assert.equal(clamp.effectiveHeightCm, 175);
-  assert.equal(env.game.player.HeightRatio, 1);
+  env.game.resetCounts();
+  const grown = env.commands.get("puppetSize.set").handler({ adjustmentCm: 40, lockEnabled: true });
+  assert.equal(grown.effectiveHeightCm, 181, "+40 cm is not reduced to +20 cm");
+  assert.equal(grown.clamped, false);
+  assert.equal(grown.clampedAtMax, false);
+  assert.equal(grown.appliedAdjustmentCm, 40);
+  assert.equal(env.game.player.HeightRatio, 1.03);
+  assert.equal(env.game.syncCalls(), 1);
+
+  env.game.resetCounts();
+  const clamped = env.commands.get("puppetSize.set").handler({ adjustmentCm: -150, lockEnabled: true });
+  assert.equal(clamped.echoClamped, true);
+  assert.equal(clamped.clamped, true);
+  assert.equal(clamped.representableAdjustmentCm, -40);
+  assert.equal(clamped.effectiveAdjustmentCm, -40);
+  assert.equal(clamped.effectiveHeightCm, 149);
+  assert.equal(env.game.player.HeightRatio, 0.87);
+  assert.equal(env.game.player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高减40cm");
+
+  // Nonzero unlocked selection previews but does not touch appearance or sync.
+  env.game.resetCounts();
+  const preview = env.commands.get("puppetSize.set").handler({ adjustmentCm: -60, lockEnabled: false });
+  assert.equal(preview.lockEnabled, false);
+  assert.equal(preview.adjustmentCm, -60);
+  assert.equal(preview.echoClamped, true);
+  assert.equal(preview.effectiveHeightCm, 149);
+  assert.equal(preview.applied, false);
+  assert.equal(preview.appliedHeightCm, 165);
+  assert.equal(preview.applicationStatus, "idle");
+  assert.equal(env.game.refreshCalls().length, 1, "unlock removes the applied Echo item once");
+  assert.equal(env.game.syncCalls(), 1, "unlock syncs the removal once");
+  assert.equal(env.game.itemUpdateCalls().length, 1);
+  assert.equal(env.game.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
+  assert.equal(env.game.player.HeightRatio, 0.95);
+  env.game.resetCounts();
+  const previewRepeat = env.commands.get("puppetSize.set").handler({ adjustmentCm: -60, lockEnabled: false });
+  assert.equal(previewRepeat.applied, false);
+  assert.equal(env.game.refreshCalls().length, 0, "repeat unlocked selection does no work");
+  assert.equal(env.game.syncCalls(), 0);
+
+  env.game.resetCounts();
+  const zero = env.commands.get("puppetSize.set").handler({ adjustmentCm: 0, lockEnabled: true });
+  assert.equal(zero.lockEnabled, true);
+  assert.equal(zero.applied, true);
+  assert.equal(zero.applicationStatus, "applied");
+  assert.equal(env.game.player.HeightRatio, 0.95);
 
   const cleared = env.commands.get("puppetSize.clear").handler();
   assert.equal(cleared.adjustmentCm, 0);
   assert.equal(cleared.lockEnabled, false);
-  assert.equal(cleared.hookActive, false);
+  assert.equal(cleared.applied, false);
   assert.equal(env.game.player.HeightRatio, 0.95);
-  assert.equal(env.game.hookCount(), 0);
-  assert.equal(env.presence().puppetSize.hookActive, false);
-
   cleanup();
-  assert.equal(env.commands.size, 0, "cleanup unregisters every command");
-  assert.equal(env.presence(), null, "cleanup removes the presence provider");
-  assert.equal(env.game.hookCount(), 0);
-  assert.doesNotThrow(() => cleanup(), "cleanup is idempotent");
-});
+  assert.equal(env.commands.size, 0);
+  assert.equal(env.presence(), null);
+  assert.equal(env.game.hookCount(), 0, "cleanup removes the render hook");
 
-test("executor fails closed without required dependencies and rolls back failed applies", () => {
+  // Missing Mod SDK / helper dependencies fail registration cleanly.
   const noSdk = createExecutorHarness({ modApi: false });
-  assert.ok(noSdk.module);
   assert.throws(() => noSdk.register(), /Mod SDK is unavailable/);
-  assert.equal(noSdk.commands.size, 0);
-
   const noShared = createExecutorHarness({ loadShared: false });
-  assert.equal(noShared.module, null, "executor refuses to register without its shared model");
+  assert.equal(noShared.module, null);
   const noBc = createExecutorHarness({ loadBC: false });
-  assert.ok(noBc.module, "executor module is declared before register");
   assert.throws(() => noBc.register(), /helper is unavailable/);
-  assert.equal(noBc.commands.size, 0, "no commands are registered without the BC helper");
 
-  const env = createExecutorHarness();
-  const cleanup = env.register();
-  env.commands.get("puppetSize.set").handler({ adjustmentCm: -40, lockEnabled: true });
-  assert.equal(env.game.player.HeightRatio, 0.75);
-  env.game.setRefreshError(new Error("refresh failed"));
-  assert.throws(() => env.commands.get("puppetSize.set").handler({ adjustmentCm: -80, lockEnabled: true }),
-    /refresh failed/);
-  assert.equal(env.commands.get("puppetSize.get").handler().adjustmentCm, -40,
-    "failed apply keeps the previous target");
-  assert.equal(env.commands.get("puppetSize.get").handler().effectiveHeightCm, 125);
-  assert.equal(env.game.player.HeightRatio, 0.75, "previous visual height is restored");
-  assert.equal(env.game.hookCount(), 1, "no duplicate hook after failure");
-  env.game.setRefreshError(null);
-  const next = env.commands.get("puppetSize.set").handler({ adjustmentCm: -80, lockEnabled: true });
-  assert.equal(next.adjustmentCm, -80);
-  assert.equal(env.game.player.HeightRatio, 0.55);
-  assert.equal(env.game.hookCount(), 1);
-  cleanup();
-  assert.equal(env.game.hookCount(), 0);
+  // Echo missing: command returns an explicit unavailable snapshot, no local illusion.
+  const noEchoEnv = createExecutorHarness({ echoEnabled: false });
+  const noEchoCleanup = noEchoEnv.register();
+  const unavailable = noEchoEnv.commands.get("puppetSize.set").handler({ adjustmentCm: -40, lockEnabled: true });
+  assert.equal(unavailable.lockEnabled, true);
+  assert.equal(unavailable.supported, false);
+  assert.equal(unavailable.echoAvailable, false);
+  assert.equal(unavailable.applied, false);
+  assert.equal(unavailable.applicationStatus, "unavailable");
+  assert.match(unavailable.echoReason, /Echo/);
+  assert.equal(noEchoEnv.game.hookCount(), 0);
+  assert.equal(noEchoEnv.game.player.HeightRatio, 0.95);
+  assert.equal(noEchoEnv.game.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
+  noEchoEnv.game.resetCounts();
+  noEchoEnv.game.setEchoEnabled(true);
+  // The next explicit get reconciles the persisted/locked selection once Echo is ready.
+  const reconciled = noEchoEnv.commands.get("puppetSize.get").handler();
+  assert.equal(reconciled.echoAvailable, true);
+  assert.equal(reconciled.applied, true);
+  assert.equal(reconciled.applicationStatus, "applied");
+  assert.equal(noEchoEnv.game.player.HeightRatio, 0.87);
+  assert.equal(noEchoEnv.game.player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高减40cm");
+  assert.equal(noEchoEnv.game.syncCalls(), 1);
+  noEchoCleanup();
 
-  // Missing BC API means the lock command is rejected, not silently ignored.
+  // Late Echo load on an unlocked client: an explicit get arms the receiver
+  // render hook without needing a lock or any appearance write.
+  const lateEnv = createExecutorHarness({ echoEnabled: false });
+  const lateCleanup = lateEnv.register();
+  assert.equal(lateEnv.game.hookCount(), 0);
+  lateEnv.game.setEchoEnabled(true);
+  lateEnv.game.resetCounts();
+  const lateGet = lateEnv.commands.get("puppetSize.get").handler();
+  assert.equal(lateGet.echoAvailable, true);
+  assert.equal(lateGet.hookActive, true);
+  assert.equal(lateEnv.game.hookCount(), 1, "late Echo load gets the receiver hook on get");
+  assert.equal(lateEnv.game.syncCalls(), 0, "arming an unlocked receiver sends nothing");
+  assert.equal(lateEnv.game.player.HeightRatio, 0.95);
+  lateCleanup();
+
+  // Missing BC API rejects lock commands and reports unsupported.
   const missingApi = createExecutorHarness();
   delete missingApi.window.CharacterAppearanceSetHeightModifiers;
   const missingCleanup = missingApi.register();
@@ -1116,76 +1250,78 @@ test("executor fails closed without required dependencies and rolls back failed 
   missingCleanup();
 });
 
-test("executor persists lock state, restores after reload, skips disabled records and cleans up on reset", async () => {
+test("executor rolls back failed applies and persists/restores lock, preview and cleanup", async () => {
   const env = createCoreEnv();
   assert.equal(env.installed.length, 1);
-  assert.equal(env.installed[0].id, "puppet-size");
   assert.equal(env.installed[0].installed, true, JSON.stringify(env.installed[0]));
+  assert.equal(env.game.player.HeightRatio, 0.95, "fresh runtime has native height");
+  assert.equal(env.game.hookCount(), 1, "Echo-capable runtime has one receiver hook");
+  assert.equal(env.game.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
 
   const malformed = await env.send({
     requestId: "req-bad", command: "puppetSize.set", controlId: "puppet-size",
-    controlRevision: 1, operationId: "op-bad",
-    payload: { adjustmentCm: 15, lockEnabled: true }
+    controlRevision: 1, operationId: "op-bad", payload: { adjustmentCm: 15, lockEnabled: false }
   });
-  assert.ok(malformed);
   assert.equal(malformed.status, "error");
   assert.equal(env.game.player.HeightRatio, 0.95);
-  assert.equal(env.game.hookCount(), 0);
 
-  const response = await env.send({
+  const locked = await env.send({
     requestId: "req-lock", command: "puppetSize.set", controlId: "puppet-size",
-    controlRevision: 1, operationId: "op-lock",
-    payload: { adjustmentCm: -40, lockEnabled: true }
+    controlRevision: 1, operationId: "op-lock", payload: { adjustmentCm: -40, lockEnabled: true }
   });
-  assert.ok(response);
-  assert.equal(response.status, "ok", JSON.stringify(response.error));
-  assert.equal(response.result.adjustmentCm, -40);
-  assert.equal(response.result.lockEnabled, true);
-  assert.equal(response.result.targetRatio, 0.75);
-  assert.equal(response.result.effectiveHeightCm, 125);
-  assert.equal(response.result.hookActive, true);
-  assert.equal(env.game.player.HeightRatio, 0.75);
+  assert.equal(locked.status, "ok", JSON.stringify(locked.error));
+  assert.equal(locked.result.adjustmentCm, -40);
+  assert.equal(locked.result.lockEnabled, true);
+  assert.equal(locked.result.targetRatio, 0.87);
+  assert.equal(locked.result.effectiveHeightCm, 149);
+  assert.equal(locked.result.applied, true);
+  assert.equal(locked.result.synchronised, true);
+  assert.equal(env.game.player.HeightRatio, 0.87);
+  assert.equal(env.game.player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高减40cm");
   assert.equal(env.game.hookCount(), 1);
+  assert.equal(env.game.syncCalls(), 1);
+  assert.equal(env.game.itemUpdateCalls().length, 1);
+  assert.equal(env.store.getImposedControl("1", "puppet-size").enabled, true);
   const presenceIndex = env.sent.findIndex(packet => packet.kind === "presence" && packet.metadata && packet.metadata.puppetSize);
   const responseIndex = env.sent.findIndex(packet => packet.kind === "response" && packet.requestId === "req-lock");
-  assert.ok(presenceIndex >= 0, "presence snapshot is announced");
-  assert.ok(responseIndex >= 0 && responseIndex < presenceIndex, "response is sent before presence");
-  assert.equal(env.sent[presenceIndex].metadata.puppetSize.adjustmentCm, -40);
-  assert.equal(env.sent[presenceIndex].metadata.puppetSize.hookActive, true);
-  const record = env.store.getImposedControl("1", "puppet-size");
-  assert.equal(record.enabled, true);
-  assert.equal(record.payload.adjustmentCm, -40);
-  assert.equal(record.payload.lockEnabled, true);
-
+  assert.ok(presenceIndex >= 0 && responseIndex >= 0 && responseIndex < presenceIndex);
   const savedSettings = env.extensionSettings();
   env.stop();
+  assert.equal(env.game.hookCount(), 0, "stopping removes the render hook");
+  assert.equal(env.game.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false,
+    "stopping restores appearance");
 
   const reloaded = createCoreEnv({ initialExtensionSettings: savedSettings });
-  assert.equal(reloaded.game.player.HeightRatio, 0.95, "fresh runtime starts with normal BC height before restore");
-  assert.equal(reloaded.game.hookCount(), 0);
+  assert.equal(reloaded.game.hookCount(), 1);
+  assert.equal(reloaded.game.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
   const restored = await reloaded.puppet.restorePersistedCommands();
   assert.ok(restored.includes("puppet-size"), "enabled lock is restored");
-  assert.equal(reloaded.game.player.HeightRatio, 0.75);
-  assert.equal(reloaded.game.hookCount(), 1, "restore installs exactly one hook");
+  assert.equal(reloaded.game.player.HeightRatio, 0.87);
+  assert.equal(reloaded.game.player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高减40cm");
+  assert.equal(reloaded.game.hookCount(), 1, "restore reuses the one render hook");
   const reopen = await reloaded.send({
     requestId: "req-reopen", command: "puppetSize.get", payload: {}, controlRevision: 1
   });
   assert.equal(reopen.status, "ok");
   assert.equal(reopen.result.adjustmentCm, -40);
-  assert.equal(reopen.result.effectiveHeightCm, 125);
-  assert.equal(reopen.result.hookActive, true);
+  assert.equal(reopen.result.effectiveHeightCm, 149);
+  assert.equal(reopen.result.applied, true);
 
+  const record = reloaded.store.getImposedControl("1", "puppet-size");
   const unlocked = await reloaded.send({
     requestId: "req-unlock", command: "puppetSize.set", controlId: "puppet-size",
     controlRevision: record.revision + 1, operationId: "op-unlock",
-    payload: { adjustmentCm: -40, lockEnabled: false }
+    payload: { adjustmentCm: 30, lockEnabled: false }
   });
   assert.equal(unlocked.status, "ok", JSON.stringify(unlocked.error));
-  assert.equal(unlocked.result.hookActive, false);
-  assert.equal(unlocked.result.effectiveRatio, 0.95);
-  assert.equal(unlocked.result.effectiveHeightCm, 165);
+  assert.equal(unlocked.result.lockEnabled, false);
+  assert.equal(unlocked.result.adjustmentCm, 30);
+  assert.equal(unlocked.result.effectiveHeightCm, 177, "unlocked selection previews 0.95 + 0.06");
+  assert.equal(unlocked.result.applied, false);
+  assert.equal(unlocked.result.appliedHeightCm, 165);
   assert.equal(reloaded.game.player.HeightRatio, 0.95);
-  assert.equal(reloaded.game.hookCount(), 0);
+  assert.equal(reloaded.game.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
+  assert.equal(reloaded.game.hookCount(), 1);
   const unlockedRecord = reloaded.store.getImposedControl("1", "puppet-size");
   assert.equal(unlockedRecord.enabled, false);
   const savedUnlocked = reloaded.extensionSettings();
@@ -1193,29 +1329,55 @@ test("executor persists lock state, restores after reload, skips disabled record
 
   const afterUnlockReload = createCoreEnv({ initialExtensionSettings: savedUnlocked });
   const restoredAfterUnlock = await afterUnlockReload.puppet.restorePersistedCommands();
-  assert.equal(restoredAfterUnlock.includes("puppet-size"), false,
-    "disabled lock is not restored after reload");
-  assert.equal(afterUnlockReload.game.hookCount(), 0);
+  assert.equal(restoredAfterUnlock.includes("puppet-size"), false, "disabled lock is not restored");
+  assert.equal(afterUnlockReload.game.player.HeightRatio, 0.95);
+  assert.equal(afterUnlockReload.game.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
+  const previewRestore = await afterUnlockReload.send({
+    requestId: "req-preview", command: "puppetSize.get", payload: {}, controlRevision: 1
+  });
+  assert.equal(previewRestore.status, "ok");
+  assert.equal(previewRestore.result.adjustmentCm, 30, "unlocked selection is restored as preview");
+  assert.equal(previewRestore.result.lockEnabled, false);
+  assert.equal(previewRestore.result.applied, false);
+  assert.equal(previewRestore.result.effectiveHeightCm, 177);
   assert.equal(afterUnlockReload.game.player.HeightRatio, 0.95);
   afterUnlockReload.stop();
 
-  // Role-swap/reset control path clears the runtime hook and tombstones the record.
+  // Runtime failure rolls back state and appearance.
+  const failEnv = createExecutorHarness();
+  const failCleanup = failEnv.register();
+  failEnv.commands.get("puppetSize.set").handler({ adjustmentCm: -40, lockEnabled: true });
+  assert.equal(failEnv.game.player.HeightRatio, 0.87);
+  failEnv.game.setSyncError(new Error("sync failed"));
+  assert.throws(() => failEnv.commands.get("puppetSize.set").handler({ adjustmentCm: 20, lockEnabled: true }),
+    /previous appearance was restored/);
+  assert.equal(failEnv.commands.get("puppetSize.get").handler().adjustmentCm, -40, "failed apply keeps confirmed target");
+  assert.equal(failEnv.commands.get("puppetSize.get").handler().effectiveHeightCm, 149);
+  assert.equal(failEnv.game.player.HeightRatio, 0.87, "previous visual height is restored");
+  assert.equal(failEnv.game.player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高减40cm");
+  failEnv.game.setSyncError(null);
+  const next = failEnv.commands.get("puppetSize.set").handler({ adjustmentCm: 20, lockEnabled: true });
+  assert.equal(next.adjustmentCm, 20);
+  assert.equal(failEnv.game.player.HeightRatio, 0.99);
+  failCleanup();
+
+  // Role-swap/reset cleanup restores native appearance and tombstones the record.
   const resetEnv = createCoreEnv();
-  const locked = await resetEnv.send({
+  const resetLock = await resetEnv.send({
     requestId: "req-lock-2", command: "puppetSize.set", controlId: "puppet-size",
-    controlRevision: 1, operationId: "op-lock-2",
-    payload: { adjustmentCm: -60, lockEnabled: true }
+    controlRevision: 1, operationId: "op-lock-2", payload: { adjustmentCm: -60, lockEnabled: true }
   });
-  assert.equal(locked.status, "ok");
-  assert.equal(resetEnv.game.player.HeightRatio, 0.65);
-  assert.equal(resetEnv.game.hookCount(), 1);
+  assert.equal(resetLock.status, "ok");
+  assert.equal(resetEnv.game.player.HeightRatio, 0.87, "-60 cm clamps to stock Echo -40 cm");
+  assert.equal(resetEnv.game.player.Appearance.find(item => item.Asset.Group.Name === ECHO_GROUP).Asset.Name, "身高减40cm");
   const didReset = await resetEnv.puppet.resetControlsForRoleSwap({
     previousPuppeteerId: "1", transactionId: "tx-size-reset", reason: "test-reset"
   });
   assert.equal(didReset.ok, true, JSON.stringify(didReset));
-  assert.ok(didReset.reset.includes("puppet-size"), "role-swap reset includes puppet-size");
-  assert.equal(resetEnv.game.player.HeightRatio, 0.95, "reset restores normal BC height");
-  assert.equal(resetEnv.game.hookCount(), 0, "reset removes the height hook");
+  assert.ok(didReset.reset.includes("puppet-size"));
+  assert.equal(resetEnv.game.player.HeightRatio, 0.95);
+  assert.equal(resetEnv.game.player.Appearance.some(item => item.Asset.Group.Name === ECHO_GROUP), false);
+  assert.equal(resetEnv.game.hookCount(), 1, "receiver hook remains while runtime lives");
   const tombstone = resetEnv.store.getImposedControl("1", "puppet-size");
   assert.equal(tombstone.enabled, false);
   assert.equal(tombstone.status, "disabled");
@@ -1225,11 +1387,11 @@ test("executor persists lock state, restores after reload, skips disabled record
   assert.equal(afterReset.status, "ok");
   assert.equal(afterReset.result.adjustmentCm, 0);
   assert.equal(afterReset.result.lockEnabled, false);
-  assert.equal(afterReset.result.hookActive, false);
+  assert.equal(afterReset.result.applied, false);
   resetEnv.stop();
 });
 
-test("Control-State, catalogue, Activity-Log, Active model, actions and sync recognise puppet-size", () => {
+test("Control-State, catalogue, Activity-Log and Active features recognise puppet-size", () => {
   const window = { console: silentConsole };
   window.window = window;
   const context = vm.createContext({
@@ -1244,111 +1406,84 @@ test("Control-State, catalogue, Activity-Log, Active model, actions and sync rec
   }
   const catalogue = window.PuppetClientControlCatalogue;
   const entry = catalogue.at(-1);
-  assert.deepEqual(plain(entry), {
-    id: "puppet-size",
-    title: "Puppet Size",
-    description: "Adjust the Puppet's visual size independently of their normal height.",
-    keywords: ["size", "height", "tall", "short", "shrink", "grow", "scale", "visual", "appearance", "lock", "height lock"]
-  });
-  assert.equal(entry.id, "puppet-size", "Puppet Size is a separate catalogue entry");
-  assert.equal(catalogue.some(item => item.id === "puppet-size"), true);
-  assert.equal(catalogue.findIndex(item => item.id === "puppet-size") > catalogue.findIndex(item => item.id === "position-controller"), true,
-    "it is independent of Position Controller");
-
+  assert.equal(entry.id, "puppet-size");
+  assert.equal(entry.title, "Puppet Size");
   const Controls = window.PuppetClientControls;
   for (const action of ["set", "clear", "get"]) {
     const spec = Controls.classifyCommand("puppetSize." + action);
-    assert.ok(spec, "classifies puppetSize." + action);
     assert.equal(spec.controlId, "puppet-size");
     assert.equal(spec.action, action);
     assert.equal(spec.persistent, action !== "get");
-    assert.equal(Controls.commandForControl("puppet-size", action), "puppetSize." + action);
-    assert.equal(Controls.commandForControl("puppetSize", action), "puppetSize." + action);
   }
-  assert.equal(Controls.classifyCommand("puppet-size.set").controlId, "puppet-size");
   assert.equal(Controls.effectiveEnabled("puppet-size", { adjustmentCm: -40, lockEnabled: true }, "set"), true);
-  assert.equal(Controls.effectiveEnabled("puppet-size", { adjustmentCm: 0, lockEnabled: true }, "set"), true,
-    "lock state alone is active");
+  assert.equal(Controls.effectiveEnabled("puppet-size", { adjustmentCm: 0, lockEnabled: true }, "set"), true);
   assert.equal(Controls.effectiveEnabled("puppet-size", { adjustmentCm: -40, lockEnabled: false }, "set"), false);
-  assert.equal(Controls.effectiveEnabled("puppet-size", { adjustmentCm: -40, lockEnabled: true }, "clear"), false);
   assert.equal(window.PuppetClientActivityLog.controlLabel("puppetSize.set"), "Puppet Size");
-  assert.equal(window.PuppetClientActivityLog.controlLabel("puppet-size.clear"), "Puppet Size");
-  assert.ok(requireSource("Core/Puppet-Core.js").includes('controlId === "puppet-size"'),
-    "Puppet-Core fallback recognises puppet-size");
-
   const Active = window.PuppetClientActiveModel;
   const peer = { id: "2", label: "Puppet", bonded: true, metadata: {} };
-  const snap = (state, extras = {}) => ({ peer, record: null, state, confirmedState: null, draft: null, ...extras });
+  const snap = state => ({ peer, record: null, state, confirmedState: null, draft: null });
   assert.equal(Active.isActive("puppet-size", snap({ adjustmentCm: -40, lockEnabled: true })), true);
   assert.equal(Active.isActive("puppet-size", snap({ adjustmentCm: -40, lockEnabled: false })), false);
-  assert.equal(Active.isActive("puppet-size", snap(null, {
-    peer: { ...peer, metadata: { puppetSize: { lockEnabled: true, adjustmentCm: -40 } } }
-  })), true, "live presence metadata marks the row active");
-
-  const actions = window.PuppetClientActiveActions;
-  const plan = actions.planDisable("puppet-size", snap({ adjustmentCm: -40, lockEnabled: true }));
-  assert.ok(plan, "Active workspace exposes a quick-off plan");
+  assert.equal(Active.isActive("puppet-size", {
+    peer: { ...peer, metadata: { puppetSize: { lockEnabled: true, adjustmentCm: -40 } } },
+    record: null, state: null, confirmedState: null, draft: null
+  }), true);
+  const plan = window.PuppetClientActiveActions.planDisable("puppet-size", snap({ adjustmentCm: -40, lockEnabled: true }));
   assert.equal(plan.command, "puppetSize.set");
   assert.deepEqual(plain(plan.payload), { adjustmentCm: 0, lockEnabled: false });
-  assert.equal(plan.settingKey, "state");
-  assert.deepEqual(plain(plan.settingValue), { adjustmentCm: 0, lockEnabled: false });
-  assert.deepEqual(plain(plan.publishState), { adjustmentCm: 0, lockEnabled: false });
-
-  const syncSource = requireSource("Features/Active-Sync.js");
-  assert.ok(syncSource.includes("puppetSize"), "Active sync observes puppetSize metadata/responses");
-  const modelSource = requireSource("Features/Active-Model.js");
-  assert.ok(modelSource.includes('case "puppet-size"'), "Active model handles puppet-size explicitly");
 });
 
-test("runtime stays event-driven and lightweight with no polling, loops or global replacement", () => {
-  const sharedSource = requireSource(FILES.shared);
-  const bcSource = requireSource(FILES.bc);
-  const executorSource = requireSource(FILES.executor);
-  const controlSource = requireSource(FILES.control);
+test("runtime is event-driven and lightweight with no polling, loops or unsafe overrides", () => {
   const runtimeSources = [
-    [FILES.shared, sharedSource],
-    [FILES.bc, bcSource],
-    [FILES.executor, executorSource]
+    [FILES.shared, requireSource(FILES.shared)],
+    [FILES.bc, requireSource(FILES.bc)],
+    [FILES.executor, requireSource(FILES.executor)]
   ];
   for (const [file, source] of runtimeSources) {
-    assert.equal(/\bsetInterval\s*\(/.test(source), false, file + " must not poll with setInterval");
+    assert.equal(/\bsetInterval\s*\(/.test(source), false, file + " must not poll");
     assert.equal(/\bsetTimeout\s*\(/.test(source), false, file + " must not schedule timers");
-    assert.equal(/\brequestAnimationFrame\s*\(/.test(source), false, file + " must not use rAF loops");
+    assert.equal(/\brequestAnimationFrame\s*\(/.test(source), false, file + " must not use rAF");
     assert.equal(/\bMutationObserver\b/.test(source), false, file + " must not observe the DOM");
     assert.equal(/\baddEventListener\s*\(/.test(source), false, file + " must not attach DOM listeners");
-    assert.equal(/\bServerSend\s*\(/.test(source), false, file + " must not send extra network packets");
+    assert.equal(/\bServerSend\s*\(/.test(source), false, file + " must not send raw packets");
     assert.equal(/\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b/.test(source), false, file + " must not open network requests");
     assert.equal(/\brequire\s*\(/.test(source), false, file + " introduces no dependencies");
     assert.equal(/\.HeightModifier\s*=(?!=)/.test(source), false, file + " must not change HeightModifier");
     assert.equal(/\.HeightRatioProportion\s*=(?!=)/.test(source), false, file + " must not change HeightRatioProportion");
-    assert.equal(/\bCharacterAppearanceSetHeightModifiers\s*=(?!=)/.test(source), false, file + " must not overwrite the BC function");
-    assert.equal(/\bCharacterRefresh\s*=(?!=)/.test(source), false, file + " must not overwrite CharacterRefresh");
+    assert.equal(/\bCharacterAppearanceSetHeightModifiers\s*=(?!=)/.test(source), false, file + " must not replace BC functions");
+    assert.equal(/\bCharacterRefresh\s*=(?!=)/.test(source), false, file + " must not replace CharacterRefresh");
     assert.equal(/hookFunction\(\s*["']CharacterAppearanceGetCurrentValue["']/.test(source), false,
-      file + " must not use the outdated Echo height hook");
+      file + " must not reuse Echo's dead CharacterAppearanceGetCurrentValue hook");
   }
-  assert.ok(bcSource.includes('"CharacterAppearanceSetHeightModifiers"'),
-    "BC helper hooks the current CharacterAppearanceSetHeightModifiers function");
-  assert.match(bcSource, /HOOK_PRIORITY\s*=\s*1000\b/, "height hook priority is 1000");
+  const bcSource = requireSource(FILES.bc);
+  assert.ok(bcSource.includes('"CharacterAppearanceSetHeightModifiers"'), "hooks the current BC appearance function");
+  assert.match(bcSource, /HOOK_PRIORITY\s*=\s*1000\b/);
+  assert.ok(bcSource.includes('"额外身高_Luzi"') || bcSource.includes("ECHO_GROUP"));
+  const controlSource = requireSource(FILES.control);
   assert.equal(/\bsetInterval\s*\(|\brequestAnimationFrame\s*\(|\bMutationObserver\b/.test(controlSource), false,
-    "UI must not use polling, animation loops or observers");
-  assert.equal(/\.HeightModifier\s*=/.test(controlSource), false);
-  assert.equal(/\binnerHTML\b/.test(controlSource), false, "UI must not use innerHTML");
-  assert.equal(/\b(?:eval|new Function)\s*\(/.test(controlSource), false, "UI must not evaluate strings");
+    "UI must not poll, loop or observe");
+  assert.equal(/\binnerHTML\b|\b(?:eval|new Function)\s*\(/.test(controlSource), false,
+    "UI must not inject HTML or evaluate strings");
 
-  // Runtime work is bounded by actual state changes.
+  // Idle work and bounded update counts.
   const env = createBCEnv();
   const bc = env.bcFactory.create();
+  bc.apply({ adjustmentCm: -40, lockEnabled: true });
+  env.game.resetCounts();
   for (let i = 0; i < 5; i += 1) bc.apply({ adjustmentCm: -40, lockEnabled: true });
-  assert.equal(env.game.refreshCalls().length, 1, "five identical applies cause one refresh");
-  assert.equal(env.game.hookCount(), 1, "no duplicate hooks accumulate");
+  assert.equal(env.game.refreshCalls().length, 0, "identical applies cause no work");
+  assert.equal(env.game.syncCalls(), 0);
+  assert.equal(env.game.writeCalls().length, 0);
+  assert.equal(env.game.hookCount(), 1);
   for (let i = 0; i < 20; i += 1) env.window.CharacterRefresh(env.game.player, false, false);
-  assert.equal(env.game.hookCount(), 1, "repeated natural BC refreshes do not reinstall hooks");
-  assert.equal(env.game.refreshCalls().length, 21, "only the initial apply and natural refreshes ran");
-  assert.equal(env.game.player.HeightRatio, 0.75, "lock remains enforced on every refresh");
+  assert.equal(env.game.hookCount(), 1, "natural refreshes never add hooks");
+  assert.equal(env.game.player.HeightRatio, 0.87);
+  for (let i = 0; i < 20; i += 1) env.window.CharacterRefresh(env.game.other, false, false);
+  assert.equal(env.game.other.HeightRatio, 0.98, "unrelated characters are untouched");
   bc.clear();
-  assert.equal(env.game.hookCount(), 0, "no hook remains while idle");
+  assert.equal(env.game.player.HeightRatio, 0.95);
   env.game.resetCounts();
   for (let i = 0; i < 10; i += 1) env.window.CharacterRefresh(env.game.player, false, false);
-  assert.equal(env.game.hookCount(), 0, "no hook is installed after unlock");
-  assert.equal(env.game.player.HeightRatio, 0.95, "native appearance stays restored");
+  assert.equal(env.game.player.HeightRatio, 0.95, "unlocked character stays at native height");
+  assert.equal(env.game.syncCalls(), 0, "natural refreshes never send Puppet Size updates");
 });

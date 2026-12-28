@@ -1,9 +1,10 @@
 /* Puppet Client Puppet Size executor.
- * Registers the puppetSize.set / clear / get commands, applies the visual
- * size override through the Bondage Club helper and publishes the current
- * native/effective size snapshot to the controller. Persistence and restore
- * use the generic Puppet-Core control records; no extra network messages,
- * timers or polling are created here.
+ * Registers the puppetSize.set / clear / get commands, applies the size state
+ * through the Bondage Club adapter and publishes one canonical snapshot with
+ * native baseline, requested adjustment, preview effective size, applied
+ * appearance state and Echo availability. Persistence uses the generic
+ * Puppet-Core imposed control record; no extra network messages, timers or
+ * polling are created here.
  */
 (() => {
   "use strict";
@@ -22,6 +23,7 @@
       typeof SHARED.normalise !== "function" ||
       typeof SHARED.nativeFromAsset !== "function" ||
       typeof SHARED.computeSize !== "function" ||
+      typeof SHARED.heightFromRatio !== "function" ||
       !SHARED.COMMANDS) {
     console.error("[Puppet Client Puppet Size] Shared model is unavailable.");
     return;
@@ -55,18 +57,66 @@
 
       let closed = false;
       let state = SHARED.defaults();
+      let lastAppliedState = SHARED.defaults();
+      let pending = false;
+      let lastApplicationError = null;
       let removePresence = null;
       const unregisterCommands = [];
 
+      function finiteNumber(value, fallback) {
+        return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+      }
+
+      function clamp(value, min, max) {
+        return Math.max(min, Math.min(max, value));
+      }
+
+      function sameState(a, b) {
+        const left = SHARED.sanitise(a);
+        const right = SHARED.sanitise(b);
+        return left.adjustmentCm === right.adjustmentCm && left.lockEnabled === right.lockEnabled;
+      }
+
+      // One canonical snapshot. `effective*` is the truthful clamped preview
+      // from the current native baseline plus the selected adjustment;
+      // `applied*` describes what BC is actually rendering right now.
       function snapshot() {
-        const bc = controller.snapshot();
+        const bc = typeof controller.snapshot === "function" ? controller.snapshot() : {};
         const native = SHARED.nativeFromAsset(bc.nativeHeightAsset, bc.nativeHeightRatio);
         const size = SHARED.computeSize(state, {
           ratio: bc.nativeHeightRatio,
           cm: native.cm,
-          forceFullHeight: bc.forceFullHeight,
+          forceFullHeight: bc.forceFullHeight === true,
           baseRatio: bc.baseRatio
         });
+        const bcSupported = bc.supported === true;
+        const echoAvailable = bc.echoAvailable === true;
+        const echoReason = typeof bc.echoReason === "string" && bc.echoReason.trim()
+          ? bc.echoReason.trim().slice(0, 240) : null;
+        const echoMode = typeof bc.echoMode === "string" && bc.echoMode.trim()
+          ? bc.echoMode.trim().slice(0, 64) : null;
+        const supported = bcSupported && echoAvailable;
+        const hookActive = bc.hookActive === true;
+
+        const fallbackAppliedRatio = size.baseRatio;
+        const appliedRatio = (() => {
+          const value = finiteNumber(bc.appliedRatio, null);
+          return value === null ? fallbackAppliedRatio : Math.round(value * 1000000) / 1000000;
+        })();
+        const rawAppliedAdjustment = finiteNumber(bc.appliedAdjustmentCm, null);
+        const appliedAdjustmentCm = rawAppliedAdjustment === null
+          ? 0
+          : clamp(Math.round(rawAppliedAdjustment), SHARED.MIN_ECHO_CM, SHARED.MAX_ECHO_CM);
+        const appliedHeightCm = SHARED.heightFromRatio(appliedRatio);
+        const applied = bc.applied === true;
+        const synchronised = applied && bc.synchronised === true;
+
+        let applicationStatus = "idle";
+        if (pending) applicationStatus = "pending";
+        else if (state.lockEnabled && !supported) applicationStatus = "unavailable";
+        else if (lastApplicationError) applicationStatus = "error";
+        else if (state.lockEnabled) applicationStatus = applied ? "applied" : "pending";
+
         return {
           adjustmentCm: state.adjustmentCm,
           lockEnabled: state.lockEnabled,
@@ -74,37 +124,108 @@
           nativeHeightRatio: native.ratio,
           nativeHeightAsset: native.assetName,
           nativeHeightExact: native.exact,
-          forceFullHeight: bc.forceFullHeight,
+          forceFullHeight: bc.forceFullHeight === true,
           baseRatio: size.baseRatio,
           targetRatio: size.targetRatio,
           effectiveRatio: size.effectiveRatio,
           effectiveAdjustmentCm: size.effectiveAdjustmentCm,
           effectiveHeightCm: size.effectiveHeightCm,
           effectiveScale: size.effectiveScale,
+          representableAdjustmentCm: size.representableAdjustmentCm,
+          echoClamped: size.echoClamped,
           clamped: size.clamped,
           clampedAtMax: size.clampedAtMax,
           clampedAtMin: size.clampedAtMin,
-          hookActive: bc.hookActive === true,
-          supported: bc.supported === true
+          hookActive,
+          supported,
+          applied,
+          appliedRatio,
+          appliedAdjustmentCm,
+          appliedHeightCm,
+          pending,
+          applicationStatus,
+          echoAvailable,
+          echoReason,
+          echoMode,
+          synchronised,
+          lastApplicationError
         };
       }
 
       // Apply a state atomically: if the Bondage Club helper rejects it, roll
       // the previous runtime state back before rethrowing so commands fail
-      // closed without leaving a partially applied size override.
-      function applyState(next) {
+      // closed without leaving a partially applied size override. Identical
+      // confirmed state is a no-op (no refresh, no hook churn).
+      function applyState(next, options) {
+        const candidate = SHARED.normalise(next);
+        if (!candidate) throw new TypeError("Puppet Size settings are invalid.");
+        const force = !!(options && options.force === true);
+        if (!force && sameState(state, candidate) && sameState(lastAppliedState, candidate)) {
+          const existing = snapshot();
+          if (!candidate.lockEnabled || existing.applied === true || existing.echoAvailable !== true) {
+            lastApplicationError = null;
+            return existing;
+          }
+        }
         const previous = state;
+        pending = true;
         try {
-          controller.apply(next);
+          controller.apply(candidate);
+          state = candidate;
+          lastAppliedState = candidate;
+          lastApplicationError = null;
         } catch (error) {
+          lastApplicationError = String(error && error.message ? error.message : error).slice(0, 240);
           try {
             controller.apply(previous);
+            lastAppliedState = previous;
           } catch (rollbackError) {
             console.error("[Puppet Client Puppet Size] Rollback failed:", rollbackError);
           }
           throw error;
+        } finally {
+          pending = false;
         }
-        state = next;
+        return snapshot();
+      }
+
+      // The generic restore path replays enabled lock records only. For an
+      // unlocked record, restore the selected adjustment (lock stays OFF and
+      // no appearance is applied) from the same persisted control record after
+      // verifying current tether ownership. Native height is always read fresh.
+      function loadPersistedSelection() {
+        try {
+          const store = ROOT.PuppetClientAccountStore;
+          const Controls = ROOT.PuppetClientControls;
+          if (!store || typeof store.getImposedControls !== "function") return;
+          if (!Controls || typeof Controls.imposedRelationshipFor !== "function") return;
+          const all = store.getImposedControls();
+          if (!all || typeof all !== "object") return;
+          const own = store.memberNumber == null ? "" : String(store.memberNumber);
+          let best = null;
+          for (const [puppeteerId, records] of Object.entries(all)) {
+            if (!records || typeof records !== "object") continue;
+            for (const record of Object.values(records)) {
+              if (!record || record.controlId !== SHARED.CONTROL_ID) continue;
+              if (record.enabled === true || record.status === "failed") continue;
+              const relation = Controls.imposedRelationshipFor(store, puppeteerId, own);
+              if (!relation || relation.ok !== true ||
+                  relation.relationshipId !== record.relationshipId ||
+                  String(record.puppetAccountId) !== own ||
+                  String(record.puppeteerAccountId) !== String(puppeteerId)) continue;
+              const persisted = SHARED.normalise(record.payload);
+              if (!persisted || persisted.lockEnabled) continue;
+              const updatedAt = finiteNumber(Number(record.updatedAt), 0);
+              if (!best || updatedAt > best.updatedAt) {
+                best = { state: persisted, updatedAt };
+              }
+            }
+          }
+          if (best && !sameState(state, best.state)) state = best.state;
+        } catch (error) {
+          // Optional preview restoration is best effort; lock restore stays
+          // with the generic verified path.
+        }
       }
 
       function unregisterAll() {
@@ -133,6 +254,9 @@
           console.error("[Puppet Client Puppet Size] Controller cleanup failed:", error);
         }
         state = SHARED.defaults();
+        lastAppliedState = SHARED.defaults();
+        pending = false;
+        lastApplicationError = null;
       }
 
       try {
@@ -150,7 +274,7 @@
 
         unregisterCommands.push(Puppet.registerCommand(SHARED.COMMANDS.clear, () => {
           if (closed) throw new Error("Puppet Size is unavailable.");
-          applyState(SHARED.defaults());
+          applyState(SHARED.defaults(), { force: true });
           return snapshot();
         }, {
           controlId: SHARED.CONTROL_ID,
@@ -159,6 +283,25 @@
 
         unregisterCommands.push(Puppet.registerCommand(SHARED.COMMANDS.get, () => {
           if (closed) throw new Error("Puppet Size is unavailable.");
+          // Lazy, event-driven reconciliation: if Echo was still loading at
+          // startup, the next explicit get (for example when the panel opens)
+          // arms the receiver hook and applies a locked selection once. No
+          // polling; an unlocked receiver also gets its render hook here.
+          try {
+            const before = controller.snapshot();
+            if (before && before.echoAvailable === true) {
+              const needsLocked = state.lockEnabled === true &&
+                (before.applied !== true || before.hookActive !== true);
+              const needsHook = before.hookActive !== true;
+              if (needsLocked || needsHook) {
+                controller.apply(state);
+                lastAppliedState = state;
+                lastApplicationError = null;
+              }
+            }
+          } catch (error) {
+            lastApplicationError = String(error && error.message ? error.message : error).slice(0, 240);
+          }
           return snapshot();
         }, {
           controlId: SHARED.CONTROL_ID,
@@ -172,7 +315,8 @@
 
         // Fresh runtimes start inactive; sync the helper to defaults so no
         // hook or override can survive from an earlier lifecycle.
-        applyState(SHARED.defaults());
+        applyState(SHARED.defaults(), { force: true });
+        loadPersistedSelection();
       } catch (error) {
         cleanup();
         throw error;

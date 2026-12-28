@@ -1,9 +1,10 @@
 /* Puppet Client Puppet Size control workspace.
- * Lets the controller adjust the selected Puppet's visual size independently
- * of their normal Bondage Club height. The requested adjustment and lock state
- * are stored through the generic control-state path and enforced locally by
- * the Puppet executor; this module only renders state, sends commands and
- * reconciles confirmed responses, presence and pinned mini-control edits.
+ * Compact controller for the selected Puppet's visual size. The workspace keeps
+ * one authoritative selected state, separates immediate UI intent from the
+ * coalesced command that is sent to the Puppet, and never infers lock state
+ * from the slider value. Lock, reset, persistence, presence and mini-control
+ * sync use the generic control-state path. Only this file owns the workspace
+ * and pinned mini definition; the Puppet executor enforces the result.
  */
 (() => {
   "use strict";
@@ -18,7 +19,7 @@
   const SHARED = ROOT.PuppetClientPuppetSizeShared;
   const UI = ROOT.PuppetClientVisualEffectsUI;
   const requiredShared = [
-    "defaults", "sanitise", "normalise", "clone", "withAdjustment", "withLock",
+    "defaults", "sanitise", "normalise", "clone",
     "computeSize", "sanitiseSnapshot", "formatAdjustment", "formatHeight", "formatScale"
   ];
   if (!SHARED || requiredShared.some(name => typeof SHARED[name] !== "function")) {
@@ -26,9 +27,8 @@
     return;
   }
   if (!UI || typeof UI.make !== "function" || typeof UI.card !== "function" ||
-      typeof UI.toggle !== "function" || typeof UI.slider !== "function" ||
-      typeof UI.button !== "function" || typeof UI.status !== "function" ||
-      typeof UI.info !== "function" || typeof UI.createStyleNode !== "function") {
+      typeof UI.toggle !== "function" || typeof UI.button !== "function" ||
+      typeof UI.status !== "function" || typeof UI.createStyleNode !== "function") {
     console.error("[Puppet Client Puppet Size] Visual UI helpers are unavailable.");
     return;
   }
@@ -54,8 +54,18 @@
   const SNAPSHOT_KEYS = [
     "nativeHeightRatio", "nativeHeightAsset", "nativeHeightCm", "nativeHeightExact",
     "targetRatio", "effectiveRatio", "effectiveHeightCm", "effectiveScale",
-    "forceFullHeight", "hookActive", "supported", "clamped"
+    "forceFullHeight", "hookActive", "supported", "clamped", "echoAvailable",
+    "applicationStatus"
   ];
+  const OPTIONAL_SNAPSHOT_KEYS = [
+    "echoAvailable", "echoSupported", "echoCompatible", "echoReason", "echoMode",
+    "available", "availability", "availabilityMessage", "echoMessage", "echoVersion",
+    "applied", "appliedAdjustmentCm", "appliedHeightCm", "applicationStatus",
+    "lastApplicationError", "synchronised", "pending", "syncStatus", "provider"
+  ];
+  const KEYBOARD_KEYS = new Set([
+    "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"
+  ]);
 
   function isPlainObject(value) {
     return !!value && typeof value === "object" && !Array.isArray(value);
@@ -72,7 +82,45 @@
     for (const key of SNAPSHOT_KEYS) {
       if (Object.prototype.hasOwnProperty.call(value, key)) return true;
     }
+    if (Array.isArray(value.echoFeatures) || Array.isArray(value.capabilities)) return true;
     return false;
+  }
+
+  function readSnapshot(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const snap = SHARED.sanitiseSnapshot(raw);
+    if (!snap) return null;
+    for (const key of OPTIONAL_SNAPSHOT_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(raw, key)) snap[key] = raw[key];
+    }
+    if (Array.isArray(raw.echoFeatures)) snap.echoFeatures = raw.echoFeatures.slice();
+    if (Array.isArray(raw.capabilities)) snap.capabilities = raw.capabilities.slice();
+    return snap;
+  }
+
+  function snapshotAvailability(snap) {
+    if (!snap || typeof snap !== "object") return { unavailable: false, message: "" };
+    const message = typeof snap.availabilityMessage === "string" && snap.availabilityMessage.trim()
+      ? snap.availabilityMessage.trim()
+      : (typeof snap.echoReason === "string" && snap.echoReason.trim()
+        ? snap.echoReason.trim()
+        : (typeof snap.echoMessage === "string" && snap.echoMessage.trim() ? snap.echoMessage.trim() : ""));
+    if (snap.echoAvailable === false || snap.echoSupported === false ||
+        snap.echoCompatible === false || snap.available === false ||
+        snap.availability === "unavailable" || snap.availability === "incompatible" ||
+        snap.applicationStatus === "unavailable") {
+      return {
+        unavailable: true,
+        message: message || "Echo Clothing Ext is unavailable on the Puppet."
+      };
+    }
+    if (snap.supported === false) {
+      return {
+        unavailable: true,
+        message: message || "Puppet Size is unavailable on the Puppet."
+      };
+    }
+    return { unavailable: false, message: "" };
   }
 
   function setAttr(node, name, value) {
@@ -162,16 +210,11 @@
         return SHARED.sanitise(state);
       },
       apply(api, nextState) {
-        const candidate = SHARED.normalise(nextState);
-        if (!candidate) throw new Error("Puppet Size settings are invalid.");
-        const current = miniCurrentState(api);
-        const adjustmentChanged = candidate.adjustmentCm !== current.adjustmentCm;
-        const lockEnabled = adjustmentChanged
-          ? candidate.adjustmentCm !== 0
-          : candidate.lockEnabled;
-        const payload = SHARED.normalise({ adjustmentCm: candidate.adjustmentCm, lockEnabled });
+        // The slider and the lock are independent in the mini too: the
+        // incoming payload is authoritative and never derives lock from zero.
+        const payload = SHARED.normalise(nextState);
         if (!payload) throw new Error("Puppet Size settings are invalid.");
-        const currentNormal = SHARED.normalise(current);
+        const currentNormal = SHARED.normalise(miniCurrentState(api));
         if (currentNormal && JSON.stringify(payload) === JSON.stringify(currentNormal)) {
           return SHARED.clone(payload);
         }
@@ -217,10 +260,12 @@
       let getRequestPeer = null;
       let getRequestedFor = null;
       let debounceHandle = null;
+      let unavailableReason = "";
+      let dragState = null;
       let destroyed = false;
 
-      const tracks = [];
-      const buttons = [];
+      const sliderListeners = [];
+      const globalListeners = [];
 
       const root = UI.make("div", "pc-feature ve-feature pc-puppet-size");
       if (!root) return () => {};
@@ -232,230 +277,164 @@
       const localStyle = UI.make("style");
       if (localStyle) {
         localStyle.textContent = `
-          .pc-puppet-size{display:grid;gap:12px;min-width:0;color:var(--pc-text)}
-          .pc-puppet-size .ps-target{margin:0;font-size:11.5px;line-height:1.45;color:var(--pc-text-2);overflow-wrap:anywhere}
-          .pc-puppet-size .ps-hero{position:relative;overflow:hidden;background:radial-gradient(120% 140% at 0% 0%,rgba(var(--pc-accent-rgb),.16),transparent 58%),radial-gradient(90% 120% at 100% 0%,rgba(var(--pc-soft-rgb),.04),transparent 56%),linear-gradient(180deg,var(--pc-surface-2),var(--pc-surface-1));border-color:var(--pc-border-accent);box-shadow:inset 0 1px 0 var(--pc-highlight-strong),var(--pc-shadow-card)}
-          .pc-puppet-size .ps-hero::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:0 3px 3px 0;background:linear-gradient(180deg,var(--pc-accent-text),var(--pc-accent));pointer-events:none}
-          .pc-puppet-size .ps-hero-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;min-width:0}
-          .pc-puppet-size .ps-hero-copy{display:grid;gap:3px;min-width:0}
-          .pc-puppet-size .ps-kicker{font-size:10px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;line-height:1.3;color:var(--pc-accent-text)}
-          .pc-puppet-size .ps-title{margin:0}
-          .pc-puppet-size .ps-state-pill{flex:0 0 auto;margin-top:1px;min-width:64px;justify-content:center;letter-spacing:.02em}
-          .pc-puppet-size .ps-value-row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;min-width:0;padding:1px 0}
-          .pc-puppet-size .ps-value{font-size:clamp(32px,6vw,42px);font-weight:800;line-height:1;letter-spacing:-.03em;color:var(--pc-accent-soft);font-variant-numeric:tabular-nums;text-shadow:0 1px 0 rgba(var(--pc-ink-rgb),.35),0 0 22px rgba(var(--pc-accent-rgb),.24);overflow-wrap:anywhere}
-          .pc-puppet-size .ps-value-caption{font-size:10.5px;font-weight:700;letter-spacing:.085em;text-transform:uppercase;color:var(--pc-text-3);line-height:1.3}
-          .pc-puppet-size .ps-slider{gap:7px}
-          .pc-puppet-size .ps-slider .ve-field-label{font-size:11.5px;font-weight:700;color:var(--pc-text-2)}
-          .pc-puppet-size .ps-slider .ve-number{width:72px;flex-basis:72px;font-weight:700}
-          .pc-puppet-size .ps-slider input[type="range"]{cursor:pointer}
-          .pc-puppet-size .ps-slider input[type="range"]:disabled{cursor:not-allowed}
-          .pc-puppet-size .ps-scale-labels{display:flex;justify-content:space-between;gap:8px;min-width:0;margin-top:-2px;padding:0 1px;font-size:10px;font-weight:600;line-height:1.3;color:var(--pc-text-3);font-variant-numeric:tabular-nums}
-          .pc-puppet-size .ps-stepper{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
-          .pc-puppet-size .ps-stepper .pc-button{width:100%;min-height:32px;font-variant-numeric:tabular-nums}
-          .pc-puppet-size .ps-lock-wrap{display:grid;gap:7px;min-width:0;padding:10px 12px 11px;border:1px solid var(--pc-border);border-radius:var(--pc-radius-md);background:var(--pc-card-bg);box-shadow:inset 3px 0 0 var(--pc-border-strong),inset 0 1px 0 var(--pc-highlight),var(--pc-shadow-card);transition:border-color var(--pc-ease),box-shadow var(--pc-ease),background var(--pc-ease)}
-          .pc-puppet-size .ps-lock-wrap:has(.pc-toggle:checked){border-color:var(--pc-border-accent);background:radial-gradient(120% 160% at 0% 0%,rgba(var(--pc-accent-rgb),.16),transparent 60%),var(--pc-card-bg);box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight-strong),var(--pc-shadow-card)}
-          .pc-puppet-size .ps-lock-wrap .ve-toggle-row{padding:0;border:none;background:transparent;box-shadow:none;min-height:0}
-          .pc-puppet-size .ps-lock-wrap .ve-toggle-row:hover,.pc-puppet-size .ps-lock-wrap .ve-toggle-row:has(input:checked),.pc-puppet-size .ps-lock-wrap .ve-toggle-row:has(input:checked):hover{padding:0;border-color:transparent;background:transparent;box-shadow:none}
-          .pc-puppet-size .ps-lock-wrap:has(.pc-toggle:checked) .ve-toggle-title{color:var(--pc-accent-soft)}
-          .pc-puppet-size .ps-lock-note{margin:0;padding-left:8px;border-left:2px solid var(--pc-border-strong);font-size:11px;line-height:1.45;color:var(--pc-text-3);overflow-wrap:anywhere;transition:border-color var(--pc-ease),color var(--pc-ease)}
-          .pc-puppet-size .ps-lock-wrap:has(.pc-toggle:checked) .ps-lock-note{border-left-color:var(--pc-accent);color:var(--pc-text-2)}
-          .pc-puppet-size .ps-fact-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-width:0}
-          .pc-puppet-size .ps-fact{display:grid;gap:4px;align-content:start;min-width:0;padding:10px 11px;border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);background:linear-gradient(180deg,var(--pc-surface-1),var(--pc-well));box-shadow:inset 0 1px 0 var(--pc-highlight),inset 0 -1px 0 rgba(var(--pc-ink-rgb),.16)}
-          .pc-puppet-size .ps-fact--effective{border-color:var(--pc-border-accent);background:radial-gradient(130% 140% at 0% 0%,rgba(var(--pc-accent-rgb),.12),transparent 62%),linear-gradient(180deg,var(--pc-surface-2),var(--pc-surface-1))}
-          .pc-puppet-size .ps-fact--effective.ps-fact--active{border-color:var(--pc-accent-hover);box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight-strong)}
-          .pc-puppet-size .ps-fact-label{font-size:9.5px;font-weight:700;letter-spacing:.085em;text-transform:uppercase;line-height:1.3;color:var(--pc-text-3)}
-          .pc-puppet-size .ps-fact-value{font-size:15px;font-weight:700;letter-spacing:-.01em;line-height:1.25;color:var(--pc-text);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-          .pc-puppet-size .ps-fact--effective .ps-fact-value{color:var(--pc-accent-soft)}
-          .pc-puppet-size .ps-fact-detail{margin:0;font-size:10.5px;line-height:1.4;color:var(--pc-text-3);overflow-wrap:anywhere}
-          .pc-puppet-size .ps-baseline,.pc-puppet-size .ps-limit{margin:0;padding:8px 10px;border:1px solid var(--pc-border-accent);border-radius:var(--pc-radius-sm);background:radial-gradient(120% 150% at 0% 0%,rgba(var(--pc-accent-rgb),.10),transparent 62%),var(--pc-well-bg);color:var(--pc-text-2);font-size:11px;line-height:1.45;overflow-wrap:anywhere}
-          .pc-puppet-size .ps-baseline{border-color:var(--pc-border);background:var(--pc-well-bg)}
+          .pc-puppet-size{display:grid;gap:10px;min-width:0;color:var(--pc-text)}
+          .pc-puppet-size .ps-panel{gap:11px;background:radial-gradient(120% 140% at 0% 0%,rgba(var(--pc-accent-rgb),.14),transparent 58%),linear-gradient(180deg,var(--pc-surface-2),var(--pc-surface-1));border-color:var(--pc-border-accent);box-shadow:inset 0 1px 0 var(--pc-highlight-strong),var(--pc-shadow-card)}
+          .pc-puppet-size .ps-heights{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;min-width:0}
+          .pc-puppet-size .ps-height{display:grid;gap:3px;align-content:start;min-width:0;padding:10px 11px;border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);background:linear-gradient(180deg,var(--pc-surface-1),var(--pc-well));box-shadow:inset 0 1px 0 var(--pc-highlight),inset 0 -1px 0 rgba(var(--pc-ink-rgb),.16);transition:border-color var(--pc-ease),box-shadow var(--pc-ease)}
+          .pc-puppet-size .ps-height--effective{border-color:var(--pc-border-accent);background:radial-gradient(130% 140% at 0% 0%,rgba(var(--pc-accent-rgb),.14),transparent 62%),linear-gradient(180deg,var(--pc-surface-2),var(--pc-surface-1))}
+          .pc-puppet-size .ps-height--effective.ps-height--active{border-color:var(--pc-accent-hover);box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight-strong)}
+          .pc-puppet-size .ps-height-label{font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;line-height:1.3;color:var(--pc-text-3)}
+          .pc-puppet-size .ps-height-value{font-size:19px;font-weight:800;letter-spacing:-.02em;line-height:1.15;color:var(--pc-text);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+          .pc-puppet-size .ps-height--effective .ps-height-value{color:var(--pc-accent-soft);text-shadow:0 0 18px rgba(var(--pc-accent-rgb),.22)}
+          .pc-puppet-size .ps-baseline,.pc-puppet-size .ps-limit{margin:0;font-size:10.5px;line-height:1.4;color:var(--pc-text-2);overflow-wrap:anywhere}
+          .pc-puppet-size .ps-limit{padding:6px 9px;border:1px solid var(--pc-border-accent);border-radius:var(--pc-radius-sm);background:var(--pc-well-bg)}
+          .pc-puppet-size .ps-baseline{padding-left:8px;border-left:2px solid var(--pc-border-strong)}
           .pc-puppet-size .ps-baseline[hidden],.pc-puppet-size .ps-limit[hidden]{display:none!important}
-          .pc-puppet-size .ps-footer{display:grid;gap:8px;min-width:0}
-          .pc-puppet-size .ps-footer-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;min-width:0}
-          .pc-puppet-size .ps-footer-actions .ve-status{flex:1 1 220px;min-width:0;min-height:18px}
-          .pc-puppet-size .ps-footer-actions .pc-button{flex:0 0 auto}
-          .pc-puppet-size .ps-footnote{margin:0;max-width:64ch;font-size:11px;line-height:1.5;color:var(--pc-text-3)}
+          .pc-puppet-size .ps-adjust{display:grid;gap:7px;min-width:0}
+          .pc-puppet-size .ps-adjust-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;min-width:0}
+          .pc-puppet-size .ps-label{font-size:11.5px;font-weight:700;letter-spacing:.01em;line-height:1.35;color:var(--pc-text-2)}
+          .pc-puppet-size .ps-adjust-value{font-size:13px;font-weight:800;line-height:1.2;color:var(--pc-accent-soft);font-variant-numeric:tabular-nums;white-space:nowrap}
+          .pc-puppet-size .ps-range{width:100%;min-width:0;height:22px;margin:0;padding:0;accent-color:var(--pc-accent);cursor:pointer;touch-action:pan-y}
+          .pc-puppet-size .ps-range:disabled{cursor:not-allowed;opacity:.55}
+          .pc-puppet-size .ps-range:focus-visible{outline:2px solid var(--pc-accent);outline-offset:2px}
+          .pc-puppet-size .ps-lock-row{padding:9px 11px;min-height:0}
+          .pc-puppet-size .ps-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;flex-wrap:wrap}
+          .pc-puppet-size .ps-footer .ve-status{flex:1 1 170px;min-width:0;min-height:16px;margin:0;font-size:10.5px;line-height:1.4}
+          .pc-puppet-size .ps-reset{flex:0 0 auto;min-height:28px;padding:0 11px;font-size:11px}
           .pc-puppet-size .pc-button:focus-visible{outline:none;border-color:var(--pc-accent);box-shadow:var(--pc-ring)}
           @media(max-width:600px){
-            .pc-puppet-size .ps-fact-grid{grid-template-columns:1fr}
-            .pc-puppet-size .ps-fact{padding:9px 10px}
+            .pc-puppet-size .ps-panel{padding:12px 13px}
+            .pc-puppet-size .ps-height-value{font-size:17px}
           }
           @media(max-width:480px){
-            .pc-puppet-size .ps-value{font-size:34px}
-            .pc-puppet-size .ps-footer-actions{align-items:stretch}
-            .pc-puppet-size .ps-footer-actions .pc-button{width:100%}
-            .pc-puppet-size .ps-hero-head{gap:8px}
+            .pc-puppet-size .ps-heights{gap:7px}
+            .pc-puppet-size .ps-height{padding:9px 9px}
+            .pc-puppet-size .ps-height-value{font-size:16px}
+            .pc-puppet-size .ps-footer{align-items:stretch}
+            .pc-puppet-size .ps-reset{width:100%}
           }
           @media(prefers-reduced-motion:reduce){
-            .pc-puppet-size .ps-lock-wrap,.pc-puppet-size .ps-lock-note{transition:none}
+            .pc-puppet-size .ps-height{transition:none}
           }
           @media(forced-colors:active){
-            .pc-puppet-size .ps-lock-wrap:has(.pc-toggle:checked){border-color:Highlight}
+            .pc-puppet-size .ps-height--effective.ps-height--active{border-color:Highlight}
+            .pc-puppet-size .ps-range:focus-visible{outline:2px solid Highlight;outline-offset:2px}
             .pc-puppet-size .pc-button:focus-visible{outline:2px solid Highlight;outline-offset:2px}
           }
         `;
         appendTo(root, localStyle);
       }
 
-      function track(handle) {
-        if (handle && typeof handle.setDisabled === "function") tracks.push(handle);
-        return handle;
-      }
-      function trackButton(button) {
-        if (button) buttons.push(button);
-        return button;
+      function addNodeListener(target, type, handler) {
+        if (!target || typeof target.addEventListener !== "function") return;
+        try { target.addEventListener(type, handler); } catch (_) { return; }
+        sliderListeners.push({ target, type, handler });
       }
 
-      // ---- Target ----------------------------------------------------------
-      const targetInfo = UI.make("p", "ps-target", "No Puppet selected. Choose one on Dashboard or in Tethering.");
-      setAttr(targetInfo, "data-pc-size-target", "");
-      setAttr(targetInfo, "aria-live", "polite");
-
-      // ---- Hero: adjustment value, slider and precision steps --------------
-      const heroCard = UI.card({ className: "ps-hero" });
-      const heroHead = UI.make("div", "ps-hero-head");
-      const heroCopy = UI.make("div", "ps-hero-copy");
-      appendTo(heroCopy,
-        UI.make("span", "ps-kicker", "Visual scale"),
-        UI.make("h2", "pc-feature-title ps-title", TITLE),
-        UI.make("p", "ve-card-desc", "Adjust how large the Puppet appears without changing their normal Bondage Club height.")
-      );
-      const statePill = UI.make("span", "pc-pill pc-pill--muted ps-state-pill", "Normal");
-      setAttr(statePill, "data-control-state", "off");
-      appendTo(heroHead, heroCopy, statePill);
-
-      const valueRow = UI.make("div", "ps-value-row");
-      const valueEl = UI.make("div", "ps-value", "0 cm");
-      setAttr(valueEl, "data-pc-size-value", "");
-      setAttr(valueEl, "aria-live", "polite");
-      const valueCaption = UI.make("span", "ps-value-caption", "Additional size adjustment");
-      appendTo(valueRow, valueEl, valueCaption);
-
-      const sliderCtl = track(UI.slider({
-        label: "Size adjustment",
-        min: MIN_CM,
-        max: MAX_CM,
-        step: STEP_CM,
-        unit: "cm",
-        value: state.adjustmentCm,
-        ariaLabel: "Puppet Size adjustment",
-        onInput: handleSliderInput,
-        onChange: handleSliderChange
-      }));
-      if (sliderCtl && sliderCtl.wrap && sliderCtl.wrap.classList) {
-        try { sliderCtl.wrap.classList.add("ps-slider"); } catch (_) {}
-      }
-      if (sliderCtl && sliderCtl.range) {
-        setAttr(sliderCtl.range, "data-pc-size-slider", "");
-        setAttr(sliderCtl.range, "aria-label", "Puppet Size adjustment");
-      }
-      if (sliderCtl && sliderCtl.number) {
-        setAttr(sliderCtl.number, "data-pc-size-number", "");
+      function addGlobalListener(target, type, handler) {
+        if (!target || typeof target.addEventListener !== "function") return;
+        try { target.addEventListener(type, handler); } catch (_) { return; }
+        globalListeners.push({ target, type, handler });
       }
 
-      const scaleLabels = UI.make("div", "ps-scale-labels");
-      appendTo(scaleLabels,
-        UI.make("span", "", SHARED.formatAdjustment(MIN_CM)),
-        UI.make("span", "", SHARED.formatAdjustment(0)),
-        UI.make("span", "", SHARED.formatAdjustment(MAX_CM))
-      );
-
-      const minusButton = trackButton(UI.button({
-        label: SHARED.formatAdjustment(-STEP_CM),
-        title: "Shrink the Puppet by 10 cm.",
-        onClick: () => stepBy(-STEP_CM)
-      }));
-      const plusButton = trackButton(UI.button({
-        label: SHARED.formatAdjustment(STEP_CM),
-        title: "Grow the Puppet by 10 cm.",
-        onClick: () => stepBy(STEP_CM)
-      }));
-      setAttr(minusButton, "data-pc-size-step", String(-STEP_CM));
-      setAttr(plusButton, "data-pc-size-step", String(STEP_CM));
-      const stepRow = UI.make("div", "ps-stepper");
-      appendTo(stepRow, minusButton, plusButton);
-
-      appendTo(heroCard.body, heroHead, valueRow, sliderCtl && sliderCtl.wrap, scaleLabels, stepRow);
-
-      // ---- Lock toggle -----------------------------------------------------
-      const lockWrap = UI.make("div", "ps-lock-wrap");
-      const lockToggle = track(UI.toggle({
-        label: "Lock Them at That Height",
-        description: "Keep the selected adjustment enforced after appearance refreshes, pose changes and reconnects. Unlocking returns the Puppet to their normal height.",
-        checked: state.lockEnabled === true,
-        ariaLabel: "Lock Them at That Height",
-        onChange: handleLockChange
-      }));
-      setAttr(lockToggle && lockToggle.input, "data-pc-size-lock", "");
-      const lockNote = UI.make("p", "ps-lock-note", "");
-      setAttr(lockNote, "data-pc-size-lock-note", "");
-      appendTo(lockWrap, lockToggle && lockToggle.row, lockNote);
-
-      // ---- Height comparison -----------------------------------------------
-      const factsCard = UI.card({
-        title: "Height comparison",
-        description: "The Puppet's native Bondage Club height stays separate from the additional visual adjustment."
-      });
-      function makeFact(label, extraClass) {
-        const tile = UI.make("div", "ps-fact" + (extraClass ? " " + extraClass : ""));
-        const labelEl = UI.make("span", "ps-fact-label", label);
-        const valueEl = UI.make("strong", "ps-fact-value", "");
-        const detailEl = UI.make("p", "ps-fact-detail", "");
-        appendTo(tile, labelEl, valueEl, detailEl);
-        return { tile, labelEl, valueEl, detailEl };
+      function removeGlobalListeners() {
+        while (globalListeners.length) {
+          const item = globalListeners.pop();
+          try { item.target.removeEventListener(item.type, item.handler); } catch (_) {}
+        }
       }
-      const nativeFact = makeFact("Native BC height");
-      setAttr(nativeFact.valueEl, "data-pc-size-native", "");
-      setText(nativeFact.valueEl, "Waiting for Puppet…");
-      setText(nativeFact.detailEl, "Original height on the Puppet — never changed.");
-      const requestedFact = makeFact("Requested change");
-      setAttr(requestedFact.valueEl, "data-pc-size-requested", "");
-      setText(requestedFact.detailEl, "Remembered while unlocked; 10 cm steps.");
-      const effectiveFact = makeFact("Effective size", "ps-fact--effective");
-      setAttr(effectiveFact.valueEl, "data-pc-size-effective", "");
-      setAttr(effectiveFact.detailEl, "data-pc-size-effective-detail", "");
-      setText(effectiveFact.valueEl, "Waiting for Puppet…");
-      setText(effectiveFact.detailEl, "Native height and effective size appear after the Puppet responds.");
-      const factGrid = UI.make("div", "ps-fact-grid");
-      appendTo(factGrid, nativeFact.tile, requestedFact.tile, effectiveFact.tile);
 
-      const baselineNote = UI.make("p", "ps-baseline",
-        "Full height is forced in the Puppet's display settings. Adjustments start from that full-height baseline.");
+      function removeSliderListeners() {
+        while (sliderListeners.length) {
+          const item = sliderListeners.pop();
+          try { item.target.removeEventListener(item.type, item.handler); } catch (_) {}
+        }
+      }
+
+      // ---- Compact height panel --------------------------------------------
+      const panel = UI.card({ className: "ps-panel" });
+
+      const heights = UI.make("div", "ps-heights");
+      const nativeTile = UI.make("div", "ps-height");
+      const nativeLabel = UI.make("span", "ps-height-label", "Native BC Height");
+      const nativeValue = UI.make("strong", "ps-height-value", "Waiting for Puppet…");
+      setAttr(nativeValue, "data-pc-size-native", "");
+      appendTo(nativeTile, nativeLabel, nativeValue);
+
+      const effectiveTile = UI.make("div", "ps-height ps-height--effective");
+      const effectiveLabel = UI.make("span", "ps-height-label", "Effective Height");
+      try {
+        effectiveLabel.title = "Rendered BC height after the Echo adjustment (native scale: 0.01 ratio = 2 cm).";
+      } catch (_) {}
+      const effectiveValue = UI.make("strong", "ps-height-value", "Waiting for Puppet…");
+      setAttr(effectiveValue, "data-pc-size-effective", "");
+      appendTo(effectiveTile, effectiveLabel, effectiveValue);
+      appendTo(heights, nativeTile, effectiveTile);
+
+      const baselineNote = UI.make("p", "ps-baseline", "Full height is forced; effective is measured from the forced baseline.");
       setAttr(baselineNote, "data-pc-size-baseline", "");
       setHidden(baselineNote, true);
       const limitNote = UI.make("p", "ps-limit", "");
       setAttr(limitNote, "data-pc-size-limit", "");
       setHidden(limitNote, true);
-      appendTo(factsCard.body, factGrid, baselineNote, limitNote);
 
-      // ---- Footer: status, reset and note ----------------------------------
+      // ---- Adjustment slider -----------------------------------------------
+      const adjustField = UI.make("div", "ps-adjust");
+      const adjustHead = UI.make("div", "ps-adjust-head");
+      const adjustLabel = UI.make("span", "ps-label", "Adjustment");
+      const valueEl = UI.make("strong", "ps-adjust-value", "0 cm");
+      setAttr(valueEl, "data-pc-size-value", "");
+      setAttr(valueEl, "aria-live", "polite");
+      appendTo(adjustHead, adjustLabel, valueEl);
+
+      const sliderInput = UI.make("input", "pc-range ve-range ps-range");
+      if (sliderInput) {
+        sliderInput.type = "range";
+        sliderInput.min = String(MIN_CM);
+        sliderInput.max = String(MAX_CM);
+        sliderInput.step = String(STEP_CM);
+        sliderInput.value = String(state.adjustmentCm);
+        setAttr(sliderInput, "data-pc-size-slider", "");
+        setAttr(sliderInput, "aria-label", "Puppet Size adjustment");
+        setAttr(sliderInput, "aria-valuetext", SHARED.formatAdjustment(state.adjustmentCm));
+      }
+      appendTo(adjustField, adjustHead, sliderInput);
+
+      // ---- Independent lock toggle -----------------------------------------
+      const lockToggle = UI.toggle({
+        label: "Lock Them at That Height",
+        checked: state.lockEnabled === true,
+        ariaLabel: "Lock Them at That Height",
+        onChange: handleLockChange
+      });
+      if (lockToggle && lockToggle.row) {
+        try { lockToggle.row.classList.add("ps-lock-row"); } catch (_) {}
+      }
+      if (lockToggle && lockToggle.input) {
+        setAttr(lockToggle.input, "data-pc-size-lock", "");
+      }
+
+      // ---- Footer: status and compact Reset --------------------------------
       const footer = UI.make("div", "ps-footer");
       const statusCtl = UI.status();
       setAttr(statusCtl.node, "data-pc-size-status", "");
-      const resetButton = trackButton(UI.button({
-        label: "Reset to 0 cm",
+      const resetButton = UI.button({
+        label: "Reset",
         variant: "ghost",
-        title: "Return the additional adjustment to 0 cm and turn the lock off.",
+        title: "Reset to 0 cm and turn the lock off.",
         onClick: resetSize
-      }));
-      setAttr(resetButton, "data-pc-size-reset", "");
-      const footerActions = UI.make("div", "ps-footer-actions");
-      appendTo(footerActions, statusCtl.node, resetButton);
-      appendTo(footer,
-        footerActions,
-        UI.make("p", "ps-footnote",
-          "Adjustments follow Bondage Club's own visual height scale (155–175 cm display range). Bondage Club renders up to 175 cm display height, so larger increases can be capped. At extreme negative adjustments, Bondage Club's fixed-position layers can appear displaced. The Puppet's native Height item is never changed, and unlocking restores normal appearance immediately.")
-      );
+      });
+      if (resetButton) {
+        try { resetButton.classList.add("ps-reset"); } catch (_) {}
+        setAttr(resetButton, "data-pc-size-reset", "");
+        setAttr(resetButton, "aria-label", "Reset Puppet Size to 0 cm and unlock");
+      }
+      appendTo(footer, statusCtl.node, resetButton);
 
-      appendTo(root,
-        targetInfo,
-        heroCard.section,
-        lockWrap,
-        factsCard.section,
-        footer
-      );
+      appendTo(panel.body, heights, baselineNote, limitNote, adjustField, lockToggle && lockToggle.row, footer);
+      appendTo(root, panel.section);
 
-      // ---- Helpers ---------------------------------------------------------
+      // ---- State helpers ---------------------------------------------------
       function currentStateKey(value) {
         const normal = SHARED.normalise(value);
         if (normal) return JSON.stringify(normal);
@@ -523,151 +502,137 @@
         try { statusCtl.set(text, tone || "neutral"); } catch (_) {}
       }
 
+      function currentAvailability() {
+        const snapAvail = snapshotAvailability(snapshot);
+        if (snapAvail.unavailable) return snapAvail;
+        if (unavailableReason) return { unavailable: true, message: unavailableReason };
+        return { unavailable: false, message: "" };
+      }
+
+      function isUnavailable() {
+        return currentAvailability().unavailable === true;
+      }
+
+      function snapValue(raw) {
+        const numeric = Number(raw);
+        if (!Number.isFinite(numeric)) return null;
+        const clamped = Math.max(MIN_CM, Math.min(MAX_CM, numeric));
+        const snapped = MIN_CM + Math.round((clamped - MIN_CM) / STEP_CM) * STEP_CM;
+        return Math.max(MIN_CM, Math.min(MAX_CM, snapped));
+      }
+
+      function sliderNextState(value, baseState) {
+        const snapped = snapValue(value);
+        if (snapped === null) return null;
+        const current = SHARED.sanitise(baseState || state);
+        // Slider movement never enables or disables the lock. Keep the
+        // existing lock flag, including zero locked or nonzero unlocked.
+        return SHARED.normalise({
+          adjustmentCm: snapped,
+          lockEnabled: current.lockEnabled === true
+        });
+      }
+
       function baseStatusText() {
-        if (!selectedId) return "Choose a Puppet to adjust Puppet Size.";
-        if (!selectedBonded) {
-          return "Puppet tether is not verified. Changes stay saved locally until it reconnects.";
-        }
-        if (state.lockEnabled === true) {
-          return state.adjustmentCm === 0
-            ? "Locked at normal height."
-            : "Locked at " + SHARED.formatAdjustment(state.adjustmentCm) + ".";
-        }
-        if (state.adjustmentCm !== 0) {
-          return "Unlocked — normal height is shown; " + SHARED.formatAdjustment(state.adjustmentCm) + " will apply when locked.";
-        }
-        return "No extra size adjustment.";
+        if (!selectedId) return "Choose a Puppet.";
+        if (!selectedBonded) return "Tether not verified. Changes stay saved locally.";
+        const avail = currentAvailability();
+        if (avail.unavailable) return avail.message;
+        // The two height tiles and the independent lock toggle carry the
+        // normal state; keep the footer empty to avoid duplicate summaries.
+        return "";
       }
 
       function applyingStatusText() {
-        if (state.lockEnabled === true) {
-          return state.adjustmentCm === 0
-            ? "Locked at normal height — applying to the Puppet…"
-            : "Locked at " + SHARED.formatAdjustment(state.adjustmentCm) + " — applying to the Puppet…";
-        }
-        return "Unlocked — applying normal height to the Puppet…";
+        return "Applying…";
       }
 
       function confirmedStatusText() {
-        if (state.lockEnabled === true) {
-          return state.adjustmentCm === 0
-            ? "Puppet confirmed: locked at normal height."
-            : "Puppet confirmed: locked at " + SHARED.formatAdjustment(state.adjustmentCm) + ".";
-        }
-        if (state.adjustmentCm !== 0) return "Puppet confirmed: unlocked — normal height restored.";
-        return "Puppet confirmed: no extra size adjustment.";
+        return baseStatusText();
       }
 
       function paintDisabled() {
-        const unsupported = !!(snapshot && snapshot.supported === false);
-        const offline = !selectedId || !selectedBonded || unsupported;
-        for (const handle of tracks) {
-          try { handle.setDisabled(offline === true); } catch (_) {}
+        const avail = currentAvailability();
+        const offline = !selectedId || !selectedBonded || avail.unavailable;
+        if (sliderInput) {
+          sliderInput.disabled = offline === true;
+          setAttr(sliderInput, "aria-disabled", offline ? "true" : "false");
         }
-        if (minusButton) minusButton.disabled = offline || state.adjustmentCm <= MIN_CM;
-        if (plusButton) plusButton.disabled = offline || state.adjustmentCm >= MAX_CM;
+        if (lockToggle && typeof lockToggle.setDisabled === "function") {
+          try { lockToggle.setDisabled(offline === true); } catch (_) {}
+        }
         if (resetButton) {
           resetButton.disabled = offline || (state.adjustmentCm === 0 && state.lockEnabled !== true);
         }
       }
 
-      function paintFacts() {
-        setText(requestedFact.valueEl, SHARED.formatAdjustment(state.adjustmentCm));
-        if (snapshot && snapshot.supported === false) {
-          setText(nativeFact.valueEl, "Unavailable");
-          setText(nativeFact.detailEl, "Bondage Club height controls are unavailable on this Puppet.");
-          setText(effectiveFact.valueEl, "Not applied");
-          setText(effectiveFact.detailEl, "Puppet Size cannot change appearance until Bondage Club height controls are available.");
-          if (effectiveFact.tile) effectiveFact.tile.className = "ps-fact ps-fact--effective";
+      function paintHeights() {
+        const avail = currentAvailability();
+        if (avail.unavailable) {
+          setText(nativeValue, "Unavailable");
+          setText(effectiveValue, "Not applied");
+          if (effectiveTile) effectiveTile.className = "ps-height ps-height--effective";
           setHidden(baselineNote, true);
           setHidden(limitNote, true);
           setText(limitNote, "");
           return;
         }
         if (!snapshot) {
-          setText(nativeFact.valueEl, "Waiting for Puppet…");
-          setText(nativeFact.detailEl, "Original height on the Puppet — never changed.");
-          setText(effectiveFact.valueEl, "Waiting for Puppet…");
-          setText(effectiveFact.detailEl, "Native height and effective size appear after the Puppet responds.");
-          if (effectiveFact.tile) effectiveFact.tile.className = "ps-fact ps-fact--effective";
+          setText(nativeValue, "Waiting for Puppet…");
+          setText(effectiveValue, "Waiting for Puppet…");
+          if (effectiveTile) effectiveTile.className = "ps-height ps-height--effective";
           setHidden(baselineNote, true);
           setHidden(limitNote, true);
           setText(limitNote, "");
           return;
         }
 
-        const andLocked = state.lockEnabled === true;
         const nativeText = snapshot.nativeHeightCm != null
           ? (snapshot.nativeHeightExact === true
             ? SHARED.formatHeight(snapshot.nativeHeightCm)
             : "≈ " + SHARED.formatHeight(snapshot.nativeHeightCm))
           : "Not recognised";
-        setText(nativeFact.valueEl, nativeText);
-        setText(nativeFact.detailEl, snapshot.forceFullHeight === true
-          ? "Native item unchanged; full height is currently forced."
-          : "Original height on the Puppet — never changed.");
+        setText(nativeValue, nativeText);
 
-        const size = SHARED.computeSize(state, {
-          ratio: snapshot.nativeHeightRatio,
-          cm: snapshot.nativeHeightCm,
-          forceFullHeight: snapshot.forceFullHeight,
-          baseRatio: snapshot.baseRatio
-        });
+        // Preview the selected result from the native baseline. Clamping is
+        // always applied before display, so the effective value shown is the
+        // height BC/Echo can actually render, never an impossible number.
+        const preview = SHARED.computeSize(
+          { adjustmentCm: state.adjustmentCm, lockEnabled: true },
+          {
+            ratio: snapshot.nativeHeightRatio,
+            cm: snapshot.nativeHeightCm,
+            forceFullHeight: snapshot.forceFullHeight,
+            baseRatio: snapshot.baseRatio
+          }
+        );
+        const locked = state.lockEnabled === true;
 
-        if (effectiveFact.tile) {
-          effectiveFact.tile.className = "ps-fact ps-fact--effective" + (andLocked ? " ps-fact--active" : "");
+        if (effectiveTile) {
+          effectiveTile.className = "ps-height ps-height--effective" +
+            (locked ? " ps-height--active" : "");
         }
 
-        if (!andLocked || state.adjustmentCm === 0) {
-          setText(effectiveFact.valueEl, "Normal height");
-          let detail;
-          if (!andLocked) {
-            detail = snapshot.nativeHeightCm != null
-              ? "Native " + nativeText + " is unchanged."
-              : "Normal BC appearance is shown.";
-            if (state.adjustmentCm !== 0) {
-              detail += " Lock to apply " + SHARED.formatAdjustment(state.adjustmentCm) + ".";
-            }
-          } else {
-            detail = "Locked at normal height — no size override is needed.";
-          }
-          setText(effectiveFact.detailEl, detail);
-        } else if (size.effectiveHeightCm != null) {
-          setText(effectiveFact.valueEl, SHARED.formatHeight(size.effectiveHeightCm));
-          let detail;
-          if (state.adjustmentCm === 0) {
-            detail = "Locked at normal height — no size override is needed.";
-          } else if (size.clamped) {
-            detail = "Effective " + SHARED.formatAdjustment(size.effectiveAdjustmentCm) +
-              " of " + SHARED.formatAdjustment(state.adjustmentCm) + " requested.";
-          } else if (snapshot.nativeHeightCm != null) {
-            detail = SHARED.formatAdjustment(state.adjustmentCm) +
-              " applied to " + nativeText + " native height.";
-          } else {
-            detail = "Full-height baseline with " +
-              SHARED.formatAdjustment(state.adjustmentCm) + " applied.";
-          }
-          setText(effectiveFact.detailEl, detail);
+        if (preview.effectiveHeightCm != null) {
+          setText(effectiveValue, SHARED.formatHeight(preview.effectiveHeightCm));
         } else {
-          setText(effectiveFact.valueEl, SHARED.formatScale(size.effectiveScale) + " of normal visual size");
-          setText(effectiveFact.detailEl,
-            "Custom or unrecognised height item — showing relative visual scale.");
+          setText(effectiveValue, SHARED.formatScale(preview.effectiveScale) + " of normal visual size");
         }
 
         setHidden(baselineNote, snapshot.forceFullHeight !== true);
 
-        if (size.clamped) {
-          let text;
-          if (size.clampedAtMax) {
-            text = "Maximum visual height reached — Bondage Club caps rendering at 175 cm. Effective " +
-              SHARED.formatAdjustment(size.effectiveAdjustmentCm) + " of " +
-              SHARED.formatAdjustment(state.adjustmentCm) + " requested.";
+        if (preview.echoClamped || preview.clamped) {
+          const requested = SHARED.formatAdjustment(state.adjustmentCm);
+          const effective = SHARED.formatAdjustment(preview.effectiveAdjustmentCm);
+          if (preview.echoClamped) {
+            const limit = preview.representableAdjustmentCm < 0 ? "\u221240 cm" : "+40 cm";
+            setText(limitNote, "Echo supports \u221240 to +40 cm \u2014 applied at " + limit +
+              " (" + effective + " of " + requested + " selected).");
+          } else if (preview.clampedAtMax) {
+            setText(limitNote, "Render limit reached \u2014 effective " + effective + " of " + requested + " selected.");
           } else {
-            text = "Minimum visual height reached — the smallest safe scale is 15% of normal size. Effective " +
-              SHARED.formatAdjustment(size.effectiveAdjustmentCm) + " of " +
-              SHARED.formatAdjustment(state.adjustmentCm) + " requested.";
+            setText(limitNote, "Smallest rendered size is 15% of normal \u2014 effective " + effective + " of " + requested + " selected.");
           }
-          setText(limitNote, text);
           setHidden(limitNote, false);
         } else {
           setHidden(limitNote, true);
@@ -675,54 +640,204 @@
         }
       }
 
-      function paintLockAndValue() {
+      function paintValueAndLock() {
         const locked = state.lockEnabled === true;
-        const adjustment = SHARED.formatAdjustment(state.adjustmentCm);
-        setText(valueEl, adjustment);
-        if (statePill) {
-          if (locked) {
-            setText(statePill, "Locked");
-            statePill.className = "pc-pill pc-pill--accent ps-state-pill";
-          } else if (state.adjustmentCm !== 0) {
-            setText(statePill, "Unlocked");
-            statePill.className = "pc-pill pc-pill--muted ps-state-pill";
-          } else {
-            setText(statePill, "Normal");
-            statePill.className = "pc-pill pc-pill--muted ps-state-pill";
-          }
-          setAttr(statePill, "data-control-state", locked ? "on" : "off");
+        setText(valueEl, SHARED.formatAdjustment(state.adjustmentCm));
+        if (sliderInput) {
+          const expected = String(state.adjustmentCm);
+          if (String(sliderInput.value) !== expected) sliderInput.value = expected;
+          setAttr(sliderInput, "aria-valuetext", SHARED.formatAdjustment(state.adjustmentCm));
         }
-        if (locked) {
-          setText(lockNote, state.adjustmentCm === 0
-            ? "Locked at normal height — no size override is needed. The Puppet's normal Height item stays unchanged."
-            : "Locked at " + adjustment + ". The Puppet's normal height can still change, and the adjustment stays enforced.");
-        } else if (state.adjustmentCm !== 0) {
-          setText(lockNote, "Unlocked — normal height is shown. " + adjustment +
-            " is remembered and will apply when you turn the lock on.");
-        } else {
-          setText(lockNote, "No extra size adjustment. The Puppet is shown at their normal height.");
+        if (lockToggle && lockToggle.input) {
+          lockToggle.input.checked = locked;
+        }
+        setAttr(root, "data-locked", locked ? "true" : "false");
+        if (effectiveTile) {
+          // Keep the active left accent in sync with the real lock state.
+          const base = "ps-height ps-height--effective" + (locked ? " ps-height--active" : "");
+          if (effectiveTile.className !== base) effectiveTile.className = base;
         }
       }
 
       function syncUI() {
-        if (sliderCtl) {
-          try { sliderCtl.set(state.adjustmentCm); } catch (_) {}
-        }
-        if (lockToggle && lockToggle.input) {
-          lockToggle.input.checked = state.lockEnabled === true;
-        }
-        paintLockAndValue();
-        paintFacts();
+        paintValueAndLock();
+        paintHeights();
         paintDisabled();
       }
 
+      // ---- Pointer and keyboard interaction --------------------------------
+      function pointerValue(event) {
+        if (!sliderInput || !event || typeof event.clientX !== "number" ||
+            !Number.isFinite(event.clientX)) return null;
+        let rect = null;
+        try {
+          if (typeof sliderInput.getBoundingClientRect === "function") {
+            rect = sliderInput.getBoundingClientRect();
+          }
+        } catch (_) { rect = null; }
+        if (!rect || !(Number(rect.width) > 0)) return null;
+        const left = Number(rect.left) || 0;
+        const ratio = Math.max(0, Math.min(1, (event.clientX - left) / Number(rect.width)));
+        return snapValue(MIN_CM + ratio * (MAX_CM - MIN_CM));
+      }
+
+      function pointerMatches(event) {
+        if (!dragState) return false;
+        if (!event || event.pointerId == null || dragState.pointerId == null) return true;
+        return event.pointerId === dragState.pointerId;
+      }
+
+      function beginDrag(event) {
+        if (destroyed || !sliderInput || sliderInput.disabled) return;
+        if (dragState) return;
+        const pointerId = event && event.pointerId != null ? event.pointerId : null;
+        dragState = { pointerId };
+        const globalTarget = (typeof ROOT.addEventListener === "function")
+          ? ROOT
+          : (ROOT.document && typeof ROOT.document.addEventListener === "function" ? ROOT.document : null);
+        if (globalTarget) {
+          addGlobalListener(globalTarget, "pointermove", onSliderPointerMove);
+          addGlobalListener(globalTarget, "pointerup", onSliderPointerUp);
+          addGlobalListener(globalTarget, "pointercancel", onSliderPointerCancel);
+        }
+        try {
+          if (pointerId != null && typeof sliderInput.setPointerCapture === "function") {
+            sliderInput.setPointerCapture(pointerId);
+          }
+        } catch (_) {}
+      }
+
+      function releasePointerCapture() {
+        if (!sliderInput || !dragState || dragState.pointerId == null) return;
+        try {
+          if (typeof sliderInput.releasePointerCapture === "function") {
+            sliderInput.releasePointerCapture(dragState.pointerId);
+          }
+        } catch (_) {}
+      }
+
+      function clearDragState() {
+        dragState = null;
+        removeGlobalListeners();
+      }
+
+      function finishDrag(flush) {
+        if (!dragState) {
+          if (flush) flushSliderCommit(sliderInput ? sliderInput.value : state.adjustmentCm);
+          return;
+        }
+        releasePointerCapture();
+        clearDragState();
+        if (flush) flushSliderCommit(sliderInput ? sliderInput.value : state.adjustmentCm);
+      }
+
+      function cancelDrag() {
+        if (!dragState) return;
+        releasePointerCapture();
+        clearDragState();
+      }
+
+      function applyPointerValue(event) {
+        if (!dragState || !pointerMatches(event)) return false;
+        const computed = pointerValue(event);
+        if (computed !== null) {
+          const expected = String(computed);
+          if (String(sliderInput.value) !== expected) sliderInput.value = expected;
+          handleSliderInput(computed);
+          return true;
+        }
+        if (sliderInput && sliderInput.value !== "") {
+          const fromInput = snapValue(sliderInput.value);
+          if (fromInput !== null) {
+            handleSliderInput(fromInput);
+            return true;
+          }
+        }
+        return false;
+      }
+
+      function onSliderPointerDown(event) {
+        beginDrag(event);
+      }
+
+      function onSliderPointerMove(event) {
+        if (!dragState || !pointerMatches(event)) return;
+        applyPointerValue(event);
+      }
+
+      function onSliderPointerUp(event) {
+        if (!dragState || !pointerMatches(event)) return;
+        // Pointer moves already update the value. Releasing outside the
+        // control must end the drag without jumping to a new snapped value.
+        finishDrag(true);
+      }
+
+      function onSliderPointerCancel(event) {
+        if (!dragState || !pointerMatches(event)) return;
+        // Keep the latest selected intent when the browser cancels a drag.
+        finishDrag(true);
+      }
+
+      function onSliderLostCapture() {
+        if (!dragState) return;
+        finishDrag(true);
+      }
+
+      function onSliderInputEvent() {
+        if (destroyed || !sliderInput) return;
+        handleSliderInput(sliderInput.value);
+      }
+
+      function onSliderChangeEvent() {
+        if (destroyed || !sliderInput) return;
+        if (dragState) {
+          releasePointerCapture();
+          clearDragState();
+        }
+        flushSliderCommit(sliderInput.value);
+      }
+
+      function onSliderKeyDown(event) {
+        if (destroyed || !sliderInput || !event) return;
+        if (sliderInput.disabled) return;
+        const key = event.key;
+        if (!KEYBOARD_KEYS.has(key)) return;
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        const current = snapValue(sliderInput.value);
+        const base = current === null ? state.adjustmentCm : current;
+        let next = null;
+        if (key === "ArrowLeft" || key === "ArrowDown") next = snapValue(base - STEP_CM);
+        else if (key === "ArrowRight" || key === "ArrowUp") next = snapValue(base + STEP_CM);
+        else if (key === "PageDown") next = snapValue(base - STEP_CM * 5);
+        else if (key === "PageUp") next = snapValue(base + STEP_CM * 5);
+        else if (key === "Home") next = snapValue(MIN_CM);
+        else if (key === "End") next = snapValue(MAX_CM);
+        if (next === null) return;
+        if (String(sliderInput.value) !== String(next)) sliderInput.value = String(next);
+        handleSliderInput(next);
+      }
+
+      function onSliderKeyUp(event) {
+        if (destroyed || !sliderInput || !event) return;
+        if (!KEYBOARD_KEYS.has(event.key)) return;
+        flushSliderCommit(sliderInput.value);
+      }
+
+      addNodeListener(sliderInput, "input", onSliderInputEvent);
+      addNodeListener(sliderInput, "change", onSliderChangeEvent);
+      addNodeListener(sliderInput, "pointerdown", onSliderPointerDown);
+      addNodeListener(sliderInput, "pointermove", onSliderPointerMove);
+      addNodeListener(sliderInput, "pointerup", onSliderPointerUp);
+      addNodeListener(sliderInput, "pointercancel", onSliderPointerCancel);
+      addNodeListener(sliderInput, "lostpointercapture", onSliderLostCapture);
+      addNodeListener(sliderInput, "keydown", onSliderKeyDown);
+      addNodeListener(sliderInput, "keyup", onSliderKeyUp);
+
+      // ---- Persistence and connection status -------------------------------
       function updateAvailability(p) {
         selectedId = p && p.id != null ? String(p.id) : null;
         selectedBonded = !!(p && p.bonded === true);
-        setText(targetInfo, p
-          ? "Selected Puppet: " + (p.label || p.id) + " · ID " + p.id +
-            (selectedBonded ? " · Connected" : " · Tether not verified")
-          : "No Puppet selected. Choose one on Dashboard or in Tethering.");
+        if (dragState && (!p || p.bonded !== true)) finishDrag(true);
         paintDisabled();
       }
 
@@ -732,10 +847,6 @@
         try {
           if (typeof ctx.setSetting === "function") {
             ctx.setSetting("state", SHARED.clone(state), selectedId);
-            // The Control panel context publishes "state" writes to the mini
-            // bus itself; skip the second identical broadcast in production.
-            // Standalone/test contexts without publishControlChange still get
-            // the explicit workspace event below.
             autoPublished = typeof ctx.publishControlChange === "function";
           }
         } catch (_) { autoPublished = false; }
@@ -751,19 +862,20 @@
         if (destroyed) return;
         const p = typeof ctx.getSelectedParticipant === "function" ? ctx.getSelectedParticipant() : null;
         if (!p) {
-          setStatus("Choose a Puppet to adjust Puppet Size.", "neutral");
+          setStatus("Choose a Puppet.", "neutral");
           return;
         }
         if (p.bonded !== true) {
-          setStatus("Puppet tether is not verified. Changes stay saved locally until it reconnects.", "pending");
+          setStatus("Tether not verified. Changes stay saved locally.", "pending");
+          return;
+        }
+        const avail = currentAvailability();
+        if (avail.unavailable) {
+          setStatus(avail.message, "error");
           return;
         }
         if (pendingRequest) {
           setStatus(applyingStatusText(), "pending");
-          return;
-        }
-        if (snapshot && snapshot.supported === false) {
-          setStatus("Puppet Size is unavailable on this Puppet.", "error");
           return;
         }
         let info = null;
@@ -776,7 +888,7 @@
           return;
         }
         if (info && info.status === "pending") {
-          setStatus("Saved locally — waiting for Puppet confirmation; delivery retries automatically.", "pending");
+          setStatus("Saved locally — waiting for Puppet confirmation.", "pending");
           return;
         }
         setStatus(baseStatusText(), "neutral");
@@ -786,6 +898,11 @@
         if (destroyed) return false;
         const p = typeof ctx.getSelectedParticipant === "function" ? ctx.getSelectedParticipant() : null;
         if (!p || p.bonded !== true) {
+          refreshStatusForConnection();
+          return false;
+        }
+        const avail = currentAvailability();
+        if (avail.unavailable) {
           refreshStatusForConnection();
           return false;
         }
@@ -811,6 +928,7 @@
             requestId: requestId == null ? null : String(requestId),
             peerId,
             sentKey: key,
+            payload: SHARED.clone(payload),
             command: COMMAND_SET
           };
           setStatus(applyingStatusText(), "pending");
@@ -839,7 +957,11 @@
       }
 
       function ensureSnapshot() {
-        if (destroyed || !selectedId || !selectedBonded || snapshot) return;
+        if (destroyed || !selectedId || !selectedBonded) return;
+        if (snapshot && !isUnavailable()) return;
+        // One get per selection/connection/open, including when the presence
+        // snapshot reports Echo unavailable: this is the only way a late Echo
+        // load can become visible. getRequestedFor prevents tight retries.
         const transitionKey = String(selectedId) + "|bonded";
         if (getRequestedFor === transitionKey) return;
         getRequestedFor = transitionKey;
@@ -855,10 +977,12 @@
         }
       }
 
-      function applyPresenceSnapshot(snap) {
+      function applyPresenceSnapshot(raw) {
+        const snap = readSnapshot(raw);
         if (!snap) return;
         snapshot = snap;
-        if (!pendingRequest && !debounceHandle && !savedRecordPending()) {
+        unavailableReason = "";
+        if (!pendingRequest && !debounceHandle && !dragState && !savedRecordPending()) {
           const next = stateFromSnapshot(snap);
           if (next) {
             const nextKey = currentStateKey(next);
@@ -870,11 +994,11 @@
             confirmedStateKey = nextKey;
             if (changed) saveLocal();
             syncUI();
-            if (selectedBonded && !pendingRequest) setStatus(baseStatusText(), "neutral");
+            refreshStatusForConnection();
             return;
           }
         }
-        paintFacts();
+        paintHeights();
         paintDisabled();
       }
 
@@ -888,11 +1012,12 @@
           const result = message.result;
           if (isPlainObject(result)) {
             if (hasSnapshotFields(result)) {
-              const nextSnap = SHARED.sanitiseSnapshot(result);
+              const nextSnap = readSnapshot(result);
               if (nextSnap) {
                 snapshot = nextSnap;
+                unavailableReason = "";
                 const nextState = stateFromSnapshot(nextSnap);
-                if (nextState && !pendingRequest && !debounceHandle && !savedRecordPending()) {
+                if (nextState && !pendingRequest && !debounceHandle && !dragState && !savedRecordPending()) {
                   const changed = currentStateKey(nextState) !== currentStateKey(state);
                   state = nextState;
                   confirmedState = SHARED.clone(nextState);
@@ -908,7 +1033,7 @@
                 adjustmentCm: result.adjustmentCm,
                 lockEnabled: result.lockEnabled
               });
-              if (nextState && !pendingRequest && !debounceHandle && !savedRecordPending()) {
+              if (nextState && !pendingRequest && !debounceHandle && !dragState && !savedRecordPending()) {
                 const changed = currentStateKey(nextState) !== currentStateKey(state);
                 state = nextState;
                 confirmedState = SHARED.clone(nextState);
@@ -930,7 +1055,9 @@
           if (status === "unsupported" || status === "error") {
             const detail = message.error && message.error.message
               ? message.error.message
-              : (status === "unsupported" ? "Puppet Size is unavailable on this Puppet." : "Could not read Puppet Size.");
+              : (status === "unsupported" ? "Puppet Size is unavailable on the Puppet." : "Could not read Puppet Size.");
+            if (status === "unsupported") unavailableReason = detail;
+            syncUI();
             setStatus(detail, "error");
           }
         }
@@ -961,7 +1088,7 @@
           let confirmed = null;
           if (isPlainObject(result)) {
             if (hasSnapshotFields(result)) {
-              const nextSnap = SHARED.sanitiseSnapshot(result);
+              const nextSnap = readSnapshot(result);
               if (nextSnap) {
                 snapshot = nextSnap;
                 confirmed = stateFromSnapshot(nextSnap);
@@ -973,37 +1100,56 @@
               });
             }
           }
+          if (!confirmed && sent && sent.payload) confirmed = SHARED.normalise(sent.payload);
+          if (confirmed) {
+            confirmedState = SHARED.clone(confirmed);
+            confirmedPeerId = fromId;
+            confirmedStateKey = currentStateKey(confirmed);
+          }
+          unavailableReason = "";
           const localKey = currentStateKey(state);
           if (confirmed && sent && localKey === sent.sentKey) {
             const confirmedKey = currentStateKey(confirmed);
             const changed = confirmedKey !== localKey;
             state = confirmed;
-            confirmedState = SHARED.clone(confirmed);
-            confirmedPeerId = fromId;
-            confirmedStateKey = confirmedKey;
             if (changed) saveLocal();
             syncUI();
             setStatus(confirmedStatusText(), "neutral");
-          } else if (!confirmed && sent && localKey === sent.sentKey) {
-            confirmedState = SHARED.clone(state);
-            confirmedPeerId = fromId;
-            confirmedStateKey = sent.sentKey;
-            syncUI();
-            setStatus(confirmedStatusText(), "neutral");
           } else {
+            // A newer local selection exists; never let an older reply
+            // overwrite it. Its own debounce/request will settle the result.
             syncUI();
+            if (!dragState && !debounceHandle) refreshStatusForConnection();
           }
           return;
         }
         if (status === "queued" || status === "pending") {
-          setStatus("Saved locally — waiting for Puppet confirmation; delivery retries automatically.", "pending");
+          setStatus("Saved locally — waiting for Puppet confirmation.", "pending");
           return;
         }
         if (status === "timeout") {
-          setStatus("Saved locally — no confirmation yet. Delivery retries automatically; the last confirmed state is unchanged.", "pending");
+          setStatus("Saved locally — no confirmation yet. The last confirmed state is unchanged.", "pending");
           return;
         }
+
+        const sent = pendingRequest;
         pendingRequest = null;
+        const localKey = currentStateKey(state);
+        if (sent && localKey !== sent.sentKey) {
+          // The failed request is older than the current selected intent.
+          // Keep the newest selection and let it settle; do not roll it back.
+          syncUI();
+          if (debounceHandle || dragState) {
+            setStatus(applyingStatusText(), "pending");
+          } else if (selectedBonded && !isUnavailable()) {
+            setStatus("Last change failed; applying newest selection.", "pending");
+            if (!sendState()) refreshStatusForConnection();
+          } else {
+            refreshStatusForConnection();
+          }
+          return;
+        }
+
         state = SHARED.clone(confirmedState);
         confirmedPeerId = fromId;
         confirmedStateKey = currentStateKey(state);
@@ -1015,26 +1161,20 @@
       }
 
       // ---- User actions ----------------------------------------------------
-      function sliderNextState(value) {
-        const numeric = Number(value);
-        if (!Number.isFinite(numeric)) return null;
-        const snapped = Math.max(MIN_CM, Math.min(MAX_CM,
-          Math.round(numeric / STEP_CM) * STEP_CM));
-        const current = SHARED.sanitise(state);
-        if (snapped === current.adjustmentCm) {
-          return SHARED.normalise({
-            adjustmentCm: current.adjustmentCm,
-            lockEnabled: current.lockEnabled
-          });
-        }
-        return SHARED.withAdjustment(current, snapped);
-      }
-
       function handleSliderInput(value) {
         if (destroyed) return;
+        if (!selectedId || !selectedBonded || isUnavailable()) {
+          syncUI();
+          return;
+        }
         const next = sliderNextState(value);
         if (!next) { syncUI(); return; }
-        if (currentStateKey(next) === currentStateKey(state)) return;
+        if (currentStateKey(next) === currentStateKey(state)) {
+          if (sliderInput && String(sliderInput.value) !== String(state.adjustmentCm)) {
+            sliderInput.value = String(state.adjustmentCm);
+          }
+          return;
+        }
         state = next;
         syncUI();
         saveLocal();
@@ -1046,23 +1186,39 @@
         scheduleDebounce();
       }
 
-      function handleSliderChange(value) {
+      function flushSliderCommit(value) {
         if (destroyed) return;
         clearDebounce();
         const next = sliderNextState(value);
-        if (!next) { syncUI(); refreshStatusForConnection(); return; }
+        if (!next) {
+          syncUI();
+          refreshStatusForConnection();
+          return;
+        }
         const changed = currentStateKey(next) !== currentStateKey(state);
         if (changed) {
           state = next;
           syncUI();
           saveLocal();
+        } else {
+          syncUI();
         }
-        if (!selectedBonded) {
+        if (!selectedId || !selectedBonded || isUnavailable()) {
           refreshStatusForConnection();
           return;
         }
         setStatus(applyingStatusText(), "pending");
         if (!sendState()) refreshStatusForConnection();
+      }
+
+      function handleSliderChange(value) {
+        if (destroyed) return;
+        if (!selectedId || !selectedBonded || isUnavailable()) {
+          syncUI();
+          refreshStatusForConnection();
+          return;
+        }
+        flushSliderCommit(value);
       }
 
       function commitImmediate(next) {
@@ -1089,29 +1245,29 @@
         if (!sendState()) refreshStatusForConnection();
       }
 
-      function stepBy(delta) {
-        if (destroyed) return;
-        const current = SHARED.sanitise(state);
-        const next = SHARED.withAdjustment(current, current.adjustmentCm + delta);
-        if (!next) return;
-        commitImmediate(next);
-      }
-
       function handleLockChange(checked) {
         if (destroyed) return;
-        const next = SHARED.withLock(state, checked === true);
+        if (isUnavailable()) { syncUI(); return; }
+        const current = SHARED.sanitise(state);
+        const next = SHARED.normalise({
+          adjustmentCm: current.adjustmentCm,
+          lockEnabled: checked === true
+        });
         if (!next) return;
         commitImmediate(next);
       }
 
       function resetSize() {
         if (destroyed) return;
+        if (isUnavailable()) { syncUI(); return; }
+        cancelDrag();
         commitImmediate(SHARED.defaults());
       }
 
       // ---- Loading, subscriptions and lifecycle ----------------------------
       function load(p) {
         if (destroyed) return;
+        cancelDrag();
         clearDebounce();
         pendingRequest = null;
         confirmedPeerId = null;
@@ -1119,6 +1275,7 @@
         getRequestId = null;
         getRequestPeer = null;
         getRequestedFor = null;
+        unavailableReason = "";
         snapshot = null;
         confirmedState = SHARED.defaults();
         selectedId = p && p.id != null ? String(p.id) : null;
@@ -1142,33 +1299,51 @@
             if (hasStateFields(saved)) source = saved;
           }
         }
-        const hadSavedSource = source !== null;
         state = source ? SHARED.sanitise(source) : SHARED.defaults();
 
         let parsedSnap = null;
         if (p && isPlainObject(p.metadata)) {
-          parsedSnap = SHARED.sanitiseSnapshot(p.metadata.puppetSize);
+          parsedSnap = readSnapshot(p.metadata.puppetSize);
         }
         if (parsedSnap) {
           snapshot = parsedSnap;
           const recordPending = !!(record && record.status === "pending");
           const recordFailed = !!(record && record.status === "failed");
-          if (!recordPending && (!hadSavedSource || recordFailed)) {
-            const fromSnapshot = stateFromSnapshot(parsedSnap);
-            if (fromSnapshot) state = fromSnapshot;
+          // Prefer a presence snapshot that actually carries state (nonzero,
+          // locked, or applied) over stale saved defaults, unless a local
+          // write is still pending. A bare zero/unlocked snapshot does not
+          // erase a saved unlocked selection.
+          const fromSnapshot = stateFromSnapshot(parsedSnap);
+          const snapshotHasState = parsedSnap.adjustmentCm !== 0 ||
+            parsedSnap.lockEnabled === true || parsedSnap.applied === true;
+          if (!recordPending && fromSnapshot &&
+              (recordFailed || !source || snapshotHasState)) {
+            state = fromSnapshot;
           }
         }
         confirmedState = SHARED.clone(state);
+        // The loaded local/presence state is already the base for change
+        // detection. Without this, a trailing change event after a Puppet
+        // switch re-sends the newly loaded, unchanged state.
+        if (selectedId) {
+          confirmedPeerId = selectedId;
+          confirmedStateKey = currentStateKey(state);
+        }
 
         updateAvailability(p);
         syncUI();
 
         if (!p) {
-          setStatus("Choose a Puppet to adjust Puppet Size.", "neutral");
+          setStatus("Choose a Puppet.", "neutral");
           return;
         }
         if (!selectedBonded) {
-          setStatus("Puppet tether is not verified. Changes stay saved locally until it reconnects.", "pending");
+          setStatus("Tether not verified. Changes stay saved locally.", "pending");
+          return;
+        }
+        if (isUnavailable()) {
+          setStatus(currentAvailability().message, "error");
+          ensureSnapshot();
           return;
         }
         refreshStatusForConnection();
@@ -1186,7 +1361,7 @@
             updateAvailability(p);
             let parsed = null;
             if (isPlainObject(p.metadata)) {
-              parsed = SHARED.sanitiseSnapshot(p.metadata.puppetSize);
+              parsed = readSnapshot(p.metadata.puppetSize);
             }
             if (parsed) applyPresenceSnapshot(parsed);
             if (!wasBonded && selectedBonded) {
@@ -1200,11 +1375,14 @@
               getRequestedFor = null;
               getRequestId = null;
               getRequestPeer = null;
-              setStatus("Puppet tether is not verified. Changes stay saved locally until it reconnects.", "pending");
+              setStatus("Tether not verified. Changes stay saved locally.", "pending");
+            } else if (isUnavailable()) {
+              setStatus(currentAvailability().message, "error");
+              ensureSnapshot();
             } else if (!snapshot) {
               ensureSnapshot();
             }
-            paintDisabled();
+            syncUI();
           })
         : null;
       const offMini = miniShared && typeof miniShared.subscribe === "function"
@@ -1212,6 +1390,7 @@
             if (destroyed || !event || event.source !== "mini") return;
             if (!selectedId || String(event.peerId) !== String(selectedId)) return;
             if (!hasStateFields(event.state)) return;
+            if (dragState) return;
             clearDebounce();
             pendingRequest = null;
             confirmedPeerId = null;
@@ -1237,10 +1416,15 @@
 
       return () => {
         if (destroyed) return;
+        if (dragState) finishDrag(true);
+        else if (debounceHandle) flushSliderCommit(sliderInput ? sliderInput.value : state.adjustmentCm);
         clearDebounce();
+        cancelDrag();
         try { saveLocal(); } catch (_) {}
         destroyed = true;
         pendingRequest = null;
+        removeGlobalListeners();
+        removeSliderListeners();
         try { if (typeof offSelection === "function") offSelection(); } catch (_) {}
         try { if (typeof offResponse === "function") offResponse(); } catch (_) {}
         try { if (typeof offParticipantStatus === "function") offParticipantStatus(); } catch (_) {}

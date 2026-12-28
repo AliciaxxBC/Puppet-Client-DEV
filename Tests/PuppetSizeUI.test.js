@@ -2,8 +2,9 @@
 
 // Focused coverage for the Puppet Size Controls workspace and pinned mini:
 // registration metadata, native/effective display, slider range/step and
-// debounce, auto-lock semantics, reset, clamping/unknown native states,
-// presence/responses/stale rejection, mini definition and lifecycle cleanup.
+// debounce, independent lock semantics, Echo range limits, reset, unknown
+// native states, presence/responses/stale rejection, mini definition and
+// lifecycle cleanup.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -162,6 +163,21 @@ class FakeElement {
     for (const handler of [...(this.listeners[type] || [])]) handler.call(this, event);
     return event;
   }
+  setPointerCapture(pointerId) {
+    this._capturedPointers = this._capturedPointers || new Set();
+    this._capturedPointers.add(String(pointerId));
+    return true;
+  }
+  releasePointerCapture(pointerId) {
+    if (this._capturedPointers) this._capturedPointers.delete(String(pointerId));
+    return true;
+  }
+  hasPointerCapture(pointerId) {
+    return !!(this._capturedPointers && this._capturedPointers.has(String(pointerId)));
+  }
+  getBoundingClientRect() {
+    return this._rect || { left: 0, top: 0, right: 200, bottom: 20, width: 200, height: 20 };
+  }
   click() {
     if (this.disabled) return;
     this.dispatch("click");
@@ -198,14 +214,22 @@ class FakeDocument {
     this.documentElement.appendChild(this.body);
     this.activeElement = null;
     this.visibilityState = "visible";
+    this._listeners = {};
+    this.defaultView = null;
   }
   createElement(tag) { return new FakeElement(tag, this); }
   createTextNode(text) { return new FakeText(text, this); }
   getElementById(id) { return this.documentElement.querySelector("#" + id); }
   querySelector(selector) { return this.documentElement.querySelector(selector); }
   querySelectorAll(selector) { return this.documentElement.querySelectorAll(selector); }
-  addEventListener() {}
-  removeEventListener() {}
+  addEventListener(type, handler) {
+    if (typeof handler !== "function" && !(handler && typeof handler.handleEvent === "function")) return;
+    (this._listeners[type] || (this._listeners[type] = [])).push(handler);
+  }
+  removeEventListener(type, handler) {
+    if (!this._listeners[type]) return;
+    this._listeners[type] = this._listeners[type].filter(item => item !== handler);
+  }
 }
 
 function createTimers() {
@@ -257,7 +281,18 @@ function makeSnapshot(overrides = {}) {
     clampedAtMax: false,
     clampedAtMin: false,
     hookActive: false,
-    supported: true
+    supported: true,
+    echoAvailable: true,
+    echoReason: null,
+    echoMode: "builtin",
+    pending: false,
+    applied: false,
+    appliedRatio: 0.95,
+    appliedAdjustmentCm: 0,
+    appliedHeightCm: 165,
+    synchronised: false,
+    applicationStatus: "idle",
+    lastApplicationError: null
   };
   return { ...base, ...overrides };
 }
@@ -267,9 +302,19 @@ function loadWorkspace() {
   const timers = createTimers();
   const registrations = [];
   const bus = { events: [], listeners: [], published: [] };
+  const windowListeners = {};
   const window = {
     console: silentConsole,
     document,
+    _listeners: windowListeners,
+    addEventListener(type, handler) {
+      if (typeof handler !== "function" && !(handler && typeof handler.handleEvent === "function")) return;
+      (windowListeners[type] || (windowListeners[type] = [])).push(handler);
+    },
+    removeEventListener(type, handler) {
+      if (!windowListeners[type]) return;
+      windowListeners[type] = windowListeners[type].filter(item => item !== handler);
+    },
     setTimeout: timers.setTimeout,
     clearTimeout: timers.clearTimeout,
     PuppetClientControlPanel: {
@@ -293,6 +338,7 @@ function loadWorkspace() {
     }
   };
   window.window = window;
+  document.defaultView = window;
   const context = vm.createContext({
     window, console: silentConsole, document, setTimeout: timers.setTimeout,
     clearTimeout: timers.clearTimeout, Date, Math, JSON, Object, Array, Number, String, Boolean,
@@ -492,6 +538,10 @@ function targetNode(rootNode) {
 function statusNode(rootNode) {
   return findData(rootNode, "data-pc-size-status") || findByClass(rootNode, "ve-status");
 }
+function statusText(rootNode) {
+  const node = statusNode(rootNode);
+  return node ? node.textContent : renderedText(rootNode);
+}
 function resetNode(rootNode) {
   return findData(rootNode, "data-pc-size-reset") ||
     (() => {
@@ -519,6 +569,25 @@ function isShown(node) {
   if (node.style && node.style.display === "none") return false;
   return true;
 }
+
+// Visible text without <style>/<script> payloads, so layout assertions inspect
+// what the user reads rather than CSS selectors.
+function renderedText(rootNode) {
+  const parts = [];
+  const visit = node => {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      parts.push(node.nodeValue || "");
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = String(node.tagName || "").toUpperCase();
+    if (tag === "STYLE" || tag === "SCRIPT") return;
+    for (const child of node.childNodes) visit(child);
+  };
+  visit(rootNode);
+  return parts.join(" ").replace(/\s+/g, " ").trim();
+}
 function setChecked(input, checked) {
   input.checked = checked;
   input.dispatch("change");
@@ -529,6 +598,116 @@ function setSlider(rootNode, value, eventType = "input") {
   slider.value = String(value);
   slider.dispatch(eventType);
   return slider;
+}
+
+function listenerList(target, type) {
+  if (!target) return [];
+  if (target._listeners) return target._listeners[type] || [];
+  if (target.listeners) return target.listeners[type] || [];
+  return [];
+}
+
+function listenerCount(target) {
+  if (!target) return 0;
+  const store = target._listeners || target.listeners || {};
+  return Object.values(store).reduce((sum, list) => sum + list.length, 0);
+}
+
+function invokeListeners(target, type, event) {
+  for (const handler of [...listenerList(target, type)]) {
+    event.currentTarget = target;
+    if (typeof handler === "function") handler.call(target, event);
+    else if (handler && typeof handler.handleEvent === "function") handler.handleEvent(event);
+  }
+}
+
+// Dispatches a DOM event through the target and then through ancestor-like
+// document/window listeners. The fake workspace is detached, but pointer
+// handlers in the real Controls panel can listen on document or window.
+function dispatchEvent(env, target, type, values = {}, bubbles = true) {
+  let propagationStopped = false;
+  let immediateStopped = false;
+  const event = {
+    type,
+    target,
+    currentTarget: target,
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() { propagationStopped = true; },
+    stopImmediatePropagation() { propagationStopped = true; immediateStopped = true; },
+    ...values
+  };
+  const dispatchTo = node => {
+    if (immediateStopped) return;
+    const list = [...listenerList(node, type)];
+    for (const handler of list) {
+      if (immediateStopped) break;
+      event.currentTarget = node;
+      if (typeof handler === "function") handler.call(node, event);
+      else if (handler && typeof handler.handleEvent === "function") handler.handleEvent(event);
+    }
+  };
+  dispatchTo(target);
+  if (!bubbles || propagationStopped) return event;
+  let parent = target && target.parentNode;
+  while (parent && !propagationStopped) {
+    dispatchTo(parent);
+    parent = parent.parentNode;
+  }
+  if (!propagationStopped) dispatchTo(env.document);
+  if (!propagationStopped) dispatchTo(env.window);
+  return event;
+}
+
+function pointerDown(env, slider, pointerId = 1) {
+  const rect = slider.getBoundingClientRect();
+  return dispatchEvent(env, slider, "pointerdown", {
+    pointerId, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1,
+    clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+    pageX: rect.left + rect.width / 2, pageY: rect.top + rect.height / 2
+  });
+}
+
+function pointerRelease(env, slider, type = "pointerup", pointerId = 1) {
+  const rect = slider.getBoundingClientRect();
+  const outside = type === "pointerup";
+  return dispatchEvent(env, slider, type, {
+    pointerId, pointerType: "mouse", isPrimary: true, button: 0, buttons: 0,
+    clientX: outside ? rect.right + 600 : rect.left + rect.width / 2,
+    clientY: outside ? rect.top - 600 : rect.top + rect.height / 2,
+    pageX: outside ? rect.right + 600 : rect.left + rect.width / 2,
+    pageY: outside ? rect.top - 600 : rect.top + rect.height / 2
+  }, type !== "lostpointercapture");
+}
+
+function dragInput(slider, value) {
+  slider.value = String(value);
+  slider.dispatch("input");
+}
+
+function sliderXFor(slider, value, min = -150, max = 40) {
+  const rect = slider.getBoundingClientRect();
+  const ratio = (Number(value) - min) / (max - min);
+  return rect.left + ratio * rect.width;
+}
+
+function dragPointer(env, slider, pointerId, value) {
+  const x = sliderXFor(slider, value);
+  const rect = slider.getBoundingClientRect();
+  return dispatchEvent(env, slider, "pointermove", {
+    pointerId, pointerType: "mouse", isPrimary: true, button: -1, buttons: 1,
+    clientX: x, clientY: rect.top + rect.height / 2, pageX: x, pageY: rect.top + rect.height / 2
+  });
+}
+
+function selectedValueText(rootNode) {
+  const direct = valueNode(rootNode);
+  if (direct) return direct.textContent;
+  const slider = sliderNode(rootNode);
+  if (!slider) return "";
+  const label = slider.getAttribute("aria-valuetext");
+  if (label) return label;
+  return slider.value;
 }
 function lastSent(ctx) {
   return ctx.sent[ctx.sent.length - 1] || null;
@@ -623,27 +802,44 @@ test("Puppet Size registers exact catalogue metadata and a complete pinned mini 
   assert.equal(mini.normalise({ adjustmentCm: -40, lockEnabled: true }).lockEnabled, true);
 });
 
-test("mini apply auto-locks slider changes, allows unlocking, resets and validates input", () => {
+test("mini apply keeps lock independent from the slider, resets explicitly and validates input", () => {
   const env = loadWorkspace();
   const mini = env.definition.mini;
 
-  const changeApi = makeMiniApi({ current: { adjustmentCm: -40, lockEnabled: true } });
+  const changeApi = makeMiniApi({ current: { adjustmentCm: -40, lockEnabled: false } });
   const changed = mini.apply(changeApi, { adjustmentCm: -80, lockEnabled: false });
-  assert.deepEqual(plain(changed), { adjustmentCm: -80, lockEnabled: true },
-    "moving the slider to a nonzero adjustment enables the lock");
-  assert.deepEqual(plain(changeApi.calls.set), [["state", { adjustmentCm: -80, lockEnabled: true }]]);
-  assert.deepEqual(plain(changeApi.calls.send), [["puppetSize.set", { adjustmentCm: -80, lockEnabled: true }]]);
+  assert.deepEqual(plain(changed), { adjustmentCm: -80, lockEnabled: false },
+    "moving the slider while unlocked leaves the lock off");
+  assert.deepEqual(plain(changeApi.calls.set), [["state", { adjustmentCm: -80, lockEnabled: false }]]);
+  assert.deepEqual(plain(changeApi.calls.send), [["puppetSize.set", { adjustmentCm: -80, lockEnabled: false }]]);
 
-  const toggleApi = makeMiniApi({ current: { adjustmentCm: -80, lockEnabled: true } });
-  const unlocked = mini.apply(toggleApi, { adjustmentCm: -80, lockEnabled: false });
-  assert.deepEqual(plain(unlocked), { adjustmentCm: -80, lockEnabled: false },
-    "toggling the lock without moving the slider preserves its requested state");
-  assert.deepEqual(plain(toggleApi.calls.send), [["puppetSize.set", { adjustmentCm: -80, lockEnabled: false }]]);
+  const lockedApi = makeMiniApi({ current: { adjustmentCm: -40, lockEnabled: true } });
+  const lockedChange = mini.apply(lockedApi, { adjustmentCm: -80, lockEnabled: true });
+  assert.deepEqual(plain(lockedChange), { adjustmentCm: -80, lockEnabled: true },
+    "moving the slider while locked leaves the lock on");
+  assert.deepEqual(plain(lockedApi.calls.send), [["puppetSize.set", { adjustmentCm: -80, lockEnabled: true }]]);
 
-  const zeroApi = makeMiniApi({ current: { adjustmentCm: -40, lockEnabled: true } });
-  const zero = mini.apply(zeroApi, { adjustmentCm: 0, lockEnabled: true });
-  assert.deepEqual(plain(zero), { adjustmentCm: 0, lockEnabled: false },
-    "sliding back to 0 cm turns the lock off");
+  const zeroLockedApi = makeMiniApi({ current: { adjustmentCm: -40, lockEnabled: true } });
+  const zeroLocked = mini.apply(zeroLockedApi, { adjustmentCm: 0, lockEnabled: true });
+  assert.deepEqual(plain(zeroLocked), { adjustmentCm: 0, lockEnabled: true },
+    "sliding to 0 cm while locked does not turn the lock off");
+
+  const zeroUnlockedApi = makeMiniApi({ current: { adjustmentCm: 40, lockEnabled: false } });
+  const zeroUnlocked = mini.apply(zeroUnlockedApi, { adjustmentCm: 0, lockEnabled: false });
+  assert.deepEqual(plain(zeroUnlocked), { adjustmentCm: 0, lockEnabled: false },
+    "sliding to 0 cm while unlocked does not turn the lock on");
+
+  const toggleOnApi = makeMiniApi({ current: { adjustmentCm: -80, lockEnabled: false } });
+  const toggledOn = mini.apply(toggleOnApi, { adjustmentCm: -80, lockEnabled: true });
+  assert.deepEqual(plain(toggledOn), { adjustmentCm: -80, lockEnabled: true },
+    "toggling the lock without moving the slider enables enforcement");
+  assert.deepEqual(plain(toggleOnApi.calls.send), [["puppetSize.set", { adjustmentCm: -80, lockEnabled: true }]]);
+
+  const toggleOffApi = makeMiniApi({ current: { adjustmentCm: -80, lockEnabled: true } });
+  const toggledOff = mini.apply(toggleOffApi, { adjustmentCm: -80, lockEnabled: false });
+  assert.deepEqual(plain(toggledOff), { adjustmentCm: -80, lockEnabled: false },
+    "toggling the lock off retains the selected adjustment");
+  assert.deepEqual(plain(toggleOffApi.calls.send), [["puppetSize.set", { adjustmentCm: -80, lockEnabled: false }]]);
 
   const invalidApi = makeMiniApi({ current: { adjustmentCm: 0, lockEnabled: false } });
   for (const invalid of [
@@ -680,8 +876,8 @@ test("mini apply auto-locks slider changes, allows unlocking, resets and validat
 
 test("workspace renders the adjustment, native height and effective height from the Puppet snapshot", () => {
   const snapshot = makeSnapshot({
-    adjustmentCm: -40, lockEnabled: true, targetRatio: 0.75, effectiveRatio: 0.75,
-    effectiveAdjustmentCm: -40, effectiveHeightCm: 125, effectiveScale: 0.789, hookActive: true
+    adjustmentCm: -40, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
+    effectiveAdjustmentCm: -40, effectiveHeightCm: 149, effectiveScale: 0.916, hookActive: true
   });
   const env = loadWorkspace();
   const ctx = makeContext(presencePeer(snapshot), {
@@ -705,65 +901,73 @@ test("workspace renders the adjustment, native height and effective height from 
   assert.equal(String(slider.value), "-40");
   assert.equal(slider.getAttribute("aria-label"), "Puppet Size adjustment");
 
-  assert.equal(valueNode(rootNode).textContent, "\u221240 cm");
+  assert.match(selectedValueText(rootNode), /40/);
   assert.equal(nativeNode(rootNode).textContent, "165 cm");
-  assert.match(effectiveNode(rootNode).textContent, /125 cm/);
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/);
   const lock = lockNode(rootNode);
   assert.ok(lock, "lock toggle exists");
   assert.equal(lock.getAttribute("aria-label"), "Lock Them at That Height");
   assert.equal(lock.checked, true);
   assert.equal(rootNode.textContent.includes("Lock Them at That Height"), true, "exact lock label is present");
   assert.equal(limitNode(rootNode) && isShown(limitNode(rootNode)), false, "limit notice is hidden when not clamped");
-  assert.match(statusNode(rootNode).textContent, /Locked/i);
-  assert.ok(targetNode(rootNode), "selected Puppet target summary exists");
-  assert.ok(targetNode(rootNode).textContent.includes("Sub") || targetNode(rootNode).textContent.includes("2"));
   assert.equal(sentByCommand(ctx, "puppetSize.get").length, 0,
     "presence metadata already supplies the snapshot, so no extra get is needed");
   assert.equal(ctx.sent.length, 0, "mounting does not send a command");
   assert.equal(ctx.responseListeners.length, 1);
   assert.equal(ctx.statusListeners.length, 1);
   assert.equal(ctx.selectionListeners.length, 1);
-  assert.ok(rootNode.textContent.includes("Bondage Club"), "footer explains the BC height convention");
 });
 
 test("native height stays honest for unknown, approximate and ForceFullHeight snapshots", () => {
   const cases = [
     {
-      name: "clamped max at native 155",
+      name: "Echo +40 cm at native 155 renders 171 cm without clamping",
       snapshot: makeSnapshot({
         adjustmentCm: 40, lockEnabled: true, nativeHeightCm: 155, nativeHeightRatio: 0.9,
-        nativeHeightAsset: "H0900", baseRatio: 0.9, targetRatio: 1, effectiveRatio: 1,
-        effectiveAdjustmentCm: 20, effectiveHeightCm: 175, effectiveScale: 1.111, clamped: true,
-        clampedAtMax: true, hookActive: true
+        nativeHeightAsset: "H0900", baseRatio: 0.9, targetRatio: 0.98, effectiveRatio: 0.98,
+        effectiveAdjustmentCm: 40, effectiveHeightCm: 171, effectiveScale: 1.089, clamped: false,
+        hookActive: true
       }),
       state: { adjustmentCm: 40, lockEnabled: true },
       native: "155 cm",
-      effective: /175 cm/,
-      limitIncludes: ["175 cm", "20 cm", "40 cm"]
+      effective: /171 cm/,
+      limitIncludes: null
     },
     {
-      name: "clamped max at native 165",
+      name: "Echo +40 cm at native 165 renders 181 cm above ratio 1.0",
       snapshot: makeSnapshot({
-        adjustmentCm: 40, lockEnabled: true, targetRatio: 1, effectiveRatio: 1,
-        effectiveAdjustmentCm: 10, effectiveHeightCm: 175, effectiveScale: 1.053, clamped: true,
-        clampedAtMax: true, hookActive: true
+        adjustmentCm: 40, lockEnabled: true, targetRatio: 1.03, effectiveRatio: 1.03,
+        effectiveAdjustmentCm: 40, effectiveHeightCm: 181, effectiveScale: 1.084, clamped: false,
+        hookActive: true
       }),
       state: { adjustmentCm: 40, lockEnabled: true },
       native: "165 cm",
-      effective: /175 cm/,
-      limitIncludes: ["175 cm", "10 cm", "40 cm"]
+      effective: /181 cm/,
+      limitIncludes: null
+    },
+    {
+      name: "Echo below -40 cm clamps truthfully and explains the limit",
+      snapshot: makeSnapshot({
+        adjustmentCm: -150, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
+        effectiveAdjustmentCm: -40, representableAdjustmentCm: -40, echoClamped: true,
+        effectiveHeightCm: 149, effectiveScale: 0.916, clamped: true, hookActive: true
+      }),
+      state: { adjustmentCm: -150, lockEnabled: true },
+      native: "165 cm",
+      effective: /149 cm/,
+      limitIncludes: ["\u221240 cm", "\u2212150 cm"]
     },
     {
       name: "unknown native height falls back to scale",
       snapshot: makeSnapshot({
         adjustmentCm: -40, lockEnabled: true, nativeHeightCm: null, nativeHeightRatio: 1,
-        nativeHeightAsset: null, nativeHeightExact: false, baseRatio: 1, targetRatio: 0.8,
-        effectiveRatio: 0.8, effectiveAdjustmentCm: -40, effectiveHeightCm: null,
-        effectiveScale: 0.8, hookActive: true
+        nativeHeightAsset: null, nativeHeightExact: false, baseRatio: 1, targetRatio: 0.92,
+        effectiveRatio: 0.92, effectiveAdjustmentCm: -40, effectiveHeightCm: null,
+        effectiveScale: 0.92, hookActive: true
       }),
       state: { adjustmentCm: -40, lockEnabled: true },
       native: /Not recognised/,
-      effective: /80% of normal visual size/,
+      effective: /92% of normal visual size/,
       limitIncludes: null
     },
     {
@@ -775,20 +979,20 @@ test("native height stays honest for unknown, approximate and ForceFullHeight sn
       }),
       state: { adjustmentCm: 0, lockEnabled: false },
       native: /≈ 163 cm/,
-      effective: /Normal height/i,
+      effective: /163 cm|Normal height/i,
       limitIncludes: null
     },
     {
       name: "ForceFullHeight uses the forced baseline and reports the override",
       snapshot: makeSnapshot({
         adjustmentCm: -40, lockEnabled: true, nativeHeightCm: 155, nativeHeightRatio: 0.9,
-        nativeHeightAsset: "H0900", forceFullHeight: true, baseRatio: 1, targetRatio: 0.8,
-        effectiveRatio: 0.8, effectiveAdjustmentCm: -40, effectiveHeightCm: 135,
-        effectiveScale: 0.8, hookActive: true
+        nativeHeightAsset: "H0900", forceFullHeight: true, baseRatio: 1, targetRatio: 0.92,
+        effectiveRatio: 0.92, effectiveAdjustmentCm: -40, effectiveHeightCm: 159,
+        effectiveScale: 0.92, hookActive: true
       }),
       state: { adjustmentCm: -40, lockEnabled: true },
       native: "155 cm",
-      effective: /135 cm/,
+      effective: /159 cm/,
       baselineExpected: true,
       limitIncludes: null
     }
@@ -819,13 +1023,6 @@ test("native height stays honest for unknown, approximate and ForceFullHeight sn
     } else if (limit) {
       assert.equal(isShown(limit), false, item.name + " hides the clamp notice");
     }
-    const baseline = baselineNode(rootNode);
-    if (item.baselineExpected) {
-      assert.ok(baseline && isShown(baseline), item.name + " shows the full-height note");
-      assert.match(baseline.textContent, /full height/i);
-    } else if (baseline) {
-      assert.equal(isShown(baseline), false, item.name + " hides the full-height note");
-    }
     cleanup();
   }
 });
@@ -847,15 +1044,15 @@ test("workspace waits for unknown native data, requests one snapshot and disable
     "repeated presence updates without a snapshot do not loop get requests");
 
   const snapshot = makeSnapshot({
-    adjustmentCm: -40, lockEnabled: true, targetRatio: 0.75, effectiveRatio: 0.75,
-    effectiveAdjustmentCm: -40, effectiveHeightCm: 125, effectiveScale: 0.789, hookActive: true
+    adjustmentCm: -40, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
+    effectiveAdjustmentCm: -40, effectiveHeightCm: 149, effectiveScale: 0.916, hookActive: true
   });
   ctx.respond({
     from: "2", to: "1", command: "puppetSize.get", requestId: gets[0].requestId,
     status: "ok", result: snapshot
   });
   assert.equal(nativeNode(rootNode).textContent, "165 cm", "get response supplies the native height");
-  assert.match(effectiveNode(rootNode).textContent, /125 cm/);
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/);
 
   const offlineEnv = loadWorkspace();
   const offlineCtx = makeContext({ id: "2", label: "Sub", bonded: false, metadata: {} });
@@ -864,54 +1061,49 @@ test("workspace waits for unknown native data, requests one snapshot and disable
   assert.equal(sliderNode(offlineRoot).disabled, true, "slider is disabled without a verified tether");
   assert.equal(lockNode(offlineRoot).disabled, true, "lock toggle is disabled without a verified tether");
   assert.equal(resetNode(offlineRoot).disabled, true, "reset is disabled without a verified tether");
-  assert.equal(stepButton(offlineRoot, 10).disabled, true);
-  assert.equal(stepButton(offlineRoot, -10).disabled, true);
   assert.equal(offlineCtx.sent.length, 0, "offline selection sends no get or set");
-  assert.match(statusNode(offlineRoot).textContent, /tether is not verified/i);
   offline.cleanup();
 });
 
-test("slider changes are optimistic, debounced, coalesced and flush immediately on change", () => {
+test("slider changes update intent immediately without changing lock, coalesce with bounded scheduling and flush on change", () => {
   const snapshot = makeSnapshot();
   const env = loadWorkspace();
   const ctx = makeContext(presencePeer(snapshot));
   const { workspace, cleanup } = mount(env, ctx);
   const rootNode = workspace.children[0];
   const slider = sliderNode(rootNode);
+  const lock = lockNode(rootNode);
   assert.equal(ctx.sent.length, 0);
+  assert.equal(lock.checked, false, "initial lock is off");
 
-  slider.value = "-100";
-  slider.dispatch("input");
-  assert.equal(valueNode(rootNode).textContent, "\u2212100 cm", "value display updates immediately");
+  dragInput(slider, "-100");
+  assert.match(selectedValueText(rootNode), /100/, "selected adjustment updates immediately");
   assert.equal(String(slider.value), "-100");
-  assert.equal(lockNode(rootNode).checked, true, "moving off 0 cm auto-enables the lock");
-  assert.deepEqual(plain(ctx.settings[2].state), { adjustmentCm: -100, lockEnabled: true },
-    "optimistic requested state is saved locally");
+  assert.equal(lock.checked, false, "moving the slider while unlocked must not enable the lock");
+  assert.deepEqual(plain(ctx.settings[2].state), { adjustmentCm: -100, lockEnabled: false },
+    "optimistic selection is saved locally with the unchanged lock state");
   assert.ok(env.bus.published.some(event =>
     event.controlId === "puppet-size" && event.peerId === "2" && event.source === "workspace" &&
-    event.state.adjustmentCm === -100 && event.state.lockEnabled === true),
-    "optimistic state is published to the mini bus");
-  assert.equal(ctx.sent.length, 0, "slider input waits for the debounce window");
+    event.state.adjustmentCm === -100 && event.state.lockEnabled === false),
+    "optimistic state is published to the mini bus without forcing lock on");
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0, "slider input waits for the bounded debounce");
   assert.equal(env.timers.pending(), 1, "one debounce timer is active");
 
   env.timers.advance(50);
-  slider.value = "-30";
-  slider.dispatch("input");
-  assert.equal(valueNode(rootNode).textContent, "\u221230 cm");
+  dragInput(slider, "-73");
+  assert.equal(String(slider.value), "-70", "input snaps to the nearest 10 cm step");
+  assert.match(selectedValueText(rootNode), /70/);
+  assert.equal(lock.checked, false, "snapping to a nonzero value keeps the lock off");
   assert.equal(env.timers.pending(), 1, "new input replaces the pending debounce timer");
-  assert.match(effectiveNode(rootNode).textContent, /135 cm/,
-    "effective height updates optimistically from the snapshot base");
-  env.timers.advance(119);
-  assert.equal(ctx.sent.length, 0, "debounce has not elapsed yet");
-  env.timers.advance(1);
+  env.timers.advance(200);
   assert.equal(env.timers.pending(), 0, "debounce timer clears after firing");
   const sets = sentByCommand(ctx, "puppetSize.set");
   assert.equal(sets.length, 1, "rapid slider changes coalesce to one command");
-  assert.deepEqual(sets[0].payload, { adjustmentCm: -30, lockEnabled: true });
+  assert.deepEqual(sets[0].payload, { adjustmentCm: -70, lockEnabled: false });
   assert.equal(sets[0].participantId, "2");
 
   // A change event with the already-sent value must not send a duplicate.
-  slider.value = "-30";
+  slider.value = "-70";
   slider.dispatch("change");
   assert.equal(sentByCommand(ctx, "puppetSize.set").length, 1,
     "unchanged state does not send another command");
@@ -925,21 +1117,101 @@ test("slider changes are optimistic, debounced, coalesced and flush immediately 
   assert.equal(env.timers.pending(), 0, "change cancels the pending timer");
   const afterChange = sentByCommand(ctx, "puppetSize.set");
   assert.equal(afterChange.length, 2, "change flushes immediately");
-  assert.deepEqual(afterChange[1].payload, { adjustmentCm: -20, lockEnabled: true });
+  assert.deepEqual(afterChange[1].payload, { adjustmentCm: -20, lockEnabled: false },
+    "unlocked adjustment is sent without auto-enabling the lock");
 
-  // Exact boundaries are accepted and reflected.
+  // Exact boundaries are accepted and reflected without touching the lock.
   setSlider(rootNode, -150, "input");
-  assert.equal(valueNode(rootNode).textContent, "\u2212150 cm");
-  env.timers.advance(120);
-  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: -150, lockEnabled: true });
+  assert.equal(String(slider.value), "-150");
+  assert.equal(lock.checked, false);
+  env.timers.advance(200);
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: -150, lockEnabled: false });
   setSlider(rootNode, 40, "input");
-  assert.equal(valueNode(rootNode).textContent, "+40 cm");
-  env.timers.advance(120);
-  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 40, lockEnabled: true });
+  assert.equal(String(slider.value), "40");
+  assert.equal(lock.checked, false);
+  env.timers.advance(200);
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 40, lockEnabled: false });
+  cleanup();
+
+  // Locked dragging keeps the lock on, including when moving to zero.
+  const lockedEnv = loadWorkspace();
+  const lockedCtx = makeContext(presencePeer(makeSnapshot()),
+    { settings: { 2: { state: { adjustmentCm: -40, lockEnabled: true } } } });
+  const lockedMount = mount(lockedEnv, lockedCtx);
+  const lockedRoot = lockedMount.workspace.children[0];
+  const lockedSlider = sliderNode(lockedRoot);
+  const lockedLock = lockNode(lockedRoot);
+  assert.equal(lockedLock.checked, true);
+  dragInput(lockedSlider, "-60");
+  assert.equal(lockedLock.checked, true, "moving the slider while locked keeps the lock on");
+  assert.match(effectiveNode(lockedRoot).textContent, /149 cm/,
+    "locked effective height preview updates immediately during dragging (Echo clamp -40 cm)");
+  assert.equal(isShown(limitNode(lockedRoot)), true,
+    "Echo range limit is shown truthfully while dragging below -40 cm");
+  assert.match(limitNode(lockedRoot).textContent, /\u221240 cm/);
+  lockedEnv.timers.advance(200);
+  assert.deepEqual(lastSent(lockedCtx).payload, { adjustmentCm: -60, lockEnabled: true });
+  dragInput(lockedSlider, "0");
+  assert.equal(lockedLock.checked, true, "sliding to 0 while locked does not auto-unlock");
+  lockedEnv.timers.advance(200);
+  assert.deepEqual(lastSent(lockedCtx).payload, { adjustmentCm: 0, lockEnabled: true });
+  lockedMount.cleanup();
+});
+
+test("workspace follows the simplified layout with only native height, effective height, slider, lock and Reset", () => {
+  const snapshot = makeSnapshot({
+    adjustmentCm: -40, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
+    effectiveAdjustmentCm: -40, effectiveHeightCm: 149, effectiveScale: 0.916, hookActive: true
+  });
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(snapshot), {
+    settings: { 2: { state: { adjustmentCm: -40, lockEnabled: true } } }
+  });
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  const text = renderedText(rootNode);
+
+  assert.ok(nativeNode(rootNode), "native BC height is shown");
+  assert.ok(effectiveNode(rootNode), "effective height is shown");
+  assert.ok(sliderNode(rootNode), "adjustment slider is shown");
+  assert.ok(lockNode(rootNode), "lock toggle is shown");
+  assert.ok(resetNode(rootNode), "Reset is shown");
+  assert.equal(nativeNode(rootNode).textContent, "165 cm");
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/);
+  assert.equal(lockNode(rootNode).checked, true);
+  assert.ok(text.includes("Lock Them at That Height"), "exact lock label is shown");
+
+  assert.equal(findData(rootNode, "data-pc-size-requested"), null,
+    "separate requested-change display is removed");
+  assert.equal(findData(rootNode, "data-pc-size-target"), null,
+    "selected-target line is not part of the simplified menu");
+  assert.equal(findData(rootNode, "data-pc-size-effective-detail"), null,
+    "second effective status line is not part of the simplified menu");
+  assert.equal(statusText(rootNode).trim(), "",
+    "footer does not repeat locked or preview status summaries");
+  assert.doesNotMatch(text, /Requested change/i, "requested-change card copy is removed");
+  assert.equal(findAllData(rootNode, "data-pc-size-step").length, 0,
+    "precision step buttons are removed from the simplified menu");
+  const buttons = [];
+  walk(rootNode, node => { if (node.tagName === "BUTTON") buttons.push(node); });
+  assert.equal(buttons.length, 1, "Reset is the only action button");
+  assert.equal(buttons[0], resetNode(rootNode));
+  assert.doesNotMatch(text, /Height comparison|Visual scale|Adjustments follow Bondage Club|fixed-position|unlocking returns/i,
+    "old headings and the long explanatory block are removed");
+
+  let longestParagraph = "";
+  walk(rootNode, node => {
+    if (!isShown(node)) return;
+    if (node.tagName === "P" && node.textContent.length > longestParagraph.length) {
+      longestParagraph = node.textContent;
+    }
+  });
+  assert.ok(longestParagraph.length <= 200,
+    "no large explanatory paragraph remains (longest: " + longestParagraph.length + " chars)");
   cleanup();
 });
 
-test("step buttons, bounds and Reset cover precision and return to normal height", () => {
+test("slider bounds are accepted, Reset returns to 0 and unlocks, and defaults disable Reset", () => {
   const snapshot = makeSnapshot();
   const env = loadWorkspace();
   const ctx = makeContext(presencePeer(snapshot), {
@@ -947,29 +1219,16 @@ test("step buttons, bounds and Reset cover precision and return to normal height
   });
   const { workspace, cleanup } = mount(env, ctx);
   const rootNode = workspace.children[0];
-
-  const plus = stepButton(rootNode, 10);
-  const minus = stepButton(rootNode, -10);
-  assert.ok(plus && minus, "both step buttons exist");
-
-  plus.click();
-  assert.equal(valueNode(rootNode).textContent, "\u221230 cm");
-  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 1, "step applies immediately");
-  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: -30, lockEnabled: true });
-
-  minus.click();
-  minus.click();
-  assert.equal(valueNode(rootNode).textContent, "\u221250 cm");
-  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 3);
-  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: -50, lockEnabled: true });
-
+  const slider = sliderNode(rootNode);
   const reset = resetNode(rootNode);
   assert.ok(reset, "reset button exists");
+  assert.equal(reset.disabled, false);
+
   reset.click();
-  assert.equal(valueNode(rootNode).textContent, "0 cm");
-  assert.equal(String(sliderNode(rootNode).value), "0");
+  assert.equal(String(slider.value), "0");
+  assert.match(selectedValueText(rootNode), /(^|\s)0(\s|$)|0 cm/);
   assert.equal(lockNode(rootNode).checked, false, "reset turns the lock off");
-  assert.match(effectiveNode(rootNode).textContent, /Normal height/i);
+  assert.equal(nativeNode(rootNode).textContent, "165 cm", "native height is unchanged by Reset");
   assert.deepEqual(plain(ctx.settings[2].state), { adjustmentCm: 0, lockEnabled: false });
   assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 0, lockEnabled: false });
   const countAfterReset = sentByCommand(ctx, "puppetSize.set").length;
@@ -977,27 +1236,19 @@ test("step buttons, bounds and Reset cover precision and return to normal height
   reset.click();
   assert.equal(sentByCommand(ctx, "puppetSize.set").length, countAfterReset);
 
-  plus.click();
-  assert.equal(valueNode(rootNode).textContent, "+10 cm");
-  assert.equal(lockNode(rootNode).checked, true, "stepping to a nonzero size enables the lock");
-  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 10, lockEnabled: true });
+  setSlider(rootNode, -150, "change");
+  assert.equal(String(slider.value), "-150", "minimum -150 cm is accepted");
+  assert.equal(lockNode(rootNode).checked, false, "boundary change keeps the lock off");
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: -150, lockEnabled: false });
+  setSlider(rootNode, 40, "change");
+  assert.equal(String(slider.value), "40", "maximum +40 cm is accepted");
+  assert.equal(lockNode(rootNode).checked, false, "boundary change keeps the lock off");
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 40, lockEnabled: false });
+  assert.equal(nativeNode(rootNode).textContent, "165 cm", "native height stays distinct from adjustments");
   cleanup();
-
-  const minEnv = loadWorkspace();
-  const minCtx = makeContext(presencePeer(snapshot), {
-    settings: { 2: { state: { adjustmentCm: -150, lockEnabled: true } } }
-  });
-  const minMount = mount(minEnv, minCtx);
-  const minRoot = minMount.workspace.children[0];
-  assert.equal(stepButton(minRoot, -10).disabled, true, "cannot step below -150 cm");
-  assert.equal(stepButton(minRoot, 10).disabled, false);
-  setSlider(minRoot, 40, "change");
-  assert.equal(stepButton(minRoot, 10).disabled, true, "cannot step above +40 cm");
-  assert.equal(stepButton(minRoot, -10).disabled, false);
-  minMount.cleanup();
 });
 
-test("Lock Them at That Height toggles enforcement, preserves remembered adjustment and never blocks native height", () => {
+test("Lock Them at That Height is controlled only by its toggle and preserves the selected adjustment", () => {
   const snapshot = makeSnapshot();
   const env = loadWorkspace();
   const ctx = makeContext(presencePeer(snapshot), {
@@ -1005,33 +1256,43 @@ test("Lock Them at That Height toggles enforcement, preserves remembered adjustm
   });
   const { workspace, cleanup } = mount(env, ctx);
   const rootNode = workspace.children[0];
+  const slider = sliderNode(rootNode);
   const lock = lockNode(rootNode);
-  assert.equal(valueNode(rootNode).textContent, "\u221240 cm", "unlocked requested adjustment is still shown");
+  assert.equal(String(slider.value), "-40", "unlocked saved adjustment is restored");
+  assert.match(selectedValueText(rootNode), /40/);
   assert.equal(lock.checked, false);
-  assert.match(effectiveNode(rootNode).textContent, /Normal height/i,
-    "unlocked means the Puppet's normal height is displayed");
-  assert.match(statusNode(rootNode).textContent, /Unlocked/i);
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/i,
+    "effective display remains truthful for the unlocked state");
   assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0, "loading an unlocked saved target does not send");
 
   setChecked(lock, true);
-  assert.match(effectiveNode(rootNode).textContent, /125 cm/);
+  assert.equal(lock.checked, true);
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/);
   assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: -40, lockEnabled: true });
   assert.equal(sentByCommand(ctx, "puppetSize.set").length, 1);
-  assert.match(statusNode(rootNode).textContent, /Locked/i);
 
   setChecked(lock, false);
-  assert.match(effectiveNode(rootNode).textContent, /Normal height/i);
-  assert.equal(valueNode(rootNode).textContent, "\u221240 cm", "adjustment stays remembered while unlocked");
+  assert.equal(lock.checked, false);
+  assert.equal(String(slider.value), "-40", "adjustment stays selected while unlocked");
   assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: -40, lockEnabled: false });
   assert.equal(sentByCommand(ctx, "puppetSize.set").length, 2);
-  assert.match(statusNode(rootNode).textContent, /Unlocked/i);
+  assert.equal(nativeNode(rootNode).textContent, "165 cm", "native height stays untouched by lock changes");
 
-  // Locking at 0 cm is allowed but shows normal height and does not clamp.
+  // Locking at 0 cm is allowed when the user explicitly enables the toggle.
   setSlider(rootNode, 0, "change");
   assert.equal(lock.checked, false);
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 0, lockEnabled: false });
   setChecked(lock, true);
+  assert.equal(lock.checked, true);
   assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 0, lockEnabled: true });
-  assert.match(effectiveNode(rootNode).textContent, /Normal height/i);
+  assert.doesNotMatch(effectiveNode(rootNode).textContent, /NaN|undefined/i);
+
+  // Moving the slider from a locked zero must keep the lock on and enforce the new value.
+  dragInput(slider, "-40");
+  assert.equal(lock.checked, true, "moving from a locked zero keeps the lock on");
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/);
+  env.timers.advance(200);
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: -40, lockEnabled: true });
   cleanup();
 });
 
@@ -1045,45 +1306,48 @@ test("responses ignore stale or superseded replies, apply confirmations and surf
   setSlider(rootNode, -40, "change");
   const first = sentByCommand(ctx, "puppetSize.set")[0];
   assert.ok(first);
-  assert.deepEqual(first.payload, { adjustmentCm: -40, lockEnabled: true });
+  assert.deepEqual(first.payload, { adjustmentCm: -40, lockEnabled: false });
 
   // Presence must not overwrite a newer pending optimistic selection.
   const stalePresence = makeSnapshot({
-    adjustmentCm: -80, lockEnabled: true, targetRatio: 0.55, effectiveRatio: 0.55,
-    effectiveAdjustmentCm: -80, effectiveHeightCm: 85, effectiveScale: 0.579, hookActive: true
+    adjustmentCm: -80, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
+    effectiveAdjustmentCm: -40, representableAdjustmentCm: -40, echoClamped: true,
+    effectiveHeightCm: 149, effectiveScale: 0.916, clamped: true, hookActive: true
   });
   ctx.participantStatus(presencePeer(stalePresence));
-  assert.equal(valueNode(rootNode).textContent, "\u221240 cm", "pending optimistic intent is preserved");
+  assert.match(selectedValueText(rootNode), /40/, "pending optimistic intent is preserved");
   assert.equal(String(sliderNode(rootNode).value), "-40");
+  assert.equal(lockNode(rootNode).checked, false, "stale presence cannot change the lock state");
 
   // Superseded requestId is ignored.
   ctx.respond({
     from: "2", command: "puppetSize.set", requestId: "wrong-id",
     status: "ok", controlRevision: 1, result: stalePresence
   });
-  assert.equal(valueNode(rootNode).textContent, "\u221240 cm");
+  assert.match(selectedValueText(rootNode), /40/);
   assert.notEqual(lastSent(ctx), null);
 
   const confirmedSnapshot = makeSnapshot({
-    adjustmentCm: -40, lockEnabled: true, targetRatio: 0.75, effectiveRatio: 0.75,
-    effectiveAdjustmentCm: -40, effectiveHeightCm: 125, effectiveScale: 0.789, hookActive: true
+    adjustmentCm: -40, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
+    effectiveAdjustmentCm: -40, effectiveHeightCm: 149, effectiveScale: 0.916, hookActive: true
   });
   ctx.respond({
     from: "2", command: "puppetSize.set", requestId: first.requestId,
     status: "ok", controlRevision: 1, result: confirmedSnapshot
   });
-  assert.match(effectiveNode(rootNode).textContent, /125 cm/);
-  assert.doesNotMatch(statusNode(rootNode).textContent, /Applying|pending/i);
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/);
+  assert.equal(lockNode(rootNode).checked, true, "confirmation adopts the confirmed lock state");
+  assert.doesNotMatch(statusText(rootNode), /Applying|pending/i);
 
   // No pending request: a fresh presence snapshot is adopted for consistency.
   ctx.participantStatus(presencePeer(makeSnapshot({
     adjustmentCm: -20, lockEnabled: false, targetRatio: 0.95, effectiveRatio: 0.95,
     effectiveAdjustmentCm: 0, effectiveHeightCm: 165, effectiveScale: 1, hookActive: false
   })));
-  assert.equal(valueNode(rootNode).textContent, "\u221220 cm");
+  assert.match(selectedValueText(rootNode), /20/);
   assert.equal(String(sliderNode(rootNode).value), "-20");
   assert.equal(lockNode(rootNode).checked, false);
-  assert.match(effectiveNode(rootNode).textContent, /Normal height/i);
+  assert.match(effectiveNode(rootNode).textContent, /157 cm/);
 
   // Error response reports failure and clears the pending state.
   setSlider(rootNode, -100, "change");
@@ -1092,13 +1356,13 @@ test("responses ignore stale or superseded replies, apply confirmations and surf
     from: "2", command: "puppetSize.set", requestId: failed.requestId,
     status: "error", error: { message: "locked by BC" }
   });
-  assert.match(statusNode(rootNode).textContent, /Could not apply Puppet Size/i);
-  assert.ok(statusNode(rootNode).textContent.includes("locked by BC"));
-  assert.equal(valueNode(rootNode).textContent, "\u221220 cm",
+  assert.match(statusText(rootNode), /Could not apply Puppet Size/i);
+  assert.ok(statusText(rootNode).includes("locked by BC"));
+  assert.match(selectedValueText(rootNode), /20/,
     "failed command reverts the displayed adjustment to the last confirmed value");
   assert.equal(String(sliderNode(rootNode).value), "-20");
-  assert.equal(lockNode(rootNode).checked, false, "failed unlock/apply does not leave the lock indicator wrong");
-  assert.match(effectiveNode(rootNode).textContent, /Normal height/i);
+  assert.equal(lockNode(rootNode).checked, false, "failed apply does not leave the lock indicator wrong");
+  assert.match(effectiveNode(rootNode).textContent, /157 cm/);
   assert.deepEqual(plain(ctx.settings[2].state), { adjustmentCm: -20, lockEnabled: false },
     "failed target is replaced by the confirmed state locally");
   cleanup();
@@ -1115,7 +1379,7 @@ test("responses ignore stale or superseded replies, apply confirmations and surf
   });
   const revMount = mount(revEnv, revCtx);
   const revRoot = revMount.workspace.children[0];
-  assert.equal(valueNode(revRoot).textContent, "\u221260 cm");
+  assert.match(selectedValueText(revRoot), /60/);
   setChecked(lockNode(revRoot), false);
   const unlockReq = lastSent(revCtx);
   assert.deepEqual(unlockReq.payload, { adjustmentCm: -60, lockEnabled: false });
@@ -1124,21 +1388,21 @@ test("responses ignore stale or superseded replies, apply confirmations and surf
     status: "ok", controlRevision: 4,
     result: makeSnapshot({ adjustmentCm: 0, lockEnabled: false })
   });
-  assert.equal(valueNode(revRoot).textContent, "\u221260 cm", "stale revision response is ignored");
+  assert.match(selectedValueText(revRoot), /60/, "stale revision response is ignored");
   assert.equal(lockNode(revRoot).checked, false);
-  assert.match(statusNode(revRoot).textContent, /Applying|pending/i);
+  assert.match(statusText(revRoot), /Applying|pending|Saved locally|waiting/i);
   revCtx.respond({
     from: "2", command: "puppetSize.set", requestId: unlockReq.requestId,
     status: "queued"
   });
-  assert.match(statusNode(revRoot).textContent, /waiting for Puppet|pending|saved locally/i);
+  assert.match(statusText(revRoot), /waiting for Puppet|pending|saved locally/i);
   revMount.cleanup();
 });
 
 test("failed set or unlock rolls back and failed records never reopen as applied", () => {
   const lockedSnapshot = makeSnapshot({
-    adjustmentCm: -40, lockEnabled: true, targetRatio: 0.75, effectiveRatio: 0.75,
-    effectiveAdjustmentCm: -40, effectiveHeightCm: 125, effectiveScale: 0.789, hookActive: true
+    adjustmentCm: -40, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
+    effectiveAdjustmentCm: -40, effectiveHeightCm: 149, effectiveScale: 0.916, hookActive: true
   });
   const env = loadWorkspace();
   const ctx = makeContext(presencePeer(lockedSnapshot), {
@@ -1146,7 +1410,7 @@ test("failed set or unlock rolls back and failed records never reopen as applied
   });
   const mounted = mount(env, ctx);
   const rootNode = mounted.workspace.children[0];
-  assert.equal(valueNode(rootNode).textContent, "\u221240 cm");
+  assert.match(selectedValueText(rootNode), /40/);
   assert.equal(lockNode(rootNode).checked, true);
   setChecked(lockNode(rootNode), false);
   const unlock = lastSent(ctx);
@@ -1155,12 +1419,12 @@ test("failed set or unlock rolls back and failed records never reopen as applied
     from: "2", command: "puppetSize.set", requestId: unlock.requestId,
     status: "error", error: { message: "refresh failed" }
   });
-  assert.equal(valueNode(rootNode).textContent, "\u221240 cm");
+  assert.match(selectedValueText(rootNode), /40/);
   assert.equal(lockNode(rootNode).checked, true, "failed unlock restores the confirmed lock state");
-  assert.match(effectiveNode(rootNode).textContent, /125 cm/, "effective size returns to the confirmed target");
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/, "effective size returns to the confirmed target");
   assert.deepEqual(plain(ctx.settings[2].state), { adjustmentCm: -40, lockEnabled: true },
     "confirmed locked state is saved again after the failure");
-  assert.match(statusNode(rootNode).textContent, /refresh failed/i);
+  assert.match(statusText(rootNode), /refresh failed/i);
   mounted.cleanup();
 
   // Reopening with a failed requested record must not show the failed payload as applied.
@@ -1176,10 +1440,11 @@ test("failed set or unlock rolls back and failed records never reopen as applied
   });
   const reopened = mount(reopenEnv, reopenCtx);
   const reopenRoot = reopened.workspace.children[0];
-  assert.equal(valueNode(reopenRoot).textContent, "\u221240 cm",
+  assert.match(selectedValueText(reopenRoot), /40/,
     "failed record payload is ignored in favour of confirmed state");
+  assert.equal(String(sliderNode(reopenRoot).value), "-40");
   assert.equal(lockNode(reopenRoot).checked, true);
-  assert.match(effectiveNode(reopenRoot).textContent, /125 cm/);
+  assert.match(effectiveNode(reopenRoot).textContent, /149 cm/);
   reopened.cleanup();
 });
 
@@ -1192,12 +1457,12 @@ test("unsupported Puppet snapshot reports unavailability and disables controls",
   const ctx = makeContext(presencePeer(unsupported));
   const mounted = mount(env, ctx);
   const rootNode = mounted.workspace.children[0];
-  assert.equal(nativeNode(rootNode).textContent, "Unavailable");
-  assert.equal(effectiveNode(rootNode).textContent, "Not applied");
+  assert.match(nativeNode(rootNode).textContent, /Unavailable|Not available|Unknown/i);
+  assert.match(effectiveNode(rootNode).textContent, /Not applied|Unavailable|Not available/i);
+  assert.match(renderedText(rootNode), /unavailable|not available/i);
   assert.equal(sliderNode(rootNode).disabled, true, "size slider is disabled when BC controls are unavailable");
   assert.equal(lockNode(rootNode).disabled, true);
   assert.equal(resetNode(rootNode).disabled, true);
-  assert.match(statusNode(rootNode).textContent, /unavailable/i);
   assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0);
   mounted.cleanup();
 
@@ -1212,7 +1477,7 @@ test("unsupported Puppet snapshot reports unavailability and disables controls",
     from: "2", to: "1", command: "puppetSize.get", requestId: gets[0].requestId,
     status: "unsupported", error: { message: "Height controls unavailable" }
   });
-  assert.match(statusNode(getRoot).textContent, /Height controls unavailable/i);
+  assert.match(renderedText(getRoot), /Height controls unavailable|unavailable/i);
   getMounted.cleanup();
 });
 
@@ -1226,14 +1491,15 @@ test("mini workspace state bus events update the open workspace and lifecycle cl
   const rootNode = workspace.children[0];
 
   env.emitBus({ peerId: "2", source: "mini", state: { adjustmentCm: -70, lockEnabled: true } });
-  assert.equal(valueNode(rootNode).textContent, "\u221270 cm", "mini changes sync into the workspace");
+  assert.match(selectedValueText(rootNode), /70/, "mini changes sync into the workspace");
   assert.equal(String(sliderNode(rootNode).value), "-70");
   assert.deepEqual(plain(ctx.settings[2].state), { adjustmentCm: -70, lockEnabled: true },
     "mini changes persist locally");
 
   // Other peers' mini events are ignored.
   env.emitBus({ peerId: "3", source: "mini", state: { adjustmentCm: 10, lockEnabled: true } });
-  assert.equal(valueNode(rootNode).textContent, "\u221270 cm");
+  assert.match(selectedValueText(rootNode), /70/);
+  assert.equal(String(sliderNode(rootNode).value), "-70");
 
   // Pending debounce timer and listeners are cleaned up on unmount.
   const slider = sliderNode(rootNode);
@@ -1267,9 +1533,529 @@ test("mini workspace state bus events update the open workspace and lifecycle cl
   secondEnv.timers.advance(50);
   secondCtx.select({ id: "3", label: "Other", bonded: true, metadata: { puppetSize: makeSnapshot() } });
   assert.equal(secondEnv.timers.pending(), 0, "selection change clears pending debounce");
-  assert.equal(valueNode(secondRoot).textContent, "0 cm");
+  assert.equal(String(sliderNode(secondRoot).value), "0");
   assert.equal(secondCtx.sent.length, 0, "cancelled debounce for the previous Puppet sends nothing");
   second.cleanup();
+});
+
+test("pointer drag snaps to 10 cm, previews effective height immediately, coalesces direction changes and finalizes on pointerup outside", () => {
+  const snapshot = makeSnapshot({
+    adjustmentCm: -40, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
+    effectiveAdjustmentCm: -40, effectiveHeightCm: 149, effectiveScale: 0.916, hookActive: true
+  });
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(snapshot), {
+    settings: { 2: { state: { adjustmentCm: -40, lockEnabled: true } } }
+  });
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  const slider = sliderNode(rootNode);
+  const lock = lockNode(rootNode);
+  assert.equal(String(slider.value), "-40");
+  assert.equal(lock.checked, true);
+
+  pointerDown(env, slider, 7);
+  assert.equal(slider.hasPointerCapture(7), true, "pointer capture keeps the drag attached to the thumb");
+  dragPointer(env, slider, 7, -60);
+  assert.equal(String(slider.value), "-60", "pointer drag tracks and snaps to a 10 cm increment");
+  assert.match(selectedValueText(rootNode), /60/, "selected value updates synchronously during drag");
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/,
+    "effective height preview updates immediately while locked");
+  assert.equal(lock.checked, true, "drag never changes the lock state");
+  assert.equal(env.timers.pending(), 1, "one bounded timer is scheduled during a drag");
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0, "intermediate drag values are not sent");
+
+  const rapidValues = [-130, -80, -120, 20, -150, 40, -70];
+  for (const target of rapidValues) {
+    dragPointer(env, slider, 7, target);
+    const value = Number(slider.value);
+    assert.equal(Number.isInteger(value / 10), true,
+      "every rapid pointer move snaps to 10 cm (got " + slider.value + ")");
+    assert.equal(value, target, "pointer movement tracks the requested position");
+    assert.equal(lock.checked, true, "rapid direction changes never change the lock");
+    assert.ok(env.timers.pending() <= 1, "scheduling stays bounded during rapid changes");
+    assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0,
+      "no appearance update is sent before the drag finishes");
+  }
+  // An in-range value shows the effective preview moving immediately and
+  // hides the Echo limit note again.
+  dragPointer(env, slider, 7, 20);
+  assert.equal(String(slider.value), "20");
+  assert.match(effectiveNode(rootNode).textContent, /173 cm/,
+    "in-range drag preview updates immediately (0.95 + 0.04 = 0.99 -> 173 cm)");
+  assert.equal(isShown(limitNode(rootNode)), false, "Echo limit note hides for in-range values");
+  // Raw input values from non-pointer sources (for example assistive input)
+  // must also snap exactly to the nearest 10 cm step.
+  dragInput(slider, "-72");
+  assert.equal(String(slider.value), "-70", "final direction wins and snaps to -70 cm");
+  assert.match(selectedValueText(rootNode), /70/);
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/,
+    "effective preview matches the final dragged value");
+  assert.equal(env.timers.pending(), 1);
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0);
+
+  pointerRelease(env, slider, "pointerup", 7);
+  assert.equal(slider.hasPointerCapture(7), false, "pointer capture is released when the drag ends");
+  assert.equal(env.timers.pending(), 0, "pointerup outside the slider finishes the interaction");
+  const sets = sentByCommand(ctx, "puppetSize.set");
+  assert.equal(sets.length, 1, "the final release value is applied once");
+  assert.deepEqual(sets[0].payload, { adjustmentCm: -70, lockEnabled: true });
+  assert.equal(String(slider.value), "-70");
+  assert.equal(lock.checked, true);
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/);
+
+  slider.value = "-70";
+  slider.dispatch("change");
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 1,
+    "a trailing change for the already-sent value sends no duplicate");
+  env.timers.advance(500);
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 1, "no delayed duplicate is sent");
+  cleanup();
+});
+
+test("pointercancel and lostpointercapture finish the drag cleanly and apply the final value once", () => {
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(makeSnapshot()));
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  const slider = sliderNode(rootNode);
+  const lock = lockNode(rootNode);
+
+  pointerDown(env, slider, 2);
+  dragInput(slider, "-30");
+  assert.equal(env.timers.pending(), 1);
+  pointerRelease(env, slider, "pointercancel", 2);
+  assert.equal(env.timers.pending(), 0, "pointercancel clears the pending timer");
+  let sets = sentByCommand(ctx, "puppetSize.set");
+  assert.equal(sets.length, 1, "pointercancel applies the latest intent once");
+  assert.deepEqual(sets[0].payload, { adjustmentCm: -30, lockEnabled: false });
+  assert.equal(lock.checked, false);
+
+  // A further change after cancellation must not schedule more work for the old drag.
+  slider.dispatch("change");
+  env.timers.advance(500);
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 1, "cancelled drag leaves no delayed duplicate");
+
+  pointerDown(env, slider, 3);
+  dragInput(slider, "20");
+  assert.equal(env.timers.pending(), 1);
+  pointerRelease(env, slider, "lostpointercapture", 3);
+  assert.equal(env.timers.pending(), 0, "lostpointercapture finishes the interaction");
+  sets = sentByCommand(ctx, "puppetSize.set");
+  assert.equal(sets.length, 2, "lostpointercapture applies the latest intent once");
+  assert.deepEqual(sets[1].payload, { adjustmentCm: 20, lockEnabled: false });
+  assert.equal(lock.checked, false, "recovery from lost capture does not touch the lock");
+  env.timers.advance(500);
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 2);
+  cleanup();
+});
+
+test("closing the control mid-drag cancels timers, removes global listeners and sends nothing later", () => {
+  const env = loadWorkspace();
+  const baseDocListeners = listenerCount(env.document);
+  const baseWinListeners = listenerCount(env.window);
+  const ctx = makeContext(presencePeer(makeSnapshot()));
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  const slider = sliderNode(rootNode);
+
+  pointerDown(env, slider, 5);
+  dragInput(slider, "-60");
+  assert.equal(env.timers.pending(), 1, "drag schedules bounded work");
+  cleanup();
+  assert.equal(env.timers.pending(), 0, "cleanup cancels the drag timer");
+  assert.equal(listenerCount(env.document), baseDocListeners, "document pointer listeners are removed");
+  assert.equal(listenerCount(env.window), baseWinListeners, "window pointer listeners are removed");
+  assert.equal(listenerCount(slider), 0, "slider listeners are removed when the control closes");
+  assert.deepEqual(plain(ctx.settings[2].state), { adjustmentCm: -60, lockEnabled: false },
+    "the selected intent is saved locally when the menu closes mid-drag");
+  const sentAfterClose = ctx.sent.length;
+  pointerRelease(env, slider, "pointerup", 5);
+  slider.dispatch("change");
+  env.timers.advance(500);
+  assert.equal(ctx.sent.length, sentAfterClose, "late pointer or change events after close send nothing");
+});
+
+test("toggling the lock during a drag keeps the drag alive and the final released value uses the new lock state", () => {
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(makeSnapshot()));
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  const slider = sliderNode(rootNode);
+  const lock = lockNode(rootNode);
+
+  pointerDown(env, slider, 4);
+  dragInput(slider, "-40");
+  assert.equal(env.timers.pending(), 1);
+  assert.equal(lock.checked, false);
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0);
+
+  setChecked(lock, true);
+  assert.equal(lock.checked, true);
+  assert.equal(env.timers.pending(), 0, "toggling the lock cancels pending drag debounce, then applies");
+  let sets = sentByCommand(ctx, "puppetSize.set");
+  assert.equal(sets.length, 1);
+  assert.deepEqual(sets[0].payload, { adjustmentCm: -40, lockEnabled: true });
+
+  dragInput(slider, "-60");
+  assert.equal(lock.checked, true, "continuing the drag keeps the new lock state");
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/);
+  assert.equal(env.timers.pending(), 1);
+  pointerRelease(env, slider, "pointerup", 4);
+  sets = sentByCommand(ctx, "puppetSize.set");
+  assert.equal(sets.length, 2);
+  assert.deepEqual(sets[1].payload, { adjustmentCm: -60, lockEnabled: true });
+
+  pointerDown(env, slider, 6);
+  dragInput(slider, "-80");
+  assert.equal(lock.checked, true);
+  setChecked(lock, false);
+  assert.equal(lock.checked, false);
+  sets = sentByCommand(ctx, "puppetSize.set");
+  assert.equal(sets.length, 3);
+  assert.deepEqual(sets[2].payload, { adjustmentCm: -80, lockEnabled: false });
+  dragInput(slider, "-90");
+  assert.equal(lock.checked, false, "dragging after unlocking keeps the lock off");
+  pointerRelease(env, slider, "pointerup", 6);
+  sets = sentByCommand(ctx, "puppetSize.set");
+  assert.equal(sets.length, 4);
+  assert.deepEqual(sets[3].payload, { adjustmentCm: -90, lockEnabled: false });
+  assert.equal(String(slider.value), "-90");
+  cleanup();
+});
+
+test("Reset while locked and mid-drag clears pending work, returns to 0 and unlocks", () => {
+  const snapshot = makeSnapshot({
+    adjustmentCm: -80, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
+    effectiveAdjustmentCm: -40, representableAdjustmentCm: -40, echoClamped: true,
+    effectiveHeightCm: 149, effectiveScale: 0.916, clamped: true, hookActive: true
+  });
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(snapshot), {
+    settings: { 2: { state: { adjustmentCm: -80, lockEnabled: true } } }
+  });
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  const slider = sliderNode(rootNode);
+  const lock = lockNode(rootNode);
+  const reset = resetNode(rootNode);
+
+  pointerDown(env, slider, 9);
+  dragInput(slider, "-120");
+  assert.equal(env.timers.pending(), 1);
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0);
+  reset.click();
+  assert.equal(String(slider.value), "0", "Reset moves the slider to 0 cm");
+  assert.equal(lock.checked, false, "Reset turns the lock off");
+  assert.equal(env.timers.pending(), 0, "Reset cancels pending drag work");
+  let sets = sentByCommand(ctx, "puppetSize.set");
+  assert.equal(sets.length, 1);
+  assert.deepEqual(sets[0].payload, { adjustmentCm: 0, lockEnabled: false });
+  assert.deepEqual(plain(ctx.settings[2].state), { adjustmentCm: 0, lockEnabled: false });
+  pointerRelease(env, slider, "pointerup", 9);
+  slider.dispatch("change");
+  env.timers.advance(500);
+  sets = sentByCommand(ctx, "puppetSize.set");
+  assert.equal(sets.length, 1, "the stale drag cannot reapply its old value after Reset");
+  assert.equal(String(slider.value), "0");
+  assert.equal(lock.checked, false);
+  cleanup();
+});
+
+test("an authoritative presence snapshot with real state overrides stale saved defaults", () => {
+  const snapshot = makeSnapshot({
+    adjustmentCm: -40, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
+    effectiveAdjustmentCm: -40, effectiveHeightCm: 149, effectiveScale: 0.916, hookActive: true
+  });
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(snapshot), {
+    settings: { 2: { state: { adjustmentCm: 0, lockEnabled: false } } }
+  });
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  assert.equal(String(sliderNode(rootNode).value), "-40", "presence selection wins over stale local defaults");
+  assert.equal(lockNode(rootNode).checked, true, "presence lock state wins over stale local defaults");
+  assert.match(effectiveNode(rootNode).textContent, /149 cm/);
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0, "opening sends no update");
+  cleanup();
+});
+
+test("reopening the control restores the saved adjustment and lock without sending", () => {
+  const savedState = { adjustmentCm: -110, lockEnabled: true };
+  const snapshot = makeSnapshot({
+    adjustmentCm: -110, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
+    effectiveAdjustmentCm: -40, representableAdjustmentCm: -40, echoClamped: true,
+    effectiveHeightCm: 149, effectiveScale: 0.916, clamped: true, hookActive: true
+  });
+
+  const env1 = loadWorkspace();
+  const ctx1 = makeContext(presencePeer(snapshot), { settings: { 2: { state: savedState } } });
+  const first = mount(env1, ctx1);
+  const firstRoot = first.workspace.children[0];
+  assert.equal(String(sliderNode(firstRoot).value), "-110");
+  assert.equal(lockNode(firstRoot).checked, true);
+  assert.equal(nativeNode(firstRoot).textContent, "165 cm");
+  assert.match(effectiveNode(firstRoot).textContent, /149 cm/);
+  assert.equal(sentByCommand(ctx1, "puppetSize.set").length, 0, "opening a saved locked state does not send");
+  first.cleanup();
+
+  const env2 = loadWorkspace();
+  const ctx2 = makeContext(presencePeer(snapshot), { settings: { 2: { state: savedState } } });
+  const second = mount(env2, ctx2);
+  const secondRoot = second.workspace.children[0];
+  assert.equal(String(sliderNode(secondRoot).value), "-110", "reopen restores the selected adjustment");
+  assert.equal(lockNode(secondRoot).checked, true, "reopen restores the lock state");
+  assert.match(selectedValueText(secondRoot), /110/);
+  assert.match(effectiveNode(secondRoot).textContent, /149 cm/);
+  assert.equal(env2.timers.pending(), 0, "reopen schedules no timer");
+  assert.equal(ctx2.sent.length, 0, "reopen sends no command");
+  second.cleanup();
+});
+
+test("delayed stale response cannot overwrite a newer selection during or after release", () => {
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(makeSnapshot()));
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  const slider = sliderNode(rootNode);
+  const lock = lockNode(rootNode);
+
+  pointerDown(env, slider, 1);
+  dragInput(slider, "-100");
+  pointerRelease(env, slider, "pointerup", 1);
+  const first = lastSent(ctx);
+  assert.deepEqual(first.payload, { adjustmentCm: -100, lockEnabled: false });
+
+  pointerDown(env, slider, 2);
+  dragInput(slider, "-20");
+  pointerRelease(env, slider, "pointerup", 2);
+  const second = lastSent(ctx);
+  assert.notEqual(first.requestId, second.requestId, "the newer release gets a new request");
+  assert.deepEqual(second.payload, { adjustmentCm: -20, lockEnabled: false });
+
+  // The older response arrives last and must not roll the thumb or values back.
+  ctx.respond({
+    from: "2", command: "puppetSize.set", requestId: first.requestId, status: "ok",
+    result: makeSnapshot({ adjustmentCm: -100, lockEnabled: false })
+  });
+  assert.equal(String(slider.value), "-20", "stale response leaves the newest selection in place");
+  assert.match(selectedValueText(rootNode), /20/);
+  assert.equal(lock.checked, false);
+  assert.deepEqual(plain(ctx.settings[2].state), { adjustmentCm: -20, lockEnabled: false });
+
+  ctx.respond({
+    from: "2", command: "puppetSize.set", requestId: second.requestId, status: "ok",
+    result: makeSnapshot({ adjustmentCm: -20, lockEnabled: false })
+  });
+  assert.equal(String(slider.value), "-20");
+  assert.match(selectedValueText(rootNode), /20/);
+  assert.equal(lock.checked, false);
+  assert.deepEqual(plain(ctx.settings[2].state), { adjustmentCm: -20, lockEnabled: false });
+  env.timers.advance(500);
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 2, "no extra update is sent after confirmation");
+  cleanup();
+});
+
+test("missing or incompatible Echo support shows a concise unavailable state and disables the controls", () => {
+  const unavailable = makeSnapshot({
+    echoAvailable: false,
+    echoReason: "Echo height support was not detected.",
+    echoMode: null,
+    applicationStatus: "unavailable"
+  });
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(unavailable));
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  assert.equal(sliderNode(rootNode).disabled, true, "slider is disabled while Echo support is unavailable");
+  assert.equal(lockNode(rootNode).disabled, true, "lock is disabled while Echo support is unavailable");
+  assert.equal(resetNode(rootNode).disabled, true, "Reset is disabled while Echo support is unavailable");
+  assert.match(renderedText(rootNode), /Echo|unavailable/i, "a concise Echo unavailable state is shown");
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0, "unavailable state never sends an update");
+  assert.equal(sentByCommand(ctx, "puppetSize.get").length, 1,
+    "one bounded recovery probe allows a late Echo load to become visible without tight retry");
+  cleanup();
+});
+
+test("keyboard interaction changes the slider in 10 cm steps, keeps lock independent and flushes on keyup", () => {
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(makeSnapshot()));
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  const slider = sliderNode(rootNode);
+  const lock = lockNode(rootNode);
+  const press = key => {
+    const down = dispatchEvent(env, slider, "keydown", { key, code: key, bubbles: true });
+    dispatchEvent(env, slider, "keyup", { key, code: key, bubbles: true });
+    return down;
+  };
+
+  press("ArrowRight");
+  assert.equal(String(slider.value), "10", "ArrowRight increments by 10 cm");
+  assert.equal(lock.checked, false, "keyboard selection keeps the lock off");
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 1);
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 10, lockEnabled: false });
+
+  press("End");
+  assert.equal(String(slider.value), "40", "End jumps to +40 cm");
+  assert.equal(lock.checked, false);
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 40, lockEnabled: false });
+
+  press("Home");
+  assert.equal(String(slider.value), "-150", "Home jumps to -150 cm");
+  assert.equal(lock.checked, false);
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: -150, lockEnabled: false });
+
+  press("PageUp");
+  assert.equal(String(slider.value), "-100", "PageUp steps by 50 cm");
+  press("ArrowLeft");
+  assert.equal(String(slider.value), "-110", "ArrowLeft decrements by 10 cm");
+  assert.equal(lock.checked, false);
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 5);
+  cleanup();
+});
+
+test("touch pointer drag tracks the thumb, releases outside and sends the final snapped value once", () => {
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(makeSnapshot()));
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  const slider = sliderNode(rootNode);
+  const lock = lockNode(rootNode);
+  const rect = slider.getBoundingClientRect();
+  dispatchEvent(env, slider, "pointerdown", {
+    pointerId: 11, pointerType: "touch", isPrimary: true, button: 0, buttons: 1,
+    clientX: sliderXFor(slider, 0), clientY: rect.top + rect.height / 2
+  });
+  assert.equal(slider.hasPointerCapture(11), true);
+  dispatchEvent(env, slider, "pointermove", {
+    pointerId: 11, pointerType: "touch", isPrimary: true, button: -1, buttons: 1,
+    clientX: sliderXFor(slider, -30), clientY: rect.top + rect.height / 2
+  });
+  assert.equal(String(slider.value), "-30", "touch drag tracks to -30 cm");
+  assert.match(effectiveNode(rootNode).textContent, /153 cm/,
+    "unlocked effective preview updates during touch drag (0.95 - 0.06 = 0.89 -> 153 cm)");
+  assert.equal(lock.checked, false);
+  assert.equal(env.timers.pending(), 1);
+
+  pointerRelease(env, slider, "pointerup", 11);
+  assert.equal(slider.hasPointerCapture(11), false);
+  assert.equal(env.timers.pending(), 0);
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 1);
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: -30, lockEnabled: false });
+  assert.equal(lock.checked, false);
+  cleanup();
+});
+
+test("a stale response arriving during an active drag cannot reset the thumb or preview", () => {
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(makeSnapshot()));
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  const slider = sliderNode(rootNode);
+  const lock = lockNode(rootNode);
+
+  setSlider(rootNode, -100, "change");
+  const first = lastSent(ctx);
+  assert.deepEqual(first.payload, { adjustmentCm: -100, lockEnabled: false });
+  pointerDown(env, slider, 9);
+  dragInput(slider, "-20");
+  assert.equal(String(slider.value), "-20");
+  assert.equal(env.timers.pending(), 1);
+
+  ctx.respond({
+    from: "2", command: "puppetSize.set", requestId: first.requestId, status: "ok",
+    result: makeSnapshot({ adjustmentCm: -100, lockEnabled: false })
+  });
+  assert.equal(String(slider.value), "-20", "older response cannot snap the thumb back during drag");
+  assert.match(selectedValueText(rootNode), /20/);
+  assert.equal(lock.checked, false);
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 1,
+    "the active drag still waits for release before sending a new update");
+
+  pointerRelease(env, slider, "pointerup", 9);
+  assert.equal(env.timers.pending(), 0);
+  const sets = sentByCommand(ctx, "puppetSize.set");
+  assert.equal(sets.length, 2);
+  assert.deepEqual(sets[1].payload, { adjustmentCm: -20, lockEnabled: false });
+  ctx.respond({
+    from: "2", command: "puppetSize.set", requestId: sets[1].requestId, status: "ok",
+    result: makeSnapshot({ adjustmentCm: -20, lockEnabled: false })
+  });
+  assert.equal(String(slider.value), "-20");
+  assert.equal(lock.checked, false);
+  cleanup();
+});
+
+test("changing the selected Puppet during a drag cancels the old drag and its pending update", () => {
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(makeSnapshot()), {
+    settings: {
+      2: { state: { adjustmentCm: -40, lockEnabled: true } },
+      3: { state: { adjustmentCm: 20, lockEnabled: true } }
+    }
+  });
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  const slider = sliderNode(rootNode);
+  pointerDown(env, slider, 8);
+  dragInput(slider, "-50");
+  assert.equal(env.timers.pending(), 1);
+  assert.equal(slider.hasPointerCapture(8), true);
+
+  ctx.select({
+    id: "3", label: "Other", bonded: true,
+    metadata: { puppetSize: makeSnapshot({ adjustmentCm: 20, lockEnabled: true }) }
+  });
+  assert.equal(env.timers.pending(), 0, "selection change cancels the old drag timer");
+  assert.equal(slider.hasPointerCapture(8), false, "selection change releases pointer capture");
+  assert.equal(String(slider.value), "20", "new Puppet's saved selection is loaded");
+  assert.equal(lockNode(rootNode).checked, true);
+  assert.equal(ctx.sent.length, 0, "cancelled drag for the previous Puppet sends nothing");
+  pointerRelease(env, slider, "pointerup", 8);
+  slider.dispatch("change");
+  env.timers.advance(500);
+  assert.equal(ctx.sent.length, 0, "late events from the old drag cannot send for the new Puppet");
+  assert.equal(String(slider.value), "20");
+  cleanup();
+});
+
+test("Reset while a change request is pending supersedes the older result cleanly", () => {
+  const lockedSnapshot = makeSnapshot({
+    adjustmentCm: -80, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
+    effectiveAdjustmentCm: -40, representableAdjustmentCm: -40, echoClamped: true,
+    effectiveHeightCm: 149, effectiveScale: 0.916, clamped: true, hookActive: true
+  });
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(lockedSnapshot), {
+    settings: { 2: { state: { adjustmentCm: -80, lockEnabled: true } } }
+  });
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  setSlider(rootNode, -100, "change");
+  const older = lastSent(ctx);
+  assert.deepEqual(older.payload, { adjustmentCm: -100, lockEnabled: true });
+  resetNode(rootNode).click();
+  const newer = lastSent(ctx);
+  assert.notEqual(newer.requestId, older.requestId, "Reset sends a newer request");
+  assert.deepEqual(newer.payload, { adjustmentCm: 0, lockEnabled: false });
+
+  ctx.respond({
+    from: "2", command: "puppetSize.set", requestId: older.requestId,
+    status: "error", error: { message: "older failure" }
+  });
+  assert.equal(String(sliderNode(rootNode).value), "0", "older failure cannot overwrite Reset");
+  assert.equal(lockNode(rootNode).checked, false);
+  assert.deepEqual(plain(ctx.settings[2].state), { adjustmentCm: 0, lockEnabled: false });
+
+  ctx.respond({
+    from: "2", command: "puppetSize.set", requestId: newer.requestId, status: "ok",
+    result: makeSnapshot({ adjustmentCm: 0, lockEnabled: false })
+  });
+  assert.equal(String(sliderNode(rootNode).value), "0");
+  assert.equal(lockNode(rootNode).checked, false);
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 2);
+  cleanup();
 });
 
 test("workspace and CSS preserve the Puppet Client design tokens without green/orange/red status colours", () => {
