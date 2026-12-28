@@ -24,5 +24,7 @@ jobs:
         run: npm run build:bundles
       - name: Verify committed dist files match source
         run: git diff --exit-code -- dist
+      - name: Validate AI development infrastructure
+        run: node scripts/check-ai-infra.js
       - name: Run loader, layering, engine and UI regression tests
         run: npm test

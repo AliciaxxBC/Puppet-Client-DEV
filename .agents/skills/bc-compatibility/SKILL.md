@@ -18,7 +18,7 @@ metadata:
 - Use `Core/Compatibility.js`: `probe(requiredNames)`, `describeCapability`, `safeCall(target, method, args)`, `registerHook(owner, functionName, priority, handler)` and `waitForElement(selector, { timeoutMs })`. Feature states are `available`, `initialising`, `active`, `degraded`, `unsupported`, `failed` and `stopped`.
 - `registerHook` is owned and de-duplicated per owner/function, wraps callback errors so `next(args)` still runs, and returns `{ installed, reused, dispose() }`.
 - `Core/Session.js` uses the direct frozen `PuppetClientModSDK.api.hookFunction` for its single `ChatRoomCharacterUpdate` hook (priority 0, 30 ms debounce, remover on stop) because the Compat error wrapper can call `next` twice after a post-next throw. Follow that pattern when a hook must call `next` before risky code.
-- One Mod SDK identity only: `Core/Mod-SDK.js` registers `PuppetClient` (identity 1.31.0) once before login using the vendored SDK 1.2.0 in `Core/Vendor-Mod-SDK.js`. Feature modules reuse `window.PuppetClientModSDK.api`; never register again.
+- One Mod SDK identity only: `Core/Mod-SDK.js` registers `PuppetClient` once before login using the vendored SDK in `Core/Vendor-Mod-SDK.js` (current versions in `AI/CURRENT-STATE.md`). Feature modules reuse `window.PuppetClientModSDK.api`; never register again.
 - Fail closed. A missing required API or target gives an honest `unsupported`/`degraded` state with a clear reason. Never substitute fake success, swallow errors or overwrite game functions.
 
 ## Hook and API patterns

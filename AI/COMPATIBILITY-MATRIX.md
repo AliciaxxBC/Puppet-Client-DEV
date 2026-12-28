@@ -4,19 +4,19 @@ Purpose: show which compatibility boundaries exist, what must stay true, and wha
 
 ## 1. Version concepts are separate
 
-| Concept | Current value | Owner | Rule |
-|---|---|---|---|
-| Loader version | `0.23.0` DEV (`0.18.0` Stable, untouched) | `../Puppet-Client-DEV.user.js` (`LOADER_VERSION`) | Changes only for real loader capability changes. |
-| Userscript/package/app version | `0.40.0` | `../package.json`, userscript `@version`, manifest `version` | Userscript test asserts `@version` equals package version. |
-| Manifest format | `2` | loader, `../scripts/build-config.js` | Change only with loader + tests + docs. |
-| Minimum loader | `0.22.0` | manifest `minLoaderVersion`, build config | Keep at `0.22.0` while manifest shape is unchanged; never raise for ordinary features. |
-| Runtime contract | `1` | build config, loader, Health/Contracts | Internal module interface generation. |
-| Protocol | `PUPPET/1`, message version `1` | Transport, Session, Puppet/Puppeteer cores | Sender identity only from server envelope; unsupported versions rejected/counted, never reinterpreted. |
-| Storage schema | `3` | `../Core/Storage.js` | Additive migrations only; preserve unknown fields; reject newer unsupported schemas untouched. |
-| Mod SDK identity / vendored SDK | `1.31.0` / SDK `1.2.0` | `../Core/Mod-SDK.js`, `../Core/Vendor-Mod-SDK.js` | One registration named `PuppetClient`; reuse `PuppetClientModSDK.api`. |
-| Build ID | `d5c404c28b708378` | generated `../dist/manifest.json` | First 16 hex of SHA-256 over ordered bundle/asset `path:sha256` lines; never hand-edit `dist/`. |
+| Concept | Owner | Rule |
+|---|---|---|
+| Loader version | `../Puppet-Client-DEV.user.js` (`LOADER_VERSION`) | Changes only for real loader capability changes; the Stable loader is untouched. |
+| Userscript/package/app version | `../package.json`, userscript `@version`, manifest `version` | Userscript test asserts `@version` equals package version. |
+| Manifest format | loader, `../scripts/build-config.js` | Change only with loader + tests + docs. |
+| Minimum loader | manifest `minLoaderVersion`, build config | Keep while manifest shape is unchanged; never raise for ordinary features. |
+| Runtime contract | build config, loader, Health/Contracts | Internal module interface generation. |
+| Protocol | Transport, Session, Puppet/Puppeteer cores | Sender identity only from server envelope; unsupported versions rejected/counted, never reinterpreted. |
+| Storage schema | `../Core/Storage.js` | Additive migrations only; preserve unknown fields; reject newer unsupported schemas untouched. |
+| Mod SDK identity / vendored SDK | `../Core/Mod-SDK.js`, `../Core/Vendor-Mod-SDK.js` | One registration named `PuppetClient`; reuse `PuppetClientModSDK.api`. |
+| Build ID | generated `../dist/manifest.json` | First 16 hex of SHA-256 over ordered bundle/asset `path:sha256` lines; never hand-edit `dist/`. |
 
-Never treat these as one version. An ordinary application or control-bundle release does not bump the loader or `minLoaderVersion`; a loader change is a deliberate, tested event (see `../Documentation/RELEASE-PROCEDURE.md`).
+Verified current values live in one place: [CURRENT-STATE.md](CURRENT-STATE.md). Read them there or from source/`dist/manifest.json` before a release; do not copy them into other documents. Never treat these as one version. An ordinary application or control-bundle release does not bump the loader or `minLoaderVersion`; a loader change is a deliberate, tested event (see `../Documentation/RELEASE-PROCEDURE.md`).
 
 ## 2. Compatibility boundaries
 
@@ -26,14 +26,14 @@ Never treat these as one version. An ordinary application or control-bundle rele
 | Build ↔ source | `../scripts/build-config.js` is the single definition; no missing/duplicate/unsafe/extra modules; no stale extra `dist/` files; deterministic manifest `buildId`; `dist/** -text` LF rule. | `npm run build:bundles`, `Tests/Build.test.js`, CI workflow. | Fully checked locally/CI (Node only). |
 | Runtime contracts | Modules validate required globals/methods via `Core/Contracts.js`; missing member names the module; no fake fallbacks. | `Tests/Contracts.test.js`, `Tests/Health.test.js`, `Tests/FeatureRegression.test.js`. | Mocked environment only. |
 | Game APIs | Bondage Club globals/functions/DOM accessed through `Core/Compatibility.js` capability checks; missing capability reports `unsupported`/`degraded`; no assumption that functions/HTML exist. | Compatibility/feature tests with mocked game; read-only source checks recorded in docs. | Real BC behaviour/DOM: **NOT TESTED**. |
-| Mod SDK | Official vendored SDK 1.2.0; one registration `PuppetClient` before login; hooks owned and removable; callback errors still chain `next(args)`; Session owns priority-0 `ChatRoomCharacterUpdate`. | `Tests/ModSDK-Integration.test.js` (real vendored SDK), `Tests/Session-Reconcile.test.js`, `Tests/Compatibility.test.js`. | Real SDK in live game: **NOT TESTED**. |
+| Mod SDK | Official vendored Mod SDK; one registration `PuppetClient` before login; hooks owned and removable; callback errors still chain `next(args)`; Session owns priority-0 `ChatRoomCharacterUpdate`. | `Tests/ModSDK-Integration.test.js` (real vendored SDK), `Tests/Session-Reconcile.test.js`, `Tests/Compatibility.test.js`. | Real SDK in live game: **NOT TESTED**. |
 | BCX / BC+ addons | Coexist by chaining through Mod SDK priority hooks; Interface Control uses priority 100 for overlap gates and calls `next(args)` while unblocked; Perception restores borrowed state in `finally`; never overwrite game functions directly. | Feature hook tests and mocks; docs note priority overlap. | Real BCX/BC+ coexistence: **NOT TESTED**. |
 | Echo Clothing Ext | Puppet Size integrates into Echo's existing `额外身高_Luzi` group (24 height items); Echo's 8 originals + `缩小地上`/`缩小浮空` preserved; Echo optional, no runtime dependency; receivers that need extended heights require Puppet Client; standalone Echo receiver addon was removed (Task 60) and must not be reintroduced. | `Tests/PuppetSize.test.js`, `PuppetSizeMultiplayer`, `PuppetSizePerformance`, `PuppetSizeUI` with mocked BC/Echo hooks. | Real Echo/BC/BCX/BC+ rendering: **NOT TESTED**. |
 | Storage | Schema 3; additive migration from 1/2; preserve unknown fields; reject newer schema untouched; verified write/read-back/rollback; no authoritative localStorage; critical writes immediate, presentation prefs coalesced 250 ms. | `Tests/Persistence.test.js`, `Tests/Migration.test.js`, `Tests/StorageCoalesce.test.js`. | Real `ServerPlayerExtensionSettingsSync`: **NOT TESTED**. |
 | Protocol | `PUPPET/1` message version 1; strict type checks (`"1"` rejected); envelope sender only; unsupported packets consumed/counted; `to`/`messageId` routing; dedupe bounded; journal retries bounded. | `Tests/Protocol.test.js`, `Tests/Connectivity.test.js`, `Tests/Bond-Engine.test.js`. | Live room/beep delivery and two accounts: **NOT TESTED**. |
 | Feature isolation | Optional feature failure reports `degraded`/`failed` and does not break unrelated features; dependencies installed first (`Puppet-Features` topological order); cleanup reverse order. | `Tests/FeatureInstaller.test.js`, `Tests/FeatureRegression.test.js`. | Mocked only. |
 | UI / DOM | `textContent` for player text (no `innerHTML`); shared scoped tokens/classes from `Core/Puppeteer-Core.js`; centralized `Core/Layers.js` priorities; responsive breakpoints and `prefers-reduced-motion`; incremental DOM reuse. | UI/feature UI tests in Node VM; visual review only if explicitly performed. | Real game layout/browser visuals: **NOT TESTED**. |
-| Deployment | Push to DEV `main`; CI rebuilds, checks `git diff --exit-code -- dist`, runs `npm test`; raw GitHub serves committed files from pinned commit; no force-push, no Stable repo changes. | `.github/workflows/bond-engine.yml`, `../Documentation/RELEASE-PROCEDURE.md`, release check script. | Raw GitHub URL verification is manual. |
+| Deployment | Push to DEV `main`; CI rebuilds, checks `git diff --exit-code -- dist`, validates AI infrastructure, runs `npm test`; raw GitHub serves committed files from pinned commit; no force-push, no Stable repo changes. | `.github/workflows/bond-engine.yml`, `../Documentation/RELEASE-PROCEDURE.md`, release check script. | Raw GitHub URL verification is manual. |
 
 ## 3. Environment and limits
 

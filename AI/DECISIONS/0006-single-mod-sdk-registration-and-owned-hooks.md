@@ -2,6 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-12-28
+**Values in this record:** at acceptance; current verified values are in [../CURRENT-STATE.md](../CURRENT-STATE.md).
 
 ## Context
 

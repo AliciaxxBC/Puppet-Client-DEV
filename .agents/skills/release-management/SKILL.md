@@ -23,17 +23,17 @@ metadata:
 
 ## Version concepts (never conflate)
 
-| Concept | Current value | Owner |
-|---|---|---|
-| App / package / userscript `@version` | `0.40.0` | `package.json`, `Puppet-Client-DEV.user.js` header, manifest `version` |
-| DEV loader | `0.23.0` | `LOADER_VERSION` in `Puppet-Client-DEV.user.js` |
-| Manifest format / `minLoaderVersion` | `2` / `0.22.0` | `scripts/build-config.js`, loader |
-| Runtime contract | `1` | build/loader/health |
-| Protocol | `PUPPET/1` message version `1` | Transport/Session |
-| Storage schema | `3` | `Core/Storage.js` |
-| Mod SDK identity / vendored SDK | `1.31.0` / `1.2.0` | `Core/Mod-SDK.js`, `Core/Vendor-Mod-SDK.js` |
+| Concept | Owner |
+|---|---|
+| App / package / userscript `@version` | `package.json`, `Puppet-Client-DEV.user.js` header, manifest `version` |
+| DEV loader | `LOADER_VERSION` in `Puppet-Client-DEV.user.js` |
+| Manifest format / `minLoaderVersion` | `scripts/build-config.js`, loader, manifest |
+| Runtime contract | build/loader/health |
+| Protocol | Transport/Session |
+| Storage schema | `Core/Storage.js` |
+| Mod SDK identity / vendored SDK | `Core/Mod-SDK.js`, `Core/Vendor-Mod-SDK.js` |
 
-Ordinary features and control-bundle changes do not bump the loader or `minLoaderVersion` (loader 0.23.0 reads optional bundles from the validated manifest). Loader changes require editing the loader, bumping `@version`/`LOADER_VERSION`/package version together and updating `Tests/Loader.test.js`. Always verify current values in source/manifest before a release.
+Verified current values live only in `AI/CURRENT-STATE.md`; read them there (or from source/manifest) before a release. Ordinary features and control-bundle changes do not bump the loader or `minLoaderVersion` (the DEV loader reads optional bundles from the validated manifest). Loader changes require editing the loader, bumping `@version`/`LOADER_VERSION`/package version together and updating `Tests/Loader.test.js`.
 
 ## Pre-commit verification
 
@@ -48,7 +48,7 @@ git diff --stat main...HEAD
 git log --oneline main..HEAD
 ```
 
-Docs-only changes in `AI/`, `.agents/` or `AGENTS.md` do not require `npm run build:bundles` or the full suite; run `node scripts/check-ai-infra.js`, inspect the diff and confirm `dist/`, `package.json`, app code and loader are untouched. See `Documentation/RELEASE-PROCEDURE.md` for the full checklist (manifest fields, 21 bundles, hashes, build ID, QA record, live checks).
+Docs-only changes in `AI/`, `.agents/` or `AGENTS.md` do not require `npm run build:bundles` or the full suite; run `node scripts/check-ai-infra.js`, inspect the diff and confirm `dist/`, `package.json`, app code and loader are untouched. See `Documentation/RELEASE-PROCEDURE.md` for the full checklist (manifest fields, bundle list, hashes, build ID, QA record, live checks).
 
 ## Commit, merge and publish
 
@@ -56,7 +56,7 @@ Docs-only changes in `AI/`, `.agents/` or `AGENTS.md` do not require `npm run bu
 2. Stage only intended files; use a clear descriptive commit message; follow the repository's required attribution footer when committing as Freebuff.
 3. Merge the task branch into `main` (no rebase of shared history, no force-push), resolving conflicts carefully; re-run build, dist check and full tests after conflict resolution.
 4. Push `main` to `origin`; verify with `git ls-remote origin refs/heads/main` that remote `main` equals the local new commit (and the working tree is clean).
-5. Verify published DEV files from that commit when asked/required: raw `Puppet-Client-DEV.user.js`, `dist/manifest.json`, all 21 bundles and `dist/puppetlogo.png`; compare bytes/SHA-256 with the commit and manifest; confirm `buildId` equals the first 16 hex characters of SHA-256 over ordered `path:sha256` lines (bundles then `asset:` lines); confirm manifest `version` matches `package.json`.
+5. Verify published DEV files from that commit when asked/required: raw `Puppet-Client-DEV.user.js`, `dist/manifest.json`, all bundles listed in the manifest and `dist/puppetlogo.png`; compare bytes/SHA-256 with the commit and manifest; confirm `buildId` equals the first 16 hex characters of SHA-256 over ordered `path:sha256` lines (bundles then `asset:` lines); confirm manifest `version` matches `package.json`.
 6. Report the branch, commit hash, push result, remote verification and whether `main` changed. If any step fails (tests, conflict, auth, permissions), stop and report the exact blocker.
 
 ## Rollback

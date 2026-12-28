@@ -2,6 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-12-28
+**Values in this record:** at acceptance; current verified values are in [../CURRENT-STATE.md](../CURRENT-STATE.md).
 
 ## Context
 
@@ -11,7 +12,7 @@ Several independent compatibility contracts ship in one repository. Treating the
 
 Keep these versions separate and never treat them as interchangeable:
 
-| Concept | Current value | Owner |
+| Concept | Value at acceptance (2026-12-28) | Owner |
 |---|---|---|
 | Application / userscript `@version` | `0.40.0` | `package.json`, manifest `version`, `Puppet-Client-DEV.user.js` header |
 | DEV loader | `0.23.0` | `LOADER_VERSION` in `Puppet-Client-DEV.user.js` |

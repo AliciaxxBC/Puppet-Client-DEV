@@ -21,7 +21,7 @@ This repository is the Development copy (`AliciaxxBC/Puppet-Client-DEV`). The se
 
 ## 3. Loader, manifest and delivery
 
-- DEV loader version: `0.23.0`; application/package version: `0.40.0`; manifest format version `2`; `minLoaderVersion` `0.22.0`; runtime contract `1`; protocol `PUPPET/1` message version `1`; storage schema `3`.
+- Version concepts (DEV loader, application/package, manifest format, `minLoaderVersion`, runtime contract, protocol, storage schema) are separate; verified current values live in [CURRENT-STATE.md](CURRENT-STATE.md) and version rules in [COMPATIBILITY-MATRIX.md](COMPATIBILITY-MATRIX.md).
 - The loader resolves the current `main` commit with a cache-busted GitHub API lookup (fallback: cache-busted `main` URLs). Manifest and bundles are fetched from the same commit so builds never mix.
 - Manifest validation accepts only:
   - three fixed required startup bundles first and in order: `dist/Puppet-Client.bootstrap.js`, `dist/Puppet-Client.runtime-1.js`, `dist/Puppet-Client.runtime-2.js`;
@@ -36,7 +36,7 @@ This repository is the Development copy (`AliciaxxBC/Puppet-Client-DEV`). The se
 
 | Bundle | Allocation | Role |
 |---|---|---|
-| `bootstrap` | required | `Core/Vendor-Mod-SDK.js` (official SDK 1.2.0) then `Core/Mod-SDK.js` (one `PuppetClient` registration). |
+| `bootstrap` | required | `Core/Vendor-Mod-SDK.js` (vendored official Mod SDK) then `Core/Mod-SDK.js` (one `PuppetClient` registration). |
 | `runtime-1` | required | Core systems: `Layers`, `Compatibility`, `Contracts`, `Health`, `Activity-Log`, `Control-State`, `Storage`, `Logo`, `Puppeteer-Core`, `Puppet-Core`, `Transport`, `Bond-Engine`. |
 | `runtime-2` | required | `Session`, UI workspaces, feature composers, control catalogue, shared models, Puppet executors, Perception and Puppet Size subsystems. |
 | `branding` | optional | `Core/Branding.js`; loaded once when the full panel first opens. |
@@ -48,8 +48,8 @@ This repository is the Development copy (`AliciaxxBC/Puppet-Client-DEV`). The se
 
 ## 5. Mod SDK and hook ownership
 
-- `Core/Vendor-Mod-SDK.js` vendors official Mod SDK 1.2.0. `Core/Mod-SDK.js` registers exactly one identity named `PuppetClient` (identity version `1.31.0`, separate from the app version), exposes a frozen `api`, and refuses a duplicate registration.
-- Features reuse `window.PuppetClientModSDK.api`. `Core/Compatibility.js` provides `registerHook(owner, functionName, priority, handler)`: de-duplicated by owner/function, wraps callback errors so `next(args)` still chains, returns `{ installed, reused, dispose }`.
+- `Core/Vendor-Mod-SDK.js` vendors the official Mod SDK. `Core/Mod-SDK.js` registers exactly one identity named `PuppetClient` (identity version separate from the app version; current value in [CURRENT-STATE.md](CURRENT-STATE.md)), exposes a frozen `api`, and refuses a duplicate registration.
+- Features reuse `window.PuppetClientModSDK.api`. `Core/Compatibility.js` provides `registerHook(owner, functionName, priority, handler)`: de-duplicated by owner/function, wraps callback errors so `next(args)` still chains, returns `{ installed, reused, dispose }`. Caveat: the Compat wrapper can call `next(args)` again after a post-`next` throw, so `Core/Session.js` uses the direct frozen SDK API for its single `ChatRoomCharacterUpdate` hook; do not "fix" Session to use Compat.
 - `Core/Session.js` owns the only direct `ChatRoomCharacterUpdate` SDK hook (priority 0, 30 ms debounce, remover on stop; fallback polling without overwriting game functions). `Core/Transport.js` hooks room chat and account beeps through Compat. Feature executors install hooks only while active and remove them on disable/cleanup.
 - `Core/Health.js` reports versions, SDK registration, contracts, capabilities, storage/migration, hooks, transport counters and feature states without account data.
 
@@ -80,7 +80,7 @@ This repository is the Development copy (`AliciaxxBC/Puppet-Client-DEV`). The se
 
 - `Core/Transport.js`: `PUPPET/1` message version `1`; hidden room messages (`Content: "PuppetClient"`) and account beeps (`PuppetClient` namespace). Inbound sender identity comes only from the game envelope (`ChatRoomMessage.Sender` / `ServerAccountBeep.MemberNumber`); packet-body sender claims are deleted. Unsupported protocol/version and malformed packets are counted and dropped, never reinterpreted.
 - Routing: `sendTargeted` uses a hidden room message when the target is in the room, falls back to account beep. Packets carry route-independent `messageId`, `sentAt`, and Session adds `to`. Duplicate cache is bounded (512 entries / 120 s), except transaction-idempotent handshakes and re-acked journaled events.
-- `Core/Bond-Engine.js` is a pure relationship/consent/permission state machine (no DOM, network, timers, storage). It owns validation and authorization for tether, release, Safeword, Dom block, transfer/swap, control-restriction permission, Safeword-block permission, control state revision/operation rules. `Core/Session.js` connects engine, storage, transport and UI: peer verification, consent transactions, journal retries with bounded backoff (4 s → 120 s), reconciliation, presence/snapshot, one owned `ChatRoomCharacterUpdate` hook, online/offline handling, cleanup on release/Safeword/Disconnect.
+- `Core/Bond-Engine.js` is a pure relationship/consent/permission state machine (no DOM, network, timers, storage). It owns validation and authorization for tether, release, Safeword, Dom block, transfer/swap, control-restriction permission, Safeword-block permission, and relationship/permission revision and operation ID rules. Generic control-record revisions, requested/imposed records, clear tombstones and bounded history live in `Core/Control-State.js`, `Core/Puppet-Core.js` and `Core/Storage.js`, coordinated by `Core/Session.js`. `Core/Session.js` connects engine, storage, transport and UI: peer verification, consent transactions, journal retries with bounded backoff (4 s → 120 s), reconciliation, presence/snapshot, one owned `ChatRoomCharacterUpdate` hook, online/offline handling, cleanup on release/Safeword/Disconnect.
 - Control path: Puppeteer UI sends validated command → Session journals/persists requested control → Transport → Puppet Session/`Puppet-Core` authorizes via active verified tether/engine → executor applies → generic control persistence with revision → response `ok` or structured error. Stale revisions, duplicate operation IDs and superseded responses are rejected/ignored; failed writes roll back.
 - Per-account identity: `Core/Activity-Log.js` defines the shared observational activity log schema; `log-event` packets sync entries for the exact tether pair only. Logging never changes permissions or state.
 

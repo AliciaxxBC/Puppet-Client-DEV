@@ -3,7 +3,8 @@
 /* Lightweight validator for the Puppet Client AI development infrastructure.
  * Zero dependencies. Run with: node scripts/check-ai-infra.js
  * Checks required skills/docs/workflows, SKILL.md frontmatter, line budgets,
- * markdown links, backticked repo paths and feature-map/control-catalogue drift.
+ * markdown links, backticked repo paths, feature-map/control-catalogue drift
+ * and current version/build facts against source and dist/manifest.json.
  * It never edits files and never touches the application runtime or dist/.
  */
 
@@ -360,6 +361,75 @@ function checkFeatureMapDrift() {
   passes.push(`feature map covers all ${catalogueIds.length} catalogue controls, workspaces and required bundles`);
 }
 
+function checkVersionDrift() {
+  const pkg = JSON.parse(read("package.json"));
+  const manifest = JSON.parse(read("dist/manifest.json"));
+  const loader = read("Puppet-Client-DEV.user.js");
+  const loaderVersion = /const LOADER_VERSION\s*=\s*"([^"]+)"/.exec(loader);
+  const loaderHeaderVersion = /@version\s+(\d+\.\d+\.\d+)/.exec(loader);
+  const storageSchema = /const VERSION\s*=\s*(\d+);/.exec(read("Core/Storage.js"));
+  const modSdkVersion = /version:\s*"(\d+\.\d+\.\d+)"/.exec(read("Core/Mod-SDK.js"));
+  if (!loaderVersion || !loaderHeaderVersion || !storageSchema || !modSdkVersion) {
+    fail("cannot check version drift: could not read a version constant from the loader, Storage or Mod-SDK");
+    return;
+  }
+  if (pkg.version !== manifest.version) {
+    fail(`package.json version (${pkg.version}) does not match manifest version (${manifest.version})`);
+  }
+  if (loaderHeaderVersion[1] !== pkg.version) {
+    fail(`userscript @version (${loaderHeaderVersion[1]}) does not match package.json version (${pkg.version})`);
+  }
+  if (!/^[0-9a-f]{16}$/.test(String(manifest.buildId))) {
+    fail("manifest buildId is not 16 hex characters");
+  }
+  const testScript = String(pkg.scripts && pkg.scripts.test || "");
+  const listedTests = [...new Set(testScript.match(/Tests\/[A-Za-z0-9_.-]+\.test\.js/g) || [])].sort();
+  const diskTests = fs.readdirSync(path.join(ROOT, "Tests"))
+    .filter(name => name.endsWith(".test.js"))
+    .map(name => "Tests/" + name)
+    .sort();
+  if (listedTests.join(",") !== diskTests.join(",")) {
+    fail("package.json scripts.test does not match the Tests/*.test.js files on disk");
+  }
+  const current = read("AI/CURRENT-STATE.md");
+  const requiredFacts = [
+    ["app version", pkg.version],
+    ["DEV loader version", loaderVersion[1]],
+    ["minLoaderVersion", manifest.minLoaderVersion],
+    ["runtime contract", String(manifest.runtimeContract)],
+    ["protocol version", manifest.protocolVersion],
+    ["storage schema", storageSchema[1]],
+    ["build ID", manifest.buildId],
+    ["Mod SDK identity", modSdkVersion[1]],
+    ["bundle count", `${manifest.bundles.length} bundles`],
+    ["test file count", `${listedTests.length} test files`]
+  ];
+  for (const [label, value] of requiredFacts) {
+    if (!current.includes(String(value))) {
+      fail(`AI/CURRENT-STATE.md is missing current ${label}: ${value}`);
+    }
+  }
+  const duplicatedTokens = [
+    ["app version", pkg.version],
+    ["DEV loader version", loaderVersion[1]],
+    ["minLoaderVersion", manifest.minLoaderVersion],
+    ["build ID", manifest.buildId]
+  ].filter(([, value]) => typeof value === "string" && value.length >= 3);
+  for (const full of markdownFiles()) {
+    const file = rel(full);
+    if (file === "AI/CURRENT-STATE.md" || file.startsWith("AI/DECISIONS/")) continue;
+    const text = fs.readFileSync(full, "utf8").replace(/\r\n/g, "\n");
+    for (const [label, token] of duplicatedTokens) {
+      const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const pattern = new RegExp(`(?<![0-9A-Za-z.])${escaped}(?![0-9A-Za-z.])`);
+      if (pattern.test(text)) {
+        fail(`${file}: hardcodes current ${label} (${token}); keep live values in AI/CURRENT-STATE.md or point to it`);
+      }
+    }
+  }
+  pass("version/build facts match source and manifest; live values appear only in AI/CURRENT-STATE.md (ADRs are dated records)");
+}
+
 function main() {
   checkFilePresence();
   checkSkills();
@@ -368,6 +438,7 @@ function main() {
   checkLinks();
   checkBacktickedPaths();
   checkFeatureMapDrift();
+  checkVersionDrift();
 
   const verbose = process.argv.includes("--verbose");
   if (verbose) {

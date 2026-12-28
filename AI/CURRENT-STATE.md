@@ -16,13 +16,14 @@ Last verified: 2026-12-28 (Task 61, AI development infrastructure, docs/tooling 
 | Runtime contract / protocol | `1` / `PUPPET/1` message version `1` | `dist/manifest.json`, `Core/Transport.js` |
 | Storage schema | `3` | `Core/Storage.js` |
 | Mod SDK identity | `PuppetClient` `1.31.0`; vendored SDK `1.2.0` | `Core/Mod-SDK.js`, `Core/Vendor-Mod-SDK.js` |
-| Bundles | 21: bootstrap, runtime-1, runtime-2 required; branding + 17 `control-*` optional | `dist/manifest.json`, `scripts/build-config.js` |
+| Bundles | 21 bundles: bootstrap, runtime-1, runtime-2 required; branding + 17 `control-*` optional | `dist/manifest.json`, `scripts/build-config.js` |
+| Bundle bytes | Required startup 914,510 (bootstrap 8,493; runtime-1 244,131; runtime-2 661,886); total bundles 1,392,014 | `dist/manifest.json` |
 | Build ID | `d5c404c28b708378` | `dist/manifest.json` |
 | Tests | 93 test files; 877 pass / 0 fail (Task 61 verification) | `package.json`, `PROGRESS.md` |
 | Dependencies | zero runtime dependencies; `esbuild` dev dependency | `package.json` |
 | Node | `>= 20` | `package.json` |
 
-Task 61 changed documentation, skills and `scripts/check-ai-infra.js` only. It did not change application source, UI, bundles, loader, dependencies or `package.json`; `dist/` stays at the Task 60 build (`d5c404c28b708378`, 21 bundles). Task 61 verification: `node scripts/check-ai-infra.js` passes (11 checks), `npm run build:bundles` produces no `dist/` diff, and `npm test` passes 877 / 0 fail across 93 files. See the Task 61 entry in `PROGRESS.md`.
+Task 61 (including follow-up fixes) changed documentation, skills, `scripts/check-ai-infra.js` and one CI validation step only. It did not change application source, UI, bundles, loader, dependencies or `package.json`; `dist/` stays at the Task 60 build (`d5c404c28b708378`, 21 bundles). Task 61 verification: `node scripts/check-ai-infra.js` passes (12 checks), `node --check scripts/check-ai-infra.js` passes, `npm run build:bundles` produces no `dist/` diff, and `npm test` passes 877 / 0 fail across 93 files. Independent `freebuff-auditor` review scored SPEC 9, DESIGN 8, CORRECTNESS 8, QUALITY 8 and its findings were fixed. See the Task 61 entry in `PROGRESS.md`.
 
 ## Common commands
 

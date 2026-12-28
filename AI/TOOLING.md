@@ -4,7 +4,7 @@ What is actually supported in this project environment, and how to use it well. 
 
 ## Verified environment
 
-- This workspace is a **local Windows session** (Git Bash shell, project path `C:\Users\mantr\Projects\Puppet-Client-DEV`). There is no separate Cloud workspace for this repository; `origin/main` matched local `main` at the start of Task 61.
+- This workspace is a **local Windows session** (Git Bash shell, project path `C:\Users\mantr\Projects\Puppet-Client-DEV`). At the start of Task 61 the tree was clean and local `main` matched `origin/main` (`75163a5`, 0 ahead / 0 behind).
 - Project instructions come from root `AGENTS.md`. Freebuff Desktop keeps project instructions **off by default** until the user enables them in Settings. Mention "Follow AGENTS.md" in a task for reliability.
 - Skills are files at `.agents/skills/<name>/SKILL.md` with YAML frontmatter. Project discovery checks `.agents/skills/` (highest priority) and `.claude/skills/`. Each skill loads on demand; it does not change the model and does not guarantee an outcome.
 - The user invokes a skill by asking the agent to use it (for example, "use the `testing` skill"). No custom slash-command registry is part of this project; do not claim one exists.

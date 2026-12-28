@@ -133,5 +133,5 @@
 - `AI/TASK-HANDOFF.md` — concise long-running task checkpoint template and resume procedure.
 - `AI/workflows/` — task investigation, feature implementation, bug investigation, swarm execution, independent review and release verification procedures.
 - `AI/DECISIONS/` — ADR index and eight accepted records for settled loader/build, versioning, authority/protocol, storage, Mod SDK hooks, bundle performance and AI infrastructure decisions.
-- `scripts/check-ai-infra.js` — zero-dependency validator for skill frontmatter/names, required files, line budgets, markdown links, backticked repo paths, checkpoint fields and control-catalogue/feature-map drift. Run `node scripts/check-ai-infra.js`.
+- `scripts/check-ai-infra.js` — zero-dependency validator for skill frontmatter/names, required files, line budgets, markdown links, backticked repo paths, checkpoint fields, control-catalogue/feature-map drift and current version/build facts against source and manifest. Run `node scripts/check-ai-infra.js`; CI runs it on every push.
 - `AI_STATE.txt`, `PROGRESS.md` — detailed historical records (archives); source, `package.json` and `dist/manifest.json` win over any document.
