@@ -153,7 +153,7 @@ Panel and bubble position cleaning/clamping stay unchanged.
 | `position-controller` | Custom window: Position lock toggle, Upper body select, Lower body select and All Fours button; one-shot `positionController.get`, capability/availability-aware disabled states and busy state. | `positionController.set`, `positionController.get` |
 | `interface-control` | Block Leaving, Block Wardrobe, Block Player Interaction toggles and contextual Also Block Self toggle shown only while Block Player Interaction is on. | `interface-control.set` |
 | `perception` | Clothing Changes and Restraint Changes toggles only. Both individual options are independent and may be enabled simultaneously; obsolete Both is absent from the mini and workspace. | `perception.set` |
-| `puppet-size` | Discrete adjustment slider (integer indices 0..23 = −150..+80 cm, 24 values, step 10 cm), independent exact **Lock Them at That Height** toggle and **Reset to 0 cm** button. Moving the slider never changes the lock; selecting applies immediately; Reset sends explicit `puppetSize.clear` with `{}` and removes only the PC item. | `puppetSize.set`, `puppetSize.clear`, `puppetSize.get` |
+| `puppet-size` | Discrete adjustment slider (integer indices 0..23 = −150..+80 cm, 24 values, step 10 cm), independent exact **Lock Them at That Height** toggle and **Reset to 0 cm** button. Moving the slider never changes the lock; selecting applies immediately; Reset sends explicit `puppetSize.clear` with `{}`, equips the neutral `0 cm` item and unlocks (remove-only fallback if assets are unavailable). | `puppetSize.set`, `puppetSize.clear`, `puppetSize.get` |
 
 Coverage notes:
 
@@ -164,7 +164,7 @@ Coverage notes:
   renderers. Their first state read is one-shot per peer; replies update state
   and controls and clear loading/setup text. Presence refreshes reset stale
   transient status before the renderer decides its contextual status.
-- Puppet Size's mini keeps the lock completely independent from the slider: slider changes preserve the current lock state (nonzero unlocked and zero locked are valid), the toggle enforces/stops enforcing the current selection without resetting it, selecting applies immediately whether locked or not, Reset sends explicit `puppetSize.clear` with `{}` (removing only the PC item, setting `{ adjustmentCm: 0, lockEnabled: false }`), and unchanged payloads send nothing. The slider uses integer indices 0..23 (`min=0`, `max=23`, `step=1`) and snaps/validates the strict −150..+80 cm 10 cm range before sending; height-asset-unavailable and disabled states match the workspace.
+- Puppet Size's mini keeps the lock completely independent from the slider: slider changes preserve the current lock state (nonzero unlocked and zero locked are valid), the toggle enforces/stops enforcing the current selection without resetting it, selecting applies immediately whether locked or not, Reset sends explicit `puppetSize.clear` with `{}` (equipping the neutral `0 cm` PC item and setting `{ adjustmentCm: 0, lockEnabled: false }`; remove-only fallback if assets are unavailable), and unchanged payloads send nothing. The slider uses integer indices 0..23 (`min=0`, `max=23`, `step=1`) and snaps/validates the strict −150..+80 cm 10 cm range before sending; height-asset-unavailable and disabled states match the workspace.
 - Workspaces subscribe to the shared bus for mini-originated confirmed changes
   and publish workspace changes through `setSetting` auto-publish or explicit
   `publishControlChange`; cleanup unsubscribes. Words and Type persist drafts

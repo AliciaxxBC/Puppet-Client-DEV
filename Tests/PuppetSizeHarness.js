@@ -1,10 +1,12 @@
 "use strict";
 
-// Compact Bondage Club mock for focused Puppet Size tests. Models the current
-// BC behavior that matters: AllowCustomize wardrobe filter, free Value:0
-// assets, async AssetBuildDescription overwrites, AssetLoadAll array resets
-// with stale maps, CharacterRefresh -> CharacterAppearanceSetHeightModifiers,
-// and DrawAssetPreview file requests.
+// Minimal Bondage Club fake for the Puppet Size rebuild tests. It mirrors the
+// current BC behavior the feature relies on: real AssetGroupAdd/AssetAdd
+// semantics (group def required, Description = asset Name), AssetLoadAll array
+// resets with stale lookup maps, async AssetBuildDescription overwrites,
+// Mod SDK priority/next hook order, CharacterRefresh ->
+// CharacterAppearanceSetHeightModifiers, DrawAssetPreview preview paths, and
+// free Value:0 Change Clothes inventory.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -20,21 +22,23 @@ const silentConsole = { info() {}, warn() {}, error() {}, log() {} };
 
 const FAMILY = "Female3DCG";
 const GROUP = "PuppetClient_Height";
-const ECHO_GROUP = "额外身高_Luzi";
 const ALL_CM = Object.freeze(Array.from({ length: 24 }, (_, i) => -150 + i * 10));
 const FILES = Object.freeze({
   shared: "Features/Puppet-Size-Shared.js",
+  wardrobe: "Features/Puppet-Size-Wardrobe.js",
   bc: "Features/Puppet-Size-BC.js",
   executor: "Features/Executors/Puppet-Size.js",
   control: "Features/Controls/Puppet-Size.js"
 });
 const round6 = value => {
-  const rounded = Math.round(value * 1e6) / 1e6;
+  const rounded = Math.round(value * 1000000) / 1000000;
   return Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
 };
 const assetNameForCm = cm => cm < 0
   ? "PuppetClient_Height_M" + Math.abs(cm)
   : cm > 0 ? "PuppetClient_Height_P" + cm : "PuppetClient_Height_0";
+const assetDescriptionForCm = cm =>
+  cm === 0 ? "0 cm" : (cm > 0 ? "+" : "-") + Math.abs(cm) + " cm";
 
 function requireSource(relative) {
   const source = read(relative);
@@ -55,6 +59,8 @@ function loadShared() {
 function createMockBC(options = {}) {
   const hooks = new Map();
   let hookSeq = 0;
+  let addGroupCalls = 0;
+  let addAssetCalls = [];
   let refreshCalls = [];
   let syncCalls = 0;
   let itemUpdateCalls = [];
@@ -62,26 +68,15 @@ function createMockBC(options = {}) {
   let removeCalls = [];
   let previewRequests = [];
   let previewBoxes = [];
-  let addGroupCalls = 0;
-  let addAssetCalls = [];
-  let addGroupDefs = [];
-  let addAssetDefs = [];
-  let currentAsset = options.assetName === undefined ? "H0950" : options.assetName;
-  let currentZoom = options.zoom === undefined ? 0.95 : options.zoom;
-  let forceFullHeight = options.forceFullHeight === true;
-  let refreshError = null;
-  let syncError = null;
-  let updateError = null;
-  let writeError = null;
-  let removeError = null;
 
-  const groups = new Map();
-  const catalog = new Map();
+  const groupsMap = new Map();
+  const assetMap = new Map();
   const liveGroups = [];
   const liveAssets = [];
   const keyFor = (group, name) => String(group) + "/" + String(name);
 
   function makeGroup(name, def = {}, family = FAMILY) {
+    const allowNone = typeof def.AllowNone === "boolean" ? def.AllowNone : true;
     return {
       Family: family,
       Name: name,
@@ -89,113 +84,111 @@ function createMockBC(options = {}) {
       Asset: [],
       Category: def.Category == null ? "Appearance" : def.Category,
       IsDefault: def.Default == null ? true : def.Default,
-      AllowNone: def.AllowNone == null ? true : def.AllowNone,
-      AllowCustomize: def.AllowCustomize == null ? true : def.AllowCustomize,
-      AllowColorize: def.AllowColorize == null ? true : def.AllowColorize,
-      Random: def.Random == null ? true : def.Random,
-      Clothing: def.Clothing == null ? false : def.Clothing,
-      BodyCosplay: def.BodyCosplay == null ? false : def.BodyCosplay,
-      HasPreviewImages: def.HasPreviewImages == null ? true : def.HasPreviewImages,
+      AllowNone: allowNone,
+      AllowCustomize: typeof def.AllowCustomize === "boolean" ? def.AllowCustomize : true,
+      AllowColorize: typeof def.AllowColorize === "boolean" ? def.AllowColorize : true,
+      Random: typeof def.Random === "boolean" ? def.Random : true,
+      Clothing: def.Clothing === true,
+      BodyCosplay: def.BodyCosplay === true,
+      HasPreviewImages: typeof def.HasPreviewImages === "boolean" ? def.HasPreviewImages : allowNone,
+      Priority: def.Priority == null ? 0 : def.Priority,
       IsAppearance() { return this.Category === "Appearance"; }
     };
   }
 
-  function registerLiveAsset(group, assetDef) {
+  function registerAsset(group, def) {
     const asset = {
-      Name: assetDef.Name,
-      Description: assetDef.Name,
+      Name: def.Name,
+      // Real BC AssetAdd ignores AssetDef.Description and uses AssetDef.Name.
+      Description: def.Name,
       Group: group,
-      Visible: assetDef.Visible == null ? true : assetDef.Visible,
-      Wear: assetDef.Wear == null ? true : assetDef.Wear,
-      Enable: assetDef.Enable == null ? true : assetDef.Enable,
-      Random: assetDef.Random == null ? true : assetDef.Random,
-      Value: assetDef.Value == null ? 0 : assetDef.Value,
-      AllowLock: assetDef.AllowLock === true,
-      ZoomModifier: Math.max(0.9, Math.min(1.0, assetDef.Zoom == null ? 1 : assetDef.Zoom)),
-      Difficulty: assetDef.Difficulty == null ? 0 : assetDef.Difficulty,
-      DefaultColor: Array.isArray(assetDef.DefaultColor) ? assetDef.DefaultColor.slice() : [],
-      Layer: Array.isArray(assetDef.Layer) ? assetDef.Layer.slice() : []
+      Visible: def.Visible == null ? true : def.Visible,
+      Wear: def.Wear == null ? true : def.Wear,
+      Enable: def.Enable == null ? true : def.Enable,
+      Random: def.Random == null ? true : def.Random,
+      Value: def.Value == null ? 0 : def.Value,
+      AllowLock: def.AllowLock === true,
+      DialogSortOverride: def.DialogSortOverride,
+      ZoomModifier: Math.max(0.9, Math.min(1.0, def.Zoom == null ? 1 : def.Zoom)),
+      Difficulty: def.Difficulty == null ? 0 : def.Difficulty,
+      DefaultColor: [],
+      Layer: [{}],
+      DynamicAllowInventoryAdd() { return true; }
     };
     group.Asset.push(asset);
     liveAssets.push(asset);
-    catalog.set(keyFor(group.Name, asset.Name), asset);
+    assetMap.set(keyFor(group.Name, asset.Name), asset);
     return asset;
   }
 
   function loadBuiltIns() {
+    // Real BC AssetLoadAll resets only the live Asset/AssetGroup arrays; the
+    // lookup maps keep stale entries (overwritten as assets re-register).
     liveGroups.length = 0;
     liveAssets.length = 0;
-    const heightGroup = makeGroup("Height", { Category: "Appearance", Default: true });
-    groups.set("Height", heightGroup);
+    const heightGroup = makeGroup("Height", { AllowNone: false, Default: true }, FAMILY);
+    groupsMap.set("Height", heightGroup);
     liveGroups.push(heightGroup);
     for (let value = 900; value <= 1000; value += 10) {
-      registerLiveAsset(heightGroup, {
+      registerAsset(heightGroup, {
         Name: "H" + String(value).padStart(4, "0"),
-        Zoom: value / 1000
+        Zoom: value / 1000,
+        Value: 0
       });
     }
   }
 
   function AssetGroupAdd(family, groupDef) {
     if (options.registrationFailure === true) throw new Error("simulated registration failure");
-    const name = groupDef && typeof groupDef.Group === "string" ? groupDef.Group : null;
-    if (!name) throw new Error("missing group name");
+    if (!groupDef || typeof groupDef.Group !== "string" || !groupDef.Group) {
+      throw new Error("missing group name");
+    }
     addGroupCalls += 1;
-    addGroupDefs.push(plain(groupDef));
-    const group = makeGroup(name, { ...groupDef, Category: groupDef.Category || "Appearance" }, family);
-    groups.set(name, group);
+    const group = makeGroup(groupDef.Group, groupDef, family);
+    groupsMap.set(group.Name, group);
     liveGroups.push(group);
     return group;
   }
 
   function AssetAdd(group, assetDef, extendedConfig, groupDef) {
     if (options.registrationFailure === true) throw new Error("simulated registration failure");
-    if (!groupDef || groupDef.Group !== (group && group.Name)) {
+    // Real BC finds the GroupDef in AssetFemale3DCG or uses the 4th argument.
+    const resolved = groupDef && typeof groupDef === "object" ? groupDef : null;
+    if (!resolved || resolved.Group !== (group && group.Name)) {
       throw new Error("Missing group definition object for " + (assetDef && assetDef.Name));
     }
-    if (!liveGroups.includes(group)) throw new Error("AssetAdd called with a non-live group");
-    addAssetCalls.push(group.Name + "/" + assetDef.Name);
-    addAssetDefs.push(plain(assetDef));
-    return registerLiveAsset(group, assetDef);
+    addAssetCalls.push({ group: group.Name, name: assetDef.Name, withGroupDef: true });
+    return registerAsset(group, assetDef);
   }
 
-  function seedForeignGroup() {
-    const groupDef = { Group: GROUP, Category: "Appearance", Default: false, Random: false, Asset: [] };
-    const group = AssetGroupAdd(FAMILY, groupDef);
-    registerLiveAsset(group, { Name: "ForeignHeightItem", Visible: false, Random: false });
-    return group;
-  }
+  function AssetGet(family, group, name) { return assetMap.get(keyFor(group, name)) || null; }
+  function AssetGroupGet(family, group) { return groupsMap.get(group) || null; }
 
-  function AssetGet(family, group, name) {
-    return catalog.get(keyFor(group, name)) || null;
-  }
-
-  function AssetGroupGet(family, group) {
-    return groups.get(group) || null;
-  }
-
-  function makeCharacter(memberNumber) {
-    return {
-      MemberNumber: memberNumber,
-      Name: "Player" + memberNumber,
-      AssetFamily: FAMILY,
-      Appearance: [],
-      HeightRatio: 1,
-      HeightModifier: 0,
-      HeightRatioProportion: 1,
-      VisualSettings: {},
-      IsPlayer() { return this === game.player; }
-    };
-  }
-
-  const player = makeCharacter(Number(options.ownId || 2));
-  const other = makeCharacter(999);
+  const player = {
+    MemberNumber: Number(options.ownId || 2),
+    Name: "Puppet",
+    AssetFamily: FAMILY,
+    Appearance: [],
+    HeightRatio: 1,
+    VisualSettings: {},
+    IsPlayer() { return this === game.player; }
+  };
+  const other = {
+    MemberNumber: 999,
+    Name: "Other",
+    AssetFamily: FAMILY,
+    Appearance: [],
+    HeightRatio: 1,
+    VisualSettings: {},
+    IsPlayer() { return false; }
+  };
 
   function makeHeightItem(assetName, zoom) {
     if (!assetName) return null;
     const base = AssetGet(FAMILY, "Height", assetName);
     const asset = base ? { ...base, ZoomModifier: zoom } : {
       Name: assetName,
+      Description: assetName,
       Group: { Name: "Height", Family: FAMILY },
       ZoomModifier: zoom,
       Difficulty: 0
@@ -203,12 +196,14 @@ function createMockBC(options = {}) {
     return { Asset: asset, Group: "Height", Color: [], Property: {}, Difficulty: 0 };
   }
 
-  function rebuildPlayerHeight() {
-    const extras = (player.Appearance || []).filter(item =>
-      item && item.Asset && item.Asset.Group && item.Asset.Group.Name !== "Height");
-    const height = makeHeightItem(currentAsset, currentZoom);
-    player.Appearance = (height ? [height] : []).concat(extras);
-    player.VisualSettings = { ForceFullHeight: forceFullHeight === true };
+  function makeClothingItem() {
+    return {
+      Asset: { Name: "Shirt", Group: { Name: "Clothes", Family: FAMILY }, Difficulty: 0 },
+      Group: "Clothes",
+      Color: ["Default"],
+      Property: {},
+      Difficulty: 0
+    };
   }
 
   function findItem(character, group) {
@@ -218,16 +213,46 @@ function createMockBC(options = {}) {
   }
 
   function removeItem(character, group) {
-    if (!character || !Array.isArray(character.Appearance)) return false;
-    const before = character.Appearance.length;
+    if (!character || !Array.isArray(character.Appearance)) return [];
+    const removed = character.Appearance.filter(item =>
+      item && item.Asset && item.Asset.Group && item.Asset.Group.Name === group);
     character.Appearance = character.Appearance.filter(item =>
       !(item && item.Asset && item.Asset.Group && item.Asset.Group.Name === group));
-    return character.Appearance.length !== before;
+    return removed;
+  }
+
+  function attachItem(character, groupName, assetName, extra = {}) {
+    const known = AssetGet(FAMILY, groupName, assetName);
+    const asset = known || {
+      Name: assetName,
+      Description: assetName,
+      Group: { Name: groupName, Family: FAMILY },
+      Difficulty: 0
+    };
+    removeItem(character, groupName);
+    const item = {
+      Asset: asset,
+      Group: groupName,
+      Color: Array.isArray(extra.color) ? extra.color.slice() : [],
+      Property: extra.property && typeof extra.property === "object" ? plain(extra.property) : {},
+      Difficulty: Number.isFinite(extra.difficulty) ? extra.difficulty : 0
+    };
+    character.Appearance.push(item);
+    return item;
+  }
+
+  function baseModifier(character) {
+    if (!character) return;
+    const force = player.VisualSettings && player.VisualSettings.ForceFullHeight === true;
+    if (force) { character.HeightRatio = 1; return; }
+    const item = findItem(character, "Height");
+    const zoom = item && item.Asset ? Number(item.Asset.ZoomModifier) : 1;
+    character.HeightRatio = Math.max(0, Math.min(1, Number.isFinite(zoom) ? zoom : 1));
   }
 
   function runHook(name, args, fallback) {
     const list = (hooks.get(name) || []).slice().sort((a, b) => b.priority - a.priority);
-    let next = fallback || (() => undefined);
+    let next = typeof fallback === "function" ? fallback : () => undefined;
     for (let i = list.length - 1; i >= 0; i -= 1) {
       const callback = list[i].callback;
       const previous = next;
@@ -236,54 +261,29 @@ function createMockBC(options = {}) {
     return next(args);
   }
 
-  function baseModifier(character) {
-    if (!character) return;
-    const viewerForce = player && player.VisualSettings && player.VisualSettings.ForceFullHeight === true;
-    const ownForce = character.VisualSettings && character.VisualSettings.ForceFullHeight === true;
-    if (viewerForce || ownForce) {
-      character.HeightRatio = 1;
-      return;
-    }
-    const item = findItem(character, "Height");
-    const zoom = item && item.Asset ? Number(item.Asset.ZoomModifier) : 1;
-    character.HeightRatio = Math.max(0, Math.min(1, Number.isFinite(zoom) ? zoom : 1));
-  }
-
   function CharacterAppearanceSetHeightModifiers(character) {
-    baseModifier(character);
+    return runHook("CharacterAppearanceSetHeightModifiers", [character], () => baseModifier(character));
   }
 
   function CharacterLoadCanvas(character) {
-    runHook("CharacterLoadCanvas", [character], () =>
-      runHook("CharacterAppearanceSetHeightModifiers", [character],
-        () => baseModifier(character)));
+    return runHook("CharacterLoadCanvas", [character], () =>
+      CharacterAppearanceSetHeightModifiers(character));
   }
+
+  function ServerPlayerAppearanceSync() { syncCalls += 1; }
 
   function CharacterRefresh(character, push, refreshDialog) {
-    if (refreshError) throw refreshError;
     const shouldPush = push === undefined ? true : push !== false;
     refreshCalls.push({ character, push: shouldPush, refreshDialog: refreshDialog !== false });
-    runHook("CharacterRefresh", [character, shouldPush, refreshDialog], () => {
-      CharacterLoadCanvas(character);
-      if (shouldPush && character === player) {
-        if (syncError) throw syncError;
-        syncCalls += 1;
-      }
-    });
-  }
-
-  function ServerPlayerAppearanceSync() {
-    if (syncError) throw syncError;
-    syncCalls += 1;
+    CharacterLoadCanvas(character);
+    if (shouldPush && character === player) ServerPlayerAppearanceSync();
   }
 
   function ChatRoomCharacterItemUpdate(character, group) {
-    if (updateError) throw updateError;
     itemUpdateCalls.push({ character, group });
   }
 
-  function InventoryWear(character, name, group, color, difficulty, property, extended, refresh) {
-    if (writeError) throw writeError;
+  function InventoryWear(character, name, group, color, difficulty, memberNumber, craft, refresh) {
     const asset = AssetGet(FAMILY, group, name);
     if (!asset) return null;
     removeItem(character, group);
@@ -291,54 +291,54 @@ function createMockBC(options = {}) {
       Asset: asset,
       Group: group,
       Color: Array.isArray(color) ? color.slice() : [],
-      Property: property && typeof property === "object" ? property : {},
+      Property: {},
       Difficulty: (Number(asset.Difficulty) || 0) + (Number.isFinite(difficulty) ? difficulty : 0)
     };
     character.Appearance.push(item);
-    writeCalls.push({ character, group, assetName: name });
+    writeCalls.push({ character, name, group, color, refresh });
     if (refresh === true) CharacterRefresh(character, true, false);
     return item;
   }
 
   function InventoryRemove(character, group, refresh) {
-    if (removeError) throw removeError;
     const removed = removeItem(character, group);
-    removeCalls.push({ character, group, removed });
+    removeCalls.push({ character, group, removed: removed.length });
     if (refresh === true) CharacterRefresh(character, true, false);
     return removed;
   }
 
-  function CharacterAppearanceSetItem(character, group, asset, itemOptions) {
-    if (asset == null) {
-      removeItem(character, group);
-      return null;
-    }
+  function CharacterAppearanceSetItem(character, group, asset, color, difficultyFactor) {
+    if (asset == null) { removeItem(character, group); return null; }
     removeItem(character, group);
     const item = {
       Asset: asset,
       Group: group,
-      Color: itemOptions && Array.isArray(itemOptions.color) ? itemOptions.color.slice() : [],
+      Color: [],
       Property: {},
       Difficulty: (Number(asset.Difficulty) || 0) +
-        (itemOptions && Number.isFinite(itemOptions.difficultyFactor) ? itemOptions.difficultyFactor : 0)
+        (Number.isFinite(difficultyFactor) ? difficultyFactor : 0)
     };
     character.Appearance.push(item);
     return item;
   }
 
-  function InventoryGet(character, group) {
-    return findItem(character, group);
+  function InventoryGet(character, group) { return findItem(character, group); }
+
+  function AssetLoadAll() {
+    return runHook("AssetLoadAll", [], () => { loadBuiltIns(); });
   }
 
   function AssetBuildDescription(family) {
-    for (const group of liveGroups) {
-      if (group.Family !== family) continue;
-      group.Description = "MISSING ASSETGROUP DESCRIPTION: " + group.Name;
-    }
-    for (const asset of liveAssets) {
-      if (asset.Group.Family !== family) continue;
-      asset.Description = "MISSING ASSET DESCRIPTION: " + asset.Group.Name + ":" + asset.Name;
-    }
+    return runHook("AssetBuildDescription", [family], () => {
+      for (const group of liveGroups) {
+        if (group.Family === family) group.Description = "MISSING ASSETGROUP DESCRIPTION: " + group.Name;
+      }
+      for (const asset of liveAssets) {
+        if (asset.Group.Family === family) {
+          asset.Description = "MISSING ASSET DESCRIPTION: " + asset.Group.Name + ":" + asset.Name;
+        }
+      }
+    });
   }
 
   function DrawPreviewBox(x, y, imagePath, description, drawOptions) {
@@ -347,12 +347,13 @@ function createMockBC(options = {}) {
 
   function DrawAssetPreview(x, y, asset, drawOptions) {
     return runHook("DrawAssetPreview", [x, y, asset, drawOptions], () => {
-      previewRequests.push(`${asset.Group.Name}/Preview/${asset.Name}.png`);
-      DrawPreviewBox(x, y, `${asset.Group.Name}/Preview/${asset.Name}.png`, asset.Description, drawOptions);
+      const imagePath = "Assets/" + FAMILY + "/" + asset.Group.Name + "/Preview/" + asset.Name + ".png";
+      previewRequests.push(imagePath);
+      DrawPreviewBox(x, y, imagePath, asset.Description, drawOptions);
     });
   }
 
-  // Real Change Clothes group filter (Appearance.js) plus free-asset inventory filter.
+  // Real Change Clothes group filter + free asset inventory filter.
   function wardrobeGroups() {
     return liveGroups.filter(group =>
       group.Family === FAMILY && group.IsAppearance() && group.AllowCustomize === true);
@@ -362,22 +363,20 @@ function createMockBC(options = {}) {
     const group = liveGroups.find(item => item.Name === GROUP);
     if (!group) return [];
     return group.Asset.filter(asset =>
-      asset.Enable !== false && asset.Wear !== false &&
-      (asset.Value === 0 || options.owned === true));
+      asset.Enable !== false && asset.Wear !== false && asset.Value === 0);
   }
 
-  // Models a wardrobe click: sets the item and calls CharacterRefresh(Player)
-  // with default Push=true, without ChatRoomCharacterItemUpdate.
+  // Simulates a Change Clothes click on the Player: sets the item and runs
+  // CharacterRefresh(Player) with BC's default Push=true.
   function wardrobeSelect(assetName) {
     const asset = assetName ? AssetGet(FAMILY, GROUP, assetName) : null;
     CharacterAppearanceSetItem(player, GROUP, asset);
     CharacterRefresh(player);
   }
 
-  // Models Change Clothes Cancel/Restore: BC's CharacterAppearanceExit calls
-  // CharacterAppearanceRestore then CharacterLoadCanvas directly, with no
-  // CharacterRefresh and no account sync push.
-  function wardrobeRestore(assetName) {
+  // Simulates a room single-item/full sync for the Player without the local
+  // account push (only the canvas rebuild).
+  function remoteApply(assetName) {
     const asset = assetName ? AssetGet(FAMILY, GROUP, assetName) : null;
     CharacterAppearanceSetItem(player, GROUP, asset);
     CharacterLoadCanvas(player);
@@ -389,7 +388,7 @@ function createMockBC(options = {}) {
         throw new Error("simulated height hook failure");
       }
       const id = ++hookSeq;
-      hooks.get(name) || hooks.set(name, []);
+      if (!hooks.has(name)) hooks.set(name, []);
       hooks.get(name).push({ id, name, priority, callback });
       return () => {
         const current = hooks.get(name) || [];
@@ -398,58 +397,33 @@ function createMockBC(options = {}) {
     }
   };
 
+  function resetCounts() {
+    refreshCalls = [];
+    syncCalls = 0;
+    itemUpdateCalls = [];
+    writeCalls = [];
+    removeCalls = [];
+    previewRequests = [];
+    previewBoxes = [];
+  }
+
   const game = {
-    player, other, liveGroups, liveAssets, groups, catalog, hooks, modApi,
-    AssetGroupAdd, AssetAdd, AssetGet, AssetGroupGet,
-    AssetBuildDescription,
-    AssetLoadAll() {
-      return runHook("AssetLoadAll", [], () => loadBuiltIns());
-    },
-    DrawPreviewBox, DrawAssetPreview,
-    CharacterAppearanceSetHeightModifiers, CharacterLoadCanvas, CharacterRefresh,
-    ServerPlayerAppearanceSync, ChatRoomCharacterItemUpdate,
-    InventoryWear, InventoryRemove, CharacterAppearanceSetItem, InventoryGet,
-    makeHeightItem, findItem, removeItem, rebuildPlayerHeight,
-    wardrobeGroups, wardrobeAssetsForPack, wardrobeSelect, wardrobeRestore,
-    render(character) {
-      return runHook("CharacterAppearanceSetHeightModifiers", [character], () => baseModifier(character));
-    },
-    attachItem(character, groupName, assetName, extra = {}) {
-      const asset = AssetGet(FAMILY, groupName, assetName) || {
-        Name: assetName,
-        Group: { Name: groupName, Family: FAMILY },
-        Difficulty: 0
-      };
-      removeItem(character, groupName);
-      const item = {
-        Asset: asset,
-        Group: groupName,
-        Color: Array.isArray(extra.color) ? extra.color.slice() : [],
-        Property: extra.property === undefined ? {} : plain(extra.property),
-        Difficulty: Number.isFinite(extra.difficulty) ? extra.difficulty : 0
-      };
-      character.Appearance.push(item);
-      return item;
-    },
-    attachPCItem(character, assetName, extra) {
-      return game.attachItem(character, GROUP, assetName, extra);
-    },
-    setHeight(assetName, zoom) { currentAsset = assetName; currentZoom = zoom; rebuildPlayerHeight(); },
-    setForceFullHeight(value) { forceFullHeight = value === true; rebuildPlayerHeight(); },
-    setRefreshError(error) { refreshError = error || null; },
-    setSyncError(error) { syncError = error || null; },
-    setUpdateError(error) { updateError = error || null; },
-    setWriteError(error) { writeError = error || null; },
-    setRemoveError(error) { removeError = error || null; },
-    resetCounts() {
-      refreshCalls = []; syncCalls = 0; itemUpdateCalls = [];
-      writeCalls = []; removeCalls = []; previewRequests = []; previewBoxes = [];
-    },
-    refreshCalls: () => refreshCalls,
+    player, other, liveGroups, liveAssets, groupsMap, assetMap, hooks, modApi,
+    AssetGroupAdd, AssetAdd, AssetGet, AssetGroupGet, AssetLoadAll, AssetBuildDescription,
+    DrawPreviewBox, DrawAssetPreview, CharacterAppearanceSetHeightModifiers,
+    CharacterLoadCanvas, CharacterRefresh, ServerPlayerAppearanceSync,
+    ChatRoomCharacterItemUpdate, InventoryWear, InventoryRemove,
+    CharacterAppearanceSetItem, InventoryGet,
+    attachItem, makeHeightItem, makeClothingItem, findItem, removeItem,
+    wardrobeGroups, wardrobeAssetsForPack, wardrobeSelect, remoteApply,
+    render(character) { return CharacterAppearanceSetHeightModifiers(character); },
+    attachPCItem(character, assetName, extra) { return attachItem(character, GROUP, assetName, extra); },
+    resetCounts,
+    refreshCalls: () => refreshCalls.slice(),
     syncCalls: () => syncCalls,
-    itemUpdateCalls: () => itemUpdateCalls,
-    writeCalls: () => writeCalls,
-    removeCalls: () => removeCalls,
+    itemUpdateCalls: () => itemUpdateCalls.slice(),
+    writeCalls: () => writeCalls.slice(),
+    removeCalls: () => removeCalls.slice(),
     previewRequests: () => previewRequests.slice(),
     previewBoxes: () => previewBoxes.slice(),
     hookCount(name) {
@@ -459,17 +433,14 @@ function createMockBC(options = {}) {
     hookList(name) { return (hooks.get(name) || []).slice(); },
     addGroupCalls: () => addGroupCalls,
     addAssetCalls: () => addAssetCalls.slice(),
-    addGroupDefs: () => addGroupDefs.slice(),
-    addAssetDefs: () => addAssetDefs.slice(),
     runHook
   };
 
-  if (options.lateBaseLoad !== true) loadBuiltIns();
-  rebuildPlayerHeight();
-  player.HeightRatio = forceFullHeight ? 1 : currentZoom;
+  loadBuiltIns();
+  player.Appearance = [makeHeightItem("H0950", 0.95), makeClothingItem()];
+  player.HeightRatio = 0.95;
   other.Appearance = [makeHeightItem("H0980", 0.98)];
   other.HeightRatio = 0.98;
-  if (options.foreignGroup === true) seedForeignGroup();
   return game;
 }
 
@@ -506,20 +477,32 @@ function createBCEnv(options = {}) {
   };
   window.window = window;
   attachGame(window, game);
-  const before = typeof options.beforeBC === "function" ? options.beforeBC : null;
   const context = vm.createContext({
-    window, console: silentConsole, Date, Math, JSON, Object, Array, Number, String, Boolean,
-    RegExp, Map, Set, Promise
+    window, console: silentConsole,
+    Date, Math, JSON, Object, Array, Number, String, Boolean, RegExp, Map, Set, Promise
   });
-  vm.runInContext(requireSource(FILES.shared), context, { filename: FILES.shared });
-  if (before) before(window, game);
-  vm.runInContext(requireSource(FILES.bc), context, { filename: FILES.bc });
-  assert.ok(window.PuppetClientPuppetSizeBC, "PuppetClientPuppetSizeBC must be exported");
-  return {
+  const runSource = relative => vm.runInContext(requireSource(relative), context, { filename: relative });
+  if (options.foreignGroup === true) {
+    const foreignDef = { Group: GROUP, AllowCustomize: true, Category: "Appearance", Default: false, Random: false, Asset: [] };
+    const foreignGroup = game.AssetGroupAdd(FAMILY, foreignDef);
+    game.AssetAdd(foreignGroup, { Name: "ForeignHeightItem", Visible: false, Random: false }, undefined, foreignDef);
+  }
+  runSource(FILES.shared);
+  runSource(FILES.wardrobe);
+  runSource(FILES.bc);
+  const env = {
     window, context, game, shared: window.PuppetClientPuppetSizeShared,
-    bcFactory: window.PuppetClientPuppetSizeBC,
-    create(extra) { return window.PuppetClientPuppetSizeBC.create({ modApi: game.modApi, ...(extra || {}) }); }
+    wardrobe: window.PuppetClientPuppetSizeWardrobe,
+    bc: window.PuppetClientPuppetSizeBC,
+    runSource,
+    create(extra) {
+      return window.PuppetClientPuppetSizeBC.create({ modApi: game.modApi, ...(extra || {}) });
+    }
   };
+  assert.ok(env.shared, "PuppetClientPuppetSizeShared must be exported");
+  assert.ok(env.wardrobe, "PuppetClientPuppetSizeWardrobe must be exported");
+  assert.ok(env.bc, "PuppetClientPuppetSizeBC must be exported");
+  return env;
 }
 
 function createExecutorEnv(options = {}) {
@@ -527,15 +510,20 @@ function createExecutorEnv(options = {}) {
   const { window, context, game } = env;
   let capturedModule = null;
   window.PuppetClientPuppetFeatures = {
-    registerModule(definition) { capturedModule = definition; }
+    registerModule(definition) {
+      capturedModule = definition;
+      return () => {};
+    }
   };
   if (options.noModSdk === true) window.PuppetClientModSDK = null;
   vm.runInContext(requireSource(FILES.executor), context, { filename: FILES.executor });
+
   const commands = new Map();
   let presenceProvider = null;
   const announcements = [];
+  const puppeteers = options.puppeteers || [{ id: "1" }];
   const puppet = {
-    id: "2",
+    id: String(options.ownId || "2"),
     registerCommand(name, handler, metadata) {
       commands.set(name, { handler, metadata });
       return () => { commands.delete(name); };
@@ -544,20 +532,23 @@ function createExecutorEnv(options = {}) {
       presenceProvider = provider;
       return () => { if (presenceProvider === provider) presenceProvider = null; };
     },
-    getPuppeteers() { return options.puppeteers || []; },
+    getPuppeteers() { return puppeteers; },
     announce(metadata, peerId) { announcements.push({ metadata, peerId }); return true; }
   };
+
   return {
-    ...env, commands, puppet, module: capturedModule, announcements,
+    ...env,
+    commands, puppet, announcements, module: capturedModule,
     presence: () => (typeof presenceProvider === "function" ? presenceProvider() : null),
     register() {
-      assert.ok(capturedModule, "executor module must register with the composer");
+      assert.ok(capturedModule, "executor must register a puppet-size module");
       return capturedModule.register(puppet);
     }
   };
 }
 
 module.exports = {
-  root, read, requireSource, plain, silentConsole, FAMILY, GROUP, ECHO_GROUP, ALL_CM, FILES,
-  round6, assetNameForCm, loadShared, createBCEnv, createExecutorEnv, createMockBC, attachGame
+  root, read, requireSource, plain, silentConsole, FAMILY, GROUP, ALL_CM, FILES,
+  round6, assetNameForCm, assetDescriptionForCm, loadShared, createBCEnv,
+  createExecutorEnv, createMockBC, attachGame
 };

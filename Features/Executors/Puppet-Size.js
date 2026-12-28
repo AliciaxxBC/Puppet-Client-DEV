@@ -1,13 +1,20 @@
 /* Puppet Client Puppet Size executor.
- * Registers the puppetSize.set / clear / get commands, applies the size state
- * through the Bondage Club custom-height-appearance adapter and publishes one
- * canonical snapshot with native baseline, selected adjustment, effective
- * height, actually applied appearance state and custom asset/API availability.
- * Every selection (panel or wardrobe) wears one Puppet Client height asset,
- * including zero. Lock only controls enforcement; Reset uses clear() and
- * removes only Puppet Client's own group item. Startup adopts a worn asset
- * without deleting it. Wardrobe-origin changes reconcile state, persistence
- * and presence through one event-driven path. No timers or polling exist.
+ * State owner for the puppetSize.set / puppetSize.clear / puppetSize.get
+ * commands. The selected Bondage Club appearance item is the source of truth:
+ * this executor only keeps the logical { adjustmentCm, lockEnabled } control
+ * state, asks the Bondage Club adapter to equip/remove the matching Puppet
+ * Client height asset and publishes one canonical snapshot for the panel and
+ * puppeteer presence.
+ *
+ * - set: equips the selected asset (all 24 values, including the neutral 0 cm
+ *   item); an independent lock toggle on the already-worn asset writes nothing.
+ * - clear: Reset equips the neutral 0 cm item and unlocks; when the wardrobe
+ *   assets are unavailable it removes only a recognized Puppet Client item.
+ * - get: reconciles hooks, a locked target and unlocked wardrobe-origin
+ *   changes before returning the snapshot.
+ * - Startup adopts a worn Puppet Client height item with the lock off and never
+ *   deletes it. Unlocked external changes are adopted into state, verified
+ *   imposed records and presence. No timers or polling exist.
  */
 (() => {
   "use strict";
@@ -22,18 +29,24 @@
     return;
   }
   if (!SHARED ||
-      typeof SHARED.defaults !== "function" ||
-      typeof SHARED.sanitise !== "function" ||
-      typeof SHARED.normalise !== "function" ||
-      typeof SHARED.nativeFromAsset !== "function" ||
-      typeof SHARED.computeSize !== "function" ||
-      typeof SHARED.effectiveHeightCm !== "function" ||
-      !Number.isFinite(SHARED.MIN_CM) ||
-      !Number.isFinite(SHARED.MAX_CM) ||
-      !SHARED.COMMANDS) {
+      typeof SHARED.defaultState !== "function" ||
+      typeof SHARED.normaliseState !== "function" ||
+      typeof SHARED.sanitiseState !== "function" ||
+      typeof SHARED.assetForAdjustment !== "function" ||
+      !SHARED.COMMANDS ||
+      typeof SHARED.COMMANDS.set !== "string" ||
+      typeof SHARED.COMMANDS.clear !== "string" ||
+      typeof SHARED.COMMANDS.get !== "string") {
     console.error("[Puppet Client Puppet Size] Shared model is unavailable.");
     return;
   }
+
+  const CONTROL_ID = typeof SHARED.CONTROL_ID === "string" && SHARED.CONTROL_ID
+    ? SHARED.CONTROL_ID : "puppet-size";
+  const COMMAND_SET = SHARED.COMMANDS.set;
+  const COMMAND_CLEAR = SHARED.COMMANDS.clear;
+  const COMMAND_GET = SHARED.COMMANDS.get;
+  const UNAVAILABLE_MESSAGE = "Puppet Size is unavailable.";
 
   ROOT.PuppetClientPuppetFeatures.registerModule({
     id: "puppet-size",
@@ -42,38 +55,37 @@
       if (!Puppet || typeof Puppet.registerCommand !== "function") {
         throw new Error("A valid Puppet Client PUPPET puppet is required.");
       }
-
-      const modApi = ROOT.PuppetClientModSDK && ROOT.PuppetClientModSDK.api;
-      if (!modApi || typeof modApi.hookFunction !== "function") {
-        throw new Error("Puppet Client Mod SDK is unavailable; Puppet Size hooks cannot be installed.");
-      }
-
       if (!BC || typeof BC.create !== "function") {
         throw new Error("Puppet Size Bondage Club helper is unavailable.");
       }
 
       let closed = false;
-      let state = SHARED.defaults();
-      let lastAppliedState = SHARED.defaults();
-      let pending = false;
-      let lastApplicationError = null;
+      let controller = null;
       let removePresence = null;
       const unregisterCommands = [];
+      let state = neutralState();
 
-      let controller = null;
-
-      function finiteNumber(value, fallback) {
-        return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+      function cloneState(value) {
+        const normal = SHARED.sanitiseState(value);
+        return {
+          adjustmentCm: normal.adjustmentCm,
+          lockEnabled: normal.lockEnabled === true
+        };
       }
 
-      function clamp(value, min, max) {
-        return Math.max(min, Math.min(max, value));
+      function neutralState() {
+        return cloneState(SHARED.defaultState());
       }
 
       function sameState(a, b) {
-        const left = SHARED.sanitise(a);
-        const right = SHARED.sanitise(b);
-        return left.adjustmentCm === right.adjustmentCm && left.lockEnabled === right.lockEnabled;
+        const left = SHARED.sanitiseState(a);
+        const right = SHARED.sanitiseState(b);
+        return left.adjustmentCm === right.adjustmentCm &&
+          (left.lockEnabled === true) === (right.lockEnabled === true);
+      }
+
+      function finiteNumber(value) {
+        return typeof value === "number" && Number.isFinite(value) ? value : null;
       }
 
       function announcePresence() {
@@ -92,9 +104,9 @@
         }
       }
 
-      // Keep existing verified imposed records aligned with wardrobe-origin
-      // changes so reconnect restore cannot overwrite the worn item with stale
-      // state, and so a removed item is not re-applied on next login.
+      // Keep verified imposed records aligned with wardrobe-origin changes so
+      // reconnect restore cannot overwrite the worn item with stale state, and
+      // so a removed item is not re-applied on the next login.
       function persistAdoptedState(next, removed) {
         try {
           const store = ROOT.PuppetClientAccountStore;
@@ -106,12 +118,15 @@
           if (!own) return;
           const all = store.getImposedControls();
           if (!all || typeof all !== "object") return;
-          const adopted = SHARED.sanitise(next);
-          const payload = removed ? SHARED.defaults() : SHARED.clone(adopted);
-          const enabled = !removed && (adopted.adjustmentCm !== 0 || adopted.lockEnabled === true);
+          const adopted = cloneState(next);
+          const payload = removed ? neutralState() : cloneState(adopted);
+          const active = typeof SHARED.isActiveState === "function"
+            ? SHARED.isActiveState(adopted) === true
+            : (adopted.adjustmentCm !== 0 || adopted.lockEnabled === true);
+          const enabled = !removed && active;
           for (const [puppeteerId, records] of Object.entries(all)) {
             if (!records || typeof records !== "object") continue;
-            const record = records[SHARED.CONTROL_ID];
+            const record = records[CONTROL_ID];
             if (!record || typeof record !== "object") continue;
             const relation = Controls.imposedRelationshipFor(store, puppeteerId, own);
             if (!relation || relation.ok !== true ||
@@ -125,7 +140,7 @@
               revision,
               updatedAt: now,
               updatedBy: own,
-              payload: SHARED.clone(payload),
+              payload,
               enabled,
               status: enabled ? "active" : "disabled",
               applied: enabled,
@@ -141,225 +156,162 @@
         }
       }
 
-      function handleExternalAppearanceChange(change) {
-        if (closed || !change || typeof change !== "object") return;
-        if (change.external !== true || change.enforced === true) return;
-        const next = SHARED.normalise({
-          adjustmentCm: change.removed === true ? 0 : change.state && change.state.adjustmentCm,
-          lockEnabled: false
-        });
-        if (!next) return;
-        if (sameState(state, next)) return;
-        state = next;
-        lastAppliedState = SHARED.clone(next);
-        lastApplicationError = null;
-        persistAdoptedState(next, change.removed === true);
+      // Unlocked wardrobe-origin change: adopt it into the logical state. When
+      // locked the adapter restores the target asset itself and never calls
+      // this path, so a locked selection cannot be overwritten from here.
+      function adoptExternalChange(change) {
+        if (closed || !change || typeof change !== "object") return false;
+        if (state.lockEnabled === true) return false;
+        const selected = change.kind === "selected" && change.known === true;
+        const next = SHARED.normaliseState(selected
+          ? { adjustmentCm: change.adjustmentCm, lockEnabled: false }
+          : { adjustmentCm: SHARED.NEUTRAL_CM, lockEnabled: false });
+        if (!next) return false;
+        if (sameState(state, next)) return false;
+        state = cloneState(next);
+        persistAdoptedState(next, !selected);
         announcePresence();
+        return true;
       }
 
-      controller = BC.create({
-        modApi,
-        onPlayerAppearanceChange: handleExternalAppearanceChange
-      });
-      if (!controller ||
-          typeof controller.apply !== "function" ||
-          typeof controller.clear !== "function" ||
-          typeof controller.snapshot !== "function" ||
-          typeof controller.destroy !== "function") {
-        throw new Error("Puppet Size Bondage Club helper did not return a valid controller.");
+      function applyFailure(result, fallback) {
+        const message = result && typeof result.error === "string" && result.error.trim()
+          ? result.error.trim() : fallback;
+        return new Error(message);
       }
 
-      // One canonical snapshot. `effective*` is the selected adjustment on the
-      // current native baseline; `applied*` describes what BC is rendering now.
+      function availabilityError(bc) {
+        const reason = typeof bc.assetsReason === "string" && bc.assetsReason.trim()
+          ? bc.assetsReason.trim() : "";
+        if (bc.assetsAvailable !== true) {
+          return new Error(reason || "Puppet Size height assets are unavailable.");
+        }
+        return new Error(reason || "Puppet Size is unavailable.");
+      }
+
       function snapshot() {
-        const bc = typeof controller.snapshot === "function" ? controller.snapshot() : {};
-        const native = SHARED.nativeFromAsset(bc.nativeHeightAsset, bc.nativeHeightRatio);
-        const size = SHARED.computeSize(state, {
-          ratio: bc.nativeHeightRatio,
-          cm: native.cm,
-          forceFullHeight: bc.forceFullHeight === true,
-          baseRatio: bc.baseRatio
-        });
-        const bcSupported = bc.supported === true;
+        let bc = {};
+        try {
+          bc = controller && typeof controller.read === "function" ? controller.read() || {} : {};
+        } catch (error) {
+          bc = {};
+        }
+        const entry = SHARED.assetForAdjustment(state.adjustmentCm);
+        const assetName = entry && typeof entry.assetName === "string" && entry.assetName
+          ? entry.assetName : null;
+        const wornAssetName = typeof bc.wornAssetName === "string" && bc.wornAssetName
+          ? bc.wornAssetName : null;
+        const wornAdjustmentCm = finiteNumber(bc.wornAdjustmentCm);
+        const known = bc.known === true;
+        const equipped = !!(assetName && known && wornAssetName === assetName);
         const assetsAvailable = bc.assetsAvailable === true;
+        const hookActive = bc.hookActive === true;
+        const supported = assetsAvailable &&
+          (typeof bc.supported === "boolean" ? bc.supported === true : hookActive);
         const assetsReason = typeof bc.assetsReason === "string" && bc.assetsReason.trim()
           ? bc.assetsReason.trim().slice(0, 240) : null;
-        const assetsMode = typeof bc.assetsMode === "string" && bc.assetsMode.trim()
-          ? bc.assetsMode.trim().slice(0, 64) : null;
-        const supported = bcSupported && assetsAvailable;
-        const hookActive = bc.hookActive === true;
-        const localItem = typeof bc.localItem === "string" && bc.localItem.trim()
-          ? bc.localItem.trim() : null;
-
-        const fallbackAppliedRatio = size.baseRatio;
-        const appliedRatio = (() => {
-          const value = finiteNumber(bc.appliedRatio, null);
-          return value === null ? fallbackAppliedRatio : Math.round(value * 1000000) / 1000000;
-        })();
-        const rawAppliedAdjustment = finiteNumber(bc.appliedAdjustmentCm, null);
-        const appliedAdjustmentCm = rawAppliedAdjustment === null
-          ? 0
-          : clamp(Math.round(rawAppliedAdjustment), SHARED.MIN_CM, SHARED.MAX_CM);
-        const appliedHeightCm = SHARED.effectiveHeightCm({
-          ratio: appliedRatio,
-          nativeCm: native.cm,
-          forceFullHeight: bc.forceFullHeight === true,
-          baseRatio: size.baseRatio
-        });
-        const applied = supported && bc.applied === true;
-        const synchronised = applied && bc.synchronised === true;
-
-        let applicationStatus = "idle";
-        if (pending) applicationStatus = "pending";
-        else if (!supported) applicationStatus = "unavailable";
-        else if (lastApplicationError) applicationStatus = "error";
-        else if (applied) applicationStatus = "applied";
-
+        let applicationStatus = "not-applied";
+        if (!supported) applicationStatus = "unavailable";
+        else if (equipped) applicationStatus = "applied";
         return {
           adjustmentCm: state.adjustmentCm,
-          lockEnabled: state.lockEnabled,
-          assetName: size.assetName || null,
-          nativeHeightCm: native.cm,
-          nativeHeightRatio: native.ratio,
-          nativeHeightAsset: native.assetName,
-          nativeHeightExact: native.exact,
-          forceFullHeight: bc.forceFullHeight === true,
-          baseRatio: size.baseRatio,
-          targetRatio: size.targetRatio,
-          effectiveRatio: size.effectiveRatio,
-          effectiveAdjustmentCm: size.effectiveAdjustmentCm,
-          effectiveHeightCm: size.effectiveHeightCm,
-          effectiveScale: size.effectiveScale,
-          clamped: size.clamped,
-          clampedAtMax: size.clampedAtMax,
-          clampedAtMin: size.clampedAtMin,
-          hookActive,
-          supported,
-          applied,
-          appliedRatio,
-          appliedAdjustmentCm,
-          appliedHeightCm,
-          pending,
-          applicationStatus,
+          lockEnabled: state.lockEnabled === true,
+          assetName,
+          equipped,
+          applied: equipped,
+          wornAssetName,
+          wornAdjustmentCm,
+          hasForeignItem: bc.hasForeignItem === true,
           assetsAvailable,
           assetsReason,
-          assetsMode,
-          synchronised,
-          lastApplicationError,
-          localItem,
-          wornAssetName: typeof bc.wornAssetName === "string" ? bc.wornAssetName : null,
-          wornAdjustmentCm: finiteNumber(bc.wornAdjustmentCm, null)
+          supported,
+          hookActive,
+          applicationStatus
         };
       }
 
-      // Apply atomically through the adapter (which performs its own rollback on
-      // failure). Identical confirmed state is a no-op; a lock toggle on the
-      // already-worn asset is handled by the adapter without writes/refreshes.
-      function applyState(next, options) {
-        const candidate = SHARED.normalise(next);
+      function applyState(payload) {
+        const candidate = SHARED.normaliseState(payload);
         if (!candidate) throw new TypeError("Puppet Size settings are invalid.");
-        const force = !!(options && options.force === true);
-        if (!force && sameState(state, candidate) && sameState(lastAppliedState, candidate)) {
-          const existing = snapshot();
-          if (existing.applied === true && existing.assetsAvailable === true) {
-            lastApplicationError = null;
-            return existing;
+        let bc = {};
+        try { bc = controller.read() || {}; } catch (error) { bc = {}; }
+        if (bc.assetsAvailable !== true || bc.supported === false) {
+          throw availabilityError(bc);
+        }
+        const before = cloneState(state);
+        const result = controller.equip(candidate.adjustmentCm);
+        if (!result || result.ok !== true) {
+          throw applyFailure(result, "Puppet Size could not be applied.");
+        }
+        state = cloneState(candidate);
+        if (result.changed === true || !sameState(before, candidate)) announcePresence();
+        return snapshot();
+      }
+
+      // Reset returns to the neutral 0 cm item and unlocks. If the wardrobe
+      // assets are unavailable, removing only a recognized Puppet Client item
+      // is the safe cleanup path (foreign items are never touched).
+      function resetState() {
+        const before = cloneState(state);
+        let bc = {};
+        try { bc = controller.read() || {}; } catch (error) { bc = {}; }
+        let result = null;
+        if (bc.assetsAvailable === true) {
+          result = controller.equip(SHARED.NEUTRAL_CM);
+          if (!result || result.ok !== true) {
+            throw applyFailure(result, "Puppet Size could not be reset.");
+          }
+        } else {
+          result = controller.remove();
+          if (!result || result.ok !== true) {
+            throw applyFailure(result, "Puppet Size could not be reset.");
           }
         }
-        pending = true;
-        try {
-          controller.apply(candidate);
-          state = candidate;
-          lastAppliedState = SHARED.clone(candidate);
-          lastApplicationError = null;
-        } catch (error) {
-          lastApplicationError = String(error && error.message ? error.message : error).slice(0, 240);
-          throw error;
-        } finally {
-          pending = false;
-        }
+        state = neutralState();
+        if (result.changed === true || !sameState(before, state)) announcePresence();
         return snapshot();
-      }
-
-      function clearState() {
-        pending = true;
-        try {
-          controller.clear();
-          state = SHARED.defaults();
-          lastAppliedState = SHARED.defaults();
-          lastApplicationError = null;
-        } catch (error) {
-          lastApplicationError = String(error && error.message ? error.message : error).slice(0, 240);
-          throw error;
-        } finally {
-          pending = false;
-        }
-        return snapshot();
-      }
-
-      // Reconcile once at startup from the actual worn item. Never delete it;
-      // Puppet-Core restore later replays an enabled lock record over this.
-      function adoptInitialWorn() {
-        try {
-          const initial = controller.snapshot();
-          if (!initial || initial.assetsAvailable !== true) return;
-          const wornCm = finiteNumber(initial.wornAdjustmentCm, null);
-          if (wornCm === null) return;
-          const adopted = SHARED.normalise({ adjustmentCm: wornCm, lockEnabled: false });
-          if (!adopted) return;
-          controller.apply(adopted);
-          state = adopted;
-          lastAppliedState = SHARED.clone(adopted);
-          lastApplicationError = null;
-        } catch (error) {
-          lastApplicationError = String(error && error.message ? error.message : error).slice(0, 240);
-        }
       }
 
       // Event-driven reconciliation for explicit get (panel open): re-arm the
-      // receiver hook, enforce a missing locked item once, or adopt an external
+      // hooks, enforce a missing locked item once, or adopt an external
       // wardrobe change that happened while the observer was unavailable.
-      function reconcileFromSnapshot() {
-        try {
-          const before = controller.snapshot();
-          if (!before || before.assetsAvailable !== true) return;
-          if (before.hookActive !== true) {
-            controller.apply(state);
-            lastAppliedState = SHARED.clone(state);
-            lastApplicationError = null;
-            return;
+      function reconcile() {
+        let bc = {};
+        try { bc = controller.read() || {}; } catch (error) { return; }
+        if (bc.hookActive !== true && typeof controller.installHooks === "function") {
+          try { controller.installHooks(); } catch (error) { /* best effort */ }
+          try { bc = controller.read() || {}; } catch (error) { return; }
+        }
+        if (state.lockEnabled === true) {
+          const entry = SHARED.assetForAdjustment(state.adjustmentCm);
+          const targetName = entry && entry.assetName ? entry.assetName : null;
+          const matches = !!(targetName && bc.known === true && bc.wornAssetName === targetName);
+          if (targetName && !matches && bc.assetsAvailable === true) {
+            try {
+              const result = controller.equip(state.adjustmentCm);
+              if (result && result.ok === true && result.changed === true) announcePresence();
+            } catch (error) { /* ignore, snapshot reports actual state */ }
           }
-          if (before.applied === true) lastApplicationError = null;
-          const wornCm = finiteNumber(before.wornAdjustmentCm, null);
-          if (state.lockEnabled === true) {
-            if (before.applied !== true) {
-              controller.apply(state);
-              lastAppliedState = SHARED.clone(state);
-              lastApplicationError = null;
-            }
-            return;
+          return;
+        }
+        if (bc.known === true && bc.wornAssetName && finiteNumber(bc.wornAdjustmentCm) !== null) {
+          if (bc.wornAdjustmentCm !== state.adjustmentCm) {
+            adoptExternalChange({
+              kind: "selected",
+              assetName: bc.wornAssetName,
+              adjustmentCm: bc.wornAdjustmentCm,
+              known: true
+            });
           }
-          if (wornCm !== null) {
-            if (wornCm !== state.adjustmentCm) {
-              const next = SHARED.normalise({ adjustmentCm: wornCm, lockEnabled: false });
-              if (next) {
-                controller.apply(next);
-                state = next;
-                lastAppliedState = SHARED.clone(next);
-                lastApplicationError = null;
-                persistAdoptedState(next, false);
-              }
-            }
-            return;
-          }
-          if (state.adjustmentCm !== 0 || lastAppliedState.adjustmentCm !== 0) {
-            state = SHARED.defaults();
-            lastAppliedState = SHARED.defaults();
-            lastApplicationError = null;
-            persistAdoptedState(state, true);
-          }
-        } catch (error) {
-          lastApplicationError = String(error && error.message ? error.message : error).slice(0, 240);
+          return;
+        }
+        if (state.adjustmentCm !== 0) {
+          adoptExternalChange({
+            kind: bc.hasForeignItem === true ? "unknown" : "removed",
+            assetName: bc.wornAssetName || null,
+            adjustmentCm: null,
+            known: false
+          });
         }
       }
 
@@ -373,7 +325,7 @@
         removePresence = null;
         while (unregisterCommands.length) {
           const remove = unregisterCommands.pop();
-          try { remove?.(); }
+          try { if (typeof remove === "function") remove(); }
           catch (error) {
             console.error("[Puppet Client Puppet Size] Command cleanup failed:", error);
           }
@@ -384,44 +336,81 @@
         if (closed) return;
         closed = true;
         unregisterAll();
-        try { controller.destroy(); }
-        catch (error) {
-          console.error("[Puppet Client Puppet Size] Controller cleanup failed:", error);
+        if (controller && typeof controller.destroy === "function") {
+          try { controller.destroy(); }
+          catch (error) {
+            console.error("[Puppet Client Puppet Size] Controller cleanup failed:", error);
+          }
         }
-        state = SHARED.defaults();
-        lastAppliedState = SHARED.defaults();
-        pending = false;
-        lastApplicationError = null;
+        controller = null;
+        state = neutralState();
+      }
+
+      let modApi = null;
+      try {
+        modApi = ROOT.PuppetClientModSDK && ROOT.PuppetClientModSDK.api;
+      } catch (error) { modApi = null; }
+
+      controller = BC.create({
+        modApi,
+        wardrobe: ROOT.PuppetClientPuppetSizeWardrobe || null,
+        getPolicy: () => ({
+          adjustmentCm: state.adjustmentCm,
+          lockEnabled: state.lockEnabled === true
+        }),
+        onExternalChange: change => {
+          if (closed) return;
+          adoptExternalChange(change);
+        }
+      });
+      if (!controller ||
+          typeof controller.read !== "function" ||
+          typeof controller.equip !== "function" ||
+          typeof controller.remove !== "function" ||
+          typeof controller.destroy !== "function") {
+        throw new Error("Puppet Size Bondage Club helper did not return a valid controller.");
+      }
+
+      // Adopt any worn known height asset once at startup, with the lock off.
+      // Never delete or rewrite it: Puppet-Core restore later replays an
+      // enabled lock record over this through puppetSize.set.
+      try {
+        const initial = controller.read();
+        if (initial && initial.known === true) {
+          const adopted = SHARED.normaliseState({
+            adjustmentCm: initial.wornAdjustmentCm,
+            lockEnabled: false
+          });
+          if (adopted) state = cloneState(adopted);
+        }
+      } catch (error) {
+        console.warn("[Puppet Client Puppet Size] Initial wardrobe read failed:", error);
       }
 
       try {
-        unregisterCommands.push(Puppet.registerCommand(SHARED.COMMANDS.set, payload => {
-          if (closed) throw new Error("Puppet Size is unavailable.");
-          const next = SHARED.normalise(payload);
-          if (!next) throw new TypeError("Puppet Size settings are invalid.");
-          applyState(next);
-          return snapshot();
+        unregisterCommands.push(Puppet.registerCommand(COMMAND_SET, payload => {
+          if (closed) throw new Error(UNAVAILABLE_MESSAGE);
+          return applyState(payload);
         }, {
-          controlId: SHARED.CONTROL_ID,
+          controlId: CONTROL_ID,
           action: "set",
-          defaultPayload: SHARED.defaults()
+          defaultPayload: neutralState()
         }));
 
-        unregisterCommands.push(Puppet.registerCommand(SHARED.COMMANDS.clear, () => {
-          if (closed) throw new Error("Puppet Size is unavailable.");
-          clearState();
-          return snapshot();
+        unregisterCommands.push(Puppet.registerCommand(COMMAND_CLEAR, () => {
+          if (closed) throw new Error(UNAVAILABLE_MESSAGE);
+          return resetState();
         }, {
-          controlId: SHARED.CONTROL_ID,
+          controlId: CONTROL_ID,
           action: "clear"
         }));
 
-        unregisterCommands.push(Puppet.registerCommand(SHARED.COMMANDS.get, () => {
-          if (closed) throw new Error("Puppet Size is unavailable.");
-          reconcileFromSnapshot();
+        unregisterCommands.push(Puppet.registerCommand(COMMAND_GET, () => {
+          if (closed) throw new Error(UNAVAILABLE_MESSAGE);
+          reconcile();
           return snapshot();
         }, {
-          controlId: SHARED.CONTROL_ID,
+          controlId: CONTROL_ID,
           action: "get"
         }));
 
@@ -429,8 +418,6 @@
           const remove = Puppet.registerPresenceProvider(() => ({ puppetSize: snapshot() }));
           if (typeof remove === "function") removePresence = remove;
         }
-
-        adoptInitialWorn();
       } catch (error) {
         cleanup();
         throw error;

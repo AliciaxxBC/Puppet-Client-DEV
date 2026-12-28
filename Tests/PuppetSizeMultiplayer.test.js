@@ -1,121 +1,109 @@
 "use strict";
 
-// Focused mocked multiplayer/compatibility checks for Puppet Size. These use
-// independent Bondage Club mock environments; they are not a live two-account
-// test and do not prove what unmodified BC renders.
+// Focused Puppet Size multiplayer checks: supported single-group appearance
+// sync on real changes, no extra messages for passive adoption, lock correction
+// via the game path, and unknown items never overwritten.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  createBCEnv, createExecutorEnv, ALL_CM, GROUP, ECHO_GROUP, plain,
-  round6, assetNameForCm
+  GROUP, round6, assetNameForCm, createExecutorEnv
 } = require("./PuppetSizeHarness.js");
 
-test("a Puppet Client receiver with registered assets renders all 24 transferred items", () => {
-  const senderEnv = createBCEnv();
-  const sender = senderEnv.create();
-  const receiverEnv = createBCEnv();
-  const receiver = receiverEnv.create();
-  const { game } = receiverEnv;
-  const remote = game.other;
-  const base = 0.98; // remote H0980 native
-  for (const cm of ALL_CM) {
-    sender.apply({ adjustmentCm: cm, lockEnabled: false });
-    const written = senderEnv.game.writeCalls().at(-1);
-    assert.equal(written.assetName, assetNameForCm(cm), "sender transfers the exact asset name");
-    game.attachPCItem(remote, written.assetName);
-    game.render(remote);
-    const expected = round6(base + cm * 0.002);
-    assert.equal(remote.HeightRatio, expected, `${cm} cm renders at ${expected}`);
-  }
-  // Collapsing to native baseline never accumulates drift.
-  for (let i = 0; i < 5; i += 1) game.render(remote);
-  assert.equal(remote.HeightRatio, round6(base + 80 * 0.002));
-  assert.equal(receiverEnv.game.syncCalls(), 0, "passive rendering sends no network sync");
-  receiver.destroy();
-  sender.destroy();
-});
+function networkCount(game) {
+  return game.writeCalls().length + game.refreshCalls().length +
+    game.syncCalls() + game.itemUpdateCalls().length;
+}
 
-test("receivers without Puppet Client assets keep their native rendering and fail safely", () => {
-  const receiverEnv = createBCEnv();
-  const { game } = receiverEnv;
-  // Simulate an Echo-only or vanilla receiver that receives the unknown group.
-  game.other.Appearance.push({
-    Asset: {
-      Name: "PuppetClient_Height_M150",
-      Group: { Name: GROUP, Family: "Female3DCG" },
-      ZoomModifier: 1
-    },
-    Group: GROUP, Color: [], Property: {}, Difficulty: 0
-  });
-  game.render(game.other);
-  assert.equal(game.other.HeightRatio, 0.98, "unknown PC group does not change vanilla height");
-  assert.equal(game.hookCount("CharacterAppearanceSetHeightModifiers"), 0);
-  assert.equal(game.syncCalls(), 0);
-
-  // Sender with failed registration fails closed: no writes, hooks or sync.
-  const failedEnv = createBCEnv({ registrationFailure: true });
-  const failed = failedEnv.create();
-  assert.equal(failed.snapshot().assetsAvailable, false);
-  assert.throws(() => failed.apply({ adjustmentCm: -150, lockEnabled: true }), /unavailable/i);
-  assert.equal(failedEnv.game.writeCalls().length, 0);
-  assert.equal(failedEnv.game.refreshCalls().length, 0);
-  assert.equal(failedEnv.game.syncCalls(), 0);
-});
-
-test("Echo items stay untouched through Puppet Client apply, lock, unlock, reset and destroy", () => {
-  const env = createBCEnv();
-  const { game } = env;
-  const echo = game.attachItem(game.player, ECHO_GROUP, "身高减40cm", {
-    color: ["#112233", "#445566"], property: { Custom: 7 }
-  });
-  const outfit = game.attachItem(game.player, "Clothes", "Dress", { color: ["#abcdef"] });
-  const view = item => plain({
-    group: item.Asset.Group && item.Asset.Group.Name, name: item.Asset.Name,
-    zoom: item.Asset.ZoomModifier, color: item.Color, property: item.Property
-  });
-  const echoBefore = view(echo);
-  const outfitBefore = view(outfit);
-  const bc = env.create();
-  bc.apply({ adjustmentCm: -40, lockEnabled: false });
-  bc.apply({ adjustmentCm: -40, lockEnabled: true });
-  bc.apply({ adjustmentCm: -40, lockEnabled: false });
-  assert.equal(game.itemUpdateCalls().every(call => call.group === GROUP), true,
-    "room item updates are only for the Puppet Client group");
-  assert.equal(game.writeCalls().every(call => call.group === GROUP), true);
-  const cleared = bc.clear();
-  assert.equal(cleared.restored, true);
-  bc.destroy();
-  assert.deepEqual(view(game.findItem(game.player, ECHO_GROUP)), echoBefore);
-  assert.deepEqual(view(game.findItem(game.player, "Clothes")), outfitBefore);
-  assert.equal(game.findItem(game.player, GROUP), null, "Reset removes only the PC group");
-  assert.equal(game.player.HeightRatio, 0.95, "native height restored after Reset");
-});
-
-test("executor commands stay bounded: duplicate selection is suppressed and Reset publishes defaults", () => {
+test("own changes send one account sync and one single-group room update; adoption sends none", () => {
   const env = createExecutorEnv();
   const cleanup = env.register();
-  const set = env.commands.get("puppetSize.set");
-  const clear = env.commands.get("puppetSize.clear");
-  assert.ok(set && clear && env.commands.get("puppetSize.get"));
-  env.game.resetCounts();
-  const first = set.handler({ adjustmentCm: -150, lockEnabled: false });
-  assert.equal(first.adjustmentCm, -150);
-  assert.equal(first.lockEnabled, false);
-  assert.equal(env.game.writeCalls().length, 1);
-  assert.equal(env.game.syncCalls(), 1);
-  assert.equal(env.game.itemUpdateCalls().length, 1);
-  env.game.resetCounts();
-  for (let i = 0; i < 5; i += 1) {
-    const again = set.handler({ adjustmentCm: -150, lockEnabled: false });
-    assert.equal(again.applied, true);
-  }
-  assert.equal(env.game.writeCalls().length + env.game.syncCalls() +
-    env.game.itemUpdateCalls().length, 0, "reapplying the same state performs no work");
-  const cleared = clear.handler({});
-  assert.equal(cleared.applied, false);
-  assert.equal(cleared.adjustmentCm, 0);
-  assert.equal(cleared.lockEnabled, false);
-  assert.equal(env.game.findItem(env.game.player, GROUP), null);
-  assert.equal(env.game.player.HeightRatio, 0.95);
+  const { game, commands } = env;
+  const set = commands.get("puppetSize.set").handler;
+  const get = commands.get("puppetSize.get").handler;
+
+  game.resetCounts();
+  set({ adjustmentCm: 20, lockEnabled: false });
+  assert.equal(game.writeCalls().length, 1);
+  assert.equal(game.writeCalls()[0].group, GROUP);
+  assert.equal(game.refreshCalls().length, 1);
+  assert.equal(game.refreshCalls()[0].push, false);
+  assert.equal(game.syncCalls(), 1, "one account appearance sync");
+  assert.equal(game.itemUpdateCalls().length, 1, "one single-group room update");
+  assert.equal(game.itemUpdateCalls()[0].character, game.player);
+  assert.equal(game.itemUpdateCalls()[0].group, GROUP);
+  assert.equal(game.removeCalls().length, 0, "no unrelated group is removed");
+
+  // Lock toggle on the already-worn asset: no network traffic at all.
+  game.resetCounts();
+  set({ adjustmentCm: 20, lockEnabled: true });
+  assert.equal(networkCount(game), 0);
+  set({ adjustmentCm: 20, lockEnabled: false });
+  assert.equal(networkCount(game), 0);
+
+  // Unlocked room update (BC applies the item and refreshes locally): adopted,
+  // no extra account sync, no extra room message, no rewrite.
+  game.resetCounts();
+  game.remoteApply(assetNameForCm(-150));
+  assert.equal(networkCount(game), 0, "passive adoption sends nothing");
+  let snap = get({});
+  assert.equal(snap.adjustmentCm, -150);
+  assert.equal(snap.lockEnabled, false);
+  assert.equal(snap.equipped, true);
+
+  // Unlocked room removal: adopted locally, nothing sent, clothing preserved.
+  game.resetCounts();
+  game.remoteApply(null);
+  assert.equal(networkCount(game), 0);
+  snap = get({});
+  assert.equal(snap.adjustmentCm, 0);
+  assert.equal(snap.equipped, false);
+  assert.equal(snap.wornAssetName, null);
+  assert.equal(game.player.Appearance.filter(item => item.Asset.Group.Name === "Clothes").length, 1);
+
+  // Locked room/Change Clothes attempt: exactly one correction update for our group.
+  set({ adjustmentCm: -40, lockEnabled: true });
+  game.resetCounts();
+  game.wardrobeSelect(assetNameForCm(80));
+  assert.equal(game.findItem(game.player, GROUP).Asset.Name, assetNameForCm(-40));
+  assert.equal(game.writeCalls().length, 1);
+  assert.equal(game.writeCalls()[0].name, assetNameForCm(-40));
+  assert.equal(game.itemUpdateCalls().length, 1);
+  assert.equal(game.itemUpdateCalls()[0].group, GROUP);
+  assert.equal(game.syncCalls(), 2, "BC's own sync + one correction account sync");
+  assert.equal(round6(game.player.HeightRatio), round6(0.95 - 40 * 0.002));
+  assert.deepEqual(
+    game.player.Appearance.map(item => item.Asset.Name).filter(name => !/^H\d+$/.test(name)),
+    ["Shirt", assetNameForCm(-40)]
+  );
+  cleanup();
+});
+
+test("remote characters render their own height items without network; unknown items stay untouched", () => {
+  const env = createExecutorEnv();
+  const cleanup = env.register();
+  const { game, commands } = env;
+  game.resetCounts();
+
+  game.attachPCItem(game.other, assetNameForCm(-150));
+  game.render(game.other);
+  assert.equal(round6(game.other.HeightRatio), round6(0.98 - 150 * 0.002));
+  assert.equal(networkCount(game), 0, "rendering another character sends nothing");
+
+  // An unknown item inside our group on a remote character is ignored, not adopted as height.
+  game.attachItem(game.other, GROUP, "UnknownHeightItem");
+  game.render(game.other);
+  assert.equal(round6(game.other.HeightRatio), 0.98);
+
+  // An unknown item inside our group on the Player is preserved through an
+  // incoming canvas refresh and never overwritten or removed.
+  game.attachPCItem(game.player, "UnknownHeightItem");
+  game.resetCounts();
+  game.CharacterLoadCanvas(game.player);
+  assert.equal(networkCount(game), 0);
+  const snap = commands.get("puppetSize.get").handler({});
+  assert.equal(snap.adjustmentCm, 0);
+  assert.equal(snap.equipped, false);
+  assert.equal(snap.hasForeignItem, true);
+  assert.equal(game.findItem(game.player, GROUP).Asset.Name, "UnknownHeightItem");
   cleanup();
 });

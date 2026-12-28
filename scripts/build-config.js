@@ -143,6 +143,7 @@ const BUNDLES = Object.freeze({
     "Features/Perception-Chat.js",
     "Features/Executors/Perception.js",
     "Features/Puppet-Size-Shared.js",
+    "Features/Puppet-Size-Wardrobe.js",
     "Features/Puppet-Size-BC.js",
     "Features/Executors/Puppet-Size.js"
   ]),

@@ -1,10 +1,8 @@
 "use strict";
 
-// Focused coverage for the Puppet Size Controls workspace and pinned mini:
-// registration metadata, native/effective display, slider range/step and
-// debounce, independent lock semantics, full -150..+80 cm range, reset, unknown
-// native states, presence/responses/stale rejection, mini definition and
-// lifecycle cleanup.
+// Minimal fake DOM + workspace loader for Puppet Size control panel tests.
+// Mirrors the real PuppetClientControlPanel registration contract and the
+// context API used by controls. It does not model CSS layout.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -22,13 +20,6 @@ const silentConsole = { info() {}, warn() {}, error() {}, log() {} };
 const SHARED_FILE = "Features/Puppet-Size-Shared.js";
 const UI_FILE = "Features/Visual-Effects-UI.js";
 const CONTROL_FILE = "Features/Controls/Puppet-Size.js";
-
-const EXPECTED_METADATA = {
-  id: "puppet-size",
-  title: "Puppet Size",
-  description: "Adjust the Puppet's size through synchronized appearance height, independently of their normal height.",
-  keywords: ["size", "height", "tall", "short", "shrink", "grow", "scale", "appearance", "synchronized", "lock", "height lock"]
-};
 
 function requireSource(relative) {
   const source = read(relative);
@@ -69,7 +60,6 @@ class FakeElement {
     this.min = "";
     this.max = "";
     this.step = "";
-    this.htmlFor = "";
   }
   get classList() {
     const self = this;
@@ -125,11 +115,6 @@ class FakeElement {
       this.appendChild(typeof node === "string" ? new FakeText(node, this.ownerDocument) : node);
     }
   }
-  replaceChildren(...nodes) {
-    for (const child of this.childNodes) child.parentNode = null;
-    this.childNodes = [];
-    this.append(...nodes);
-  }
   removeChild(node) {
     const index = this.childNodes.indexOf(node);
     if (index >= 0) this.childNodes.splice(index, 1);
@@ -142,7 +127,7 @@ class FakeElement {
     }
   }
   addEventListener(type, handler) {
-    if (typeof handler !== "function") return;
+    if (typeof handler !== "function" && !(handler && typeof handler.handleEvent === "function")) return;
     (this.listeners[type] || (this.listeners[type] = [])).push(handler);
   }
   removeEventListener(type, handler) {
@@ -160,23 +145,11 @@ class FakeElement {
       stopImmediatePropagation() {},
       ...(values || {})
     };
-    for (const handler of [...(this.listeners[type] || [])]) handler.call(this, event);
+    for (const handler of [...(this.listeners[type] || [])]) {
+      if (typeof handler === "function") handler.call(this, event);
+      else if (handler && typeof handler.handleEvent === "function") handler.handleEvent(event);
+    }
     return event;
-  }
-  setPointerCapture(pointerId) {
-    this._capturedPointers = this._capturedPointers || new Set();
-    this._capturedPointers.add(String(pointerId));
-    return true;
-  }
-  releasePointerCapture(pointerId) {
-    if (this._capturedPointers) this._capturedPointers.delete(String(pointerId));
-    return true;
-  }
-  hasPointerCapture(pointerId) {
-    return !!(this._capturedPointers && this._capturedPointers.has(String(pointerId)));
-  }
-  getBoundingClientRect() {
-    return this._rect || { left: 0, top: 0, right: 200, bottom: 20, width: 200, height: 20 };
   }
   click() {
     if (this.disabled) return;
@@ -192,14 +165,7 @@ class FakeElement {
   }
   querySelectorAll(selector) {
     const result = [];
-    const visit = node => {
-      for (const child of node.childNodes) {
-        if (child.nodeType !== 1) continue;
-        if (child.matches(selector)) result.push(child);
-        visit(child);
-      }
-    };
-    visit(this);
+    walk(this, node => { if (node.matches(selector)) result.push(node); });
     return result;
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
@@ -266,56 +232,26 @@ function makeSnapshot(overrides = {}) {
   const base = {
     adjustmentCm: 0,
     lockEnabled: false,
-    nativeHeightCm: 165,
-    nativeHeightRatio: 0.95,
-    nativeHeightAsset: "H0950",
-    nativeHeightExact: true,
-    forceFullHeight: false,
-    baseRatio: 0.95,
-    targetRatio: 0.95,
-    effectiveRatio: 0.95,
-    effectiveAdjustmentCm: 0,
-    effectiveHeightCm: 165,
-    effectiveScale: 1,
-    clamped: false,
-    clampedAtMax: false,
-    clampedAtMin: false,
     assetName: "PuppetClient_Height_0",
-    hookActive: false,
-    supported: true,
+    equipped: true,
+    applied: true,
+    wornAssetName: "PuppetClient_Height_0",
+    wornAdjustmentCm: 0,
+    hasForeignItem: false,
     assetsAvailable: true,
     assetsReason: null,
-    assetsMode: "puppet-client-assets",
-    localItem: null,
-    pending: false,
-    applied: false,
-    appliedRatio: 0.95,
-    appliedAdjustmentCm: 0,
-    appliedHeightCm: 165,
-    synchronised: false,
-    applicationStatus: "idle",
-    lastApplicationError: null
+    supported: true,
+    hookActive: true,
+    applicationStatus: "applied"
   };
-  const merged = { ...base, ...overrides };
-  // A locked fixture describes a settled applied lock unless the test
-  // explicitly overrides applied/pending fields.
-  if (merged.lockEnabled === true && overrides.applied === undefined) {
-    merged.applied = true;
-    merged.appliedRatio = merged.effectiveRatio;
-    merged.appliedAdjustmentCm = merged.effectiveAdjustmentCm;
-    merged.appliedHeightCm = merged.effectiveHeightCm;
-    merged.synchronised = true;
-    merged.applicationStatus = "applied";
-    if (overrides.localItem === undefined) merged.localItem = merged.assetName;
-  }
-  return merged;
+  return { ...base, ...overrides };
 }
 
 function loadWorkspace() {
   const document = new FakeDocument();
   const timers = createTimers();
   const registrations = [];
-  const bus = { events: [], listeners: [], published: [] };
+  const bus = { listeners: [], published: [] };
   const windowListeners = {};
   const window = {
     console: silentConsole,
@@ -354,9 +290,9 @@ function loadWorkspace() {
   window.window = window;
   document.defaultView = window;
   const context = vm.createContext({
-    window, console: silentConsole, document, setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout, Date, Math, JSON, Object, Array, Number, String, Boolean,
-    RegExp, Map, Set, Promise
+    window, console: silentConsole, document,
+    setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+    Date, Math, JSON, Object, Array, Number, String, Boolean, RegExp, Map, Set, Promise
   });
   const run = (source, filename) => vm.runInContext(source, context, { filename });
   run(requireSource(SHARED_FILE), SHARED_FILE);
@@ -367,11 +303,7 @@ function loadWorkspace() {
   assert.ok(shared, "shared model is loaded for the workspace");
   return {
     window, context, document, timers, bus, registrations, shared,
-    definition: registrations[0],
-    emitBus(event) {
-      const full = { controlId: "puppet-size", ...event };
-      for (const listener of [...bus.listeners]) listener(full);
-    }
+    definition: registrations[0]
   };
 }
 
@@ -433,10 +365,6 @@ function makeContext(selected, options = {}) {
     },
     getControlStatus(controlId, participantId) {
       return ctx.statusInfo[String(participantId)] || null;
-    },
-    select(participant) {
-      ctx.selected = participant;
-      for (const fn of [...ctx.selectionListeners]) fn(participant);
     },
     participantStatus(participant) {
       if (participant && ctx.selected && String(participant.id) === String(ctx.selected.id)) {
@@ -508,77 +436,54 @@ function findByClass(rootNode, className) {
 }
 
 function sliderNode(rootNode) {
-  return findData(rootNode, "data-pc-size-slider") ||
-    (() => {
-      let found = null;
-      walk(rootNode, node => {
-        if (!found && node.tagName === "INPUT" && node.type === "range" &&
-            node.getAttribute("aria-label") === "Puppet Size adjustment") found = node;
-      });
-      return found;
-    })();
+  return findData(rootNode, "data-pc-size-slider") || (() => {
+    let found = null;
+    walk(rootNode, node => {
+      if (!found && node.tagName === "INPUT" && node.type === "range" &&
+          node.getAttribute("aria-label") === "Puppet Size adjustment") found = node;
+    });
+    return found;
+  })();
+}
+
+function tickNodes(rootNode) {
+  return findAllData(rootNode, "data-pc-size-tick");
+}
+
+function activeTicks(rootNode) {
+  return tickNodes(rootNode).filter(node =>
+    node.classList.contains("is-active") || node.getAttribute("aria-pressed") === "true");
 }
 
 function lockNode(rootNode) {
-  return findData(rootNode, "data-pc-size-lock") ||
-    (() => {
-      let found = null;
-      walk(rootNode, node => {
-        if (!found && node.tagName === "INPUT" &&
-            node.getAttribute("aria-label") === "Lock Them at That Height") found = node;
-      });
-      return found;
-    })();
-}
-
-function valueNode(rootNode) {
-  return findData(rootNode, "data-pc-size-value");
-}
-function nativeNode(rootNode) {
-  return findData(rootNode, "data-pc-size-native");
-}
-function effectiveNode(rootNode) {
-  return findData(rootNode, "data-pc-size-effective");
-}
-function limitNode(rootNode) {
-  return findData(rootNode, "data-pc-size-limit");
-}
-function effectiveStateNode(rootNode) {
-  return findData(rootNode, "data-pc-size-effective-state");
-}
-function baselineNode(rootNode) {
-  return findData(rootNode, "data-pc-size-baseline");
-}
-function targetNode(rootNode) {
-  return findData(rootNode, "data-pc-size-target");
-}
-function statusNode(rootNode) {
-  return findData(rootNode, "data-pc-size-status") || findByClass(rootNode, "ve-status");
-}
-function statusText(rootNode) {
-  const node = statusNode(rootNode);
-  return node ? node.textContent : renderedText(rootNode);
-}
-function resetNode(rootNode) {
-  return findData(rootNode, "data-pc-size-reset") ||
-    (() => {
-      let found = null;
-      walk(rootNode, node => {
-        if (!found && node.tagName === "BUTTON" && /Reset/i.test(node.textContent || "")) found = node;
-      });
-      return found;
-    })();
-}
-function stepButton(rootNode, delta) {
-  const direct = findAllData(rootNode, "data-pc-size-step").find(node => dataValue(node, "data-pc-size-step") === String(delta));
-  if (direct) return direct;
+  const marked = findData(rootNode, "data-pc-size-lock");
+  if (marked && marked.tagName === "INPUT") return marked;
+  if (marked) {
+    const nested = marked.querySelector ? marked.querySelector("input") : null;
+    if (nested) return nested;
+  }
   let found = null;
-  const expected = delta > 0 ? "+10 cm" : "\u221210 cm";
   walk(rootNode, node => {
-    if (!found && node.tagName === "BUTTON" && String(node.textContent || "").trim() === expected) found = node;
+    if (!found && node.tagName === "INPUT" &&
+        node.getAttribute("aria-label") === "Lock Them at That Height") found = node;
   });
   return found;
 }
+
+function valueNode(rootNode) { return findData(rootNode, "data-pc-size-value"); }
+function statusNode(rootNode) {
+  return findData(rootNode, "data-pc-size-status") || findByClass(rootNode, "ve-status");
+}
+function resetNode(rootNode) {
+  return findData(rootNode, "data-pc-size-reset") || (() => {
+    let found = null;
+    walk(rootNode, node => {
+      if (!found && node.tagName === "BUTTON" && /Reset/i.test(node.textContent || "")) found = node;
+    });
+    return found;
+  })();
+}
+
 function isShown(node) {
   if (!node) return false;
   if (node.hidden === true) return false;
@@ -587,16 +492,11 @@ function isShown(node) {
   return true;
 }
 
-// Visible text without <style>/<script> payloads, so layout assertions inspect
-// what the user reads rather than CSS selectors.
 function renderedText(rootNode) {
   const parts = [];
   const visit = node => {
     if (!node) return;
-    if (node.nodeType === 3) {
-      parts.push(node.nodeValue || "");
-      return;
-    }
+    if (node.nodeType === 3) { parts.push(node.nodeValue || ""); return; }
     if (node.nodeType !== 1) return;
     const tag = String(node.tagName || "").toUpperCase();
     if (tag === "STYLE" || tag === "SCRIPT") return;
@@ -605,10 +505,13 @@ function renderedText(rootNode) {
   visit(rootNode);
   return parts.join(" ").replace(/\s+/g, " ").trim();
 }
+
 function setChecked(input, checked) {
+  assert.ok(input, "checkbox input must exist");
   input.checked = checked;
   input.dispatch("change");
 }
+
 function setSlider(rootNode, value, eventType = "input") {
   const slider = sliderNode(rootNode);
   assert.ok(slider, "slider must exist");
@@ -630,108 +533,9 @@ function listenerCount(target) {
   return Object.values(store).reduce((sum, list) => sum + list.length, 0);
 }
 
-function invokeListeners(target, type, event) {
-  for (const handler of [...listenerList(target, type)]) {
-    event.currentTarget = target;
-    if (typeof handler === "function") handler.call(target, event);
-    else if (handler && typeof handler.handleEvent === "function") handler.handleEvent(event);
-  }
-}
+function lastSent(ctx) { return ctx.sent[ctx.sent.length - 1] || null; }
+function sentByCommand(ctx, command) { return ctx.sent.filter(item => item.command === command); }
 
-// Dispatches a DOM event through the target and then through ancestor-like
-// document/window listeners. The fake workspace is detached, but pointer
-// handlers in the real Controls panel can listen on document or window.
-function dispatchEvent(env, target, type, values = {}, bubbles = true) {
-  let propagationStopped = false;
-  let immediateStopped = false;
-  const event = {
-    type,
-    target,
-    currentTarget: target,
-    defaultPrevented: false,
-    preventDefault() { this.defaultPrevented = true; },
-    stopPropagation() { propagationStopped = true; },
-    stopImmediatePropagation() { propagationStopped = true; immediateStopped = true; },
-    ...values
-  };
-  const dispatchTo = node => {
-    if (immediateStopped) return;
-    const list = [...listenerList(node, type)];
-    for (const handler of list) {
-      if (immediateStopped) break;
-      event.currentTarget = node;
-      if (typeof handler === "function") handler.call(node, event);
-      else if (handler && typeof handler.handleEvent === "function") handler.handleEvent(event);
-    }
-  };
-  dispatchTo(target);
-  if (!bubbles || propagationStopped) return event;
-  let parent = target && target.parentNode;
-  while (parent && !propagationStopped) {
-    dispatchTo(parent);
-    parent = parent.parentNode;
-  }
-  if (!propagationStopped) dispatchTo(env.document);
-  if (!propagationStopped) dispatchTo(env.window);
-  return event;
-}
-
-function pointerDown(env, slider, pointerId = 1) {
-  const rect = slider.getBoundingClientRect();
-  return dispatchEvent(env, slider, "pointerdown", {
-    pointerId, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1,
-    clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
-    pageX: rect.left + rect.width / 2, pageY: rect.top + rect.height / 2
-  });
-}
-
-function pointerRelease(env, slider, type = "pointerup", pointerId = 1) {
-  const rect = slider.getBoundingClientRect();
-  const outside = type === "pointerup";
-  return dispatchEvent(env, slider, type, {
-    pointerId, pointerType: "mouse", isPrimary: true, button: 0, buttons: 0,
-    clientX: outside ? rect.right + 600 : rect.left + rect.width / 2,
-    clientY: outside ? rect.top - 600 : rect.top + rect.height / 2,
-    pageX: outside ? rect.right + 600 : rect.left + rect.width / 2,
-    pageY: outside ? rect.top - 600 : rect.top + rect.height / 2
-  }, type !== "lostpointercapture");
-}
-
-function dragInput(slider, value) {
-  slider.value = String(value);
-  slider.dispatch("input");
-}
-
-function sliderXFor(slider, value, min = -150, max = 80) {
-  const rect = slider.getBoundingClientRect();
-  const ratio = (Number(value) - min) / (max - min);
-  return rect.left + ratio * rect.width;
-}
-
-function dragPointer(env, slider, pointerId, value) {
-  const x = sliderXFor(slider, value);
-  const rect = slider.getBoundingClientRect();
-  return dispatchEvent(env, slider, "pointermove", {
-    pointerId, pointerType: "mouse", isPrimary: true, button: -1, buttons: 1,
-    clientX: x, clientY: rect.top + rect.height / 2, pageX: x, pageY: rect.top + rect.height / 2
-  });
-}
-
-function selectedValueText(rootNode) {
-  const direct = valueNode(rootNode);
-  if (direct) return direct.textContent;
-  const slider = sliderNode(rootNode);
-  if (!slider) return "";
-  const label = slider.getAttribute("aria-valuetext");
-  if (label) return label;
-  return slider.value;
-}
-function lastSent(ctx) {
-  return ctx.sent[ctx.sent.length - 1] || null;
-}
-function sentByCommand(ctx, command) {
-  return ctx.sent.filter(item => item.command === command);
-}
 function presencePeer(snapshot, extras = {}) {
   return {
     id: "2",
@@ -741,6 +545,7 @@ function presencePeer(snapshot, extras = {}) {
     ...extras
   };
 }
+
 function makeMiniApi(options = {}) {
   const state = options.current === undefined ? { adjustmentCm: 0, lockEnabled: false } : options.current;
   const calls = { set: [], send: [], apply: [] };
@@ -761,14 +566,10 @@ function makeMiniApi(options = {}) {
   return api;
 }
 
-
 module.exports = {
-  loadWorkspace, makeContext, makeSnapshot, mount, plain, silentConsole,
+  test, assert, loadWorkspace, makeContext, makeSnapshot, mount, plain, silentConsole,
   walk, findData, findAllData, findByClass, hasData, dataValue,
-  sliderNode, lockNode, valueNode, nativeNode, effectiveNode, limitNode,
-  effectiveStateNode, baselineNode, targetNode, statusNode, statusText,
-  resetNode, stepButton, isShown, renderedText, setChecked, setSlider,
-  listenerCount, invokeListeners, dispatchEvent, pointerDown, pointerRelease,
-  dragInput, sliderXFor, dragPointer, selectedValueText, lastSent, sentByCommand,
-  presencePeer, makeMiniApi
+  sliderNode, tickNodes, activeTicks, lockNode, valueNode, statusNode, resetNode,
+  isShown, renderedText, setChecked, setSlider, listenerCount,
+  lastSent, sentByCommand, presencePeer, makeMiniApi
 };
