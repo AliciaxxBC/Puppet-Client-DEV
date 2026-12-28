@@ -2,7 +2,7 @@
 
 Task 37 adds one independent compact floating window for every feature in the
 Control catalogue. Configure a feature in its full workspace, pin it, and then
-use its everyday controls without keeping the main panel open. All 15 catalogue
+use its everyday controls without keeping the main panel open. All 17 catalogue
 controls have a mini; Text Overlay owns a second independent `Watermark` window.
 No feature is excluded.
 
@@ -153,6 +153,7 @@ Panel and bubble position cleaning/clamping stay unchanged.
 | `position-controller` | Custom window: Position lock toggle, Upper body select, Lower body select and All Fours button; one-shot `positionController.get`, capability/availability-aware disabled states and busy state. | `positionController.set`, `positionController.get` |
 | `interface-control` | Block Leaving, Block Wardrobe, Block Player Interaction toggles and contextual Also Block Self toggle shown only while Block Player Interaction is on. | `interface-control.set` |
 | `perception` | Clothing Changes and Restraint Changes toggles only. Both individual options are independent and may be enabled simultaneously; obsolete Both is absent from the mini and workspace. | `perception.set` |
+| `puppet-size` | Adjustment slider (−150..+40 cm, step 10), exact **Lock Them at That Height** toggle and **Reset to 0 cm** button with a compact effective/native status line. Non-zero slider changes auto-lock; 0 auto-unlocks. | `puppetSize.set`, `puppetSize.get` |
 
 Coverage notes:
 
@@ -163,6 +164,7 @@ Coverage notes:
   renderers. Their first state read is one-shot per peer; replies update state
   and controls and clear loading/setup text. Presence refreshes reset stale
   transient status before the renderer decides its contextual status.
+- Puppet Size's mini uses the same slider auto-lock rule as its workspace: a non-zero change locks, 0 unlocks, the lock toggle reapplies/removes the remembered adjustment, and Reset sends `{ adjustmentCm: 0, lockEnabled: false }`. It validates the strict range/step before sending and skips unchanged payloads.
 - Workspaces subscribe to the shared bus for mini-originated confirmed changes
   and publish workspace changes through `setSetting` auto-publish or explicit
   `publishControlChange`; cleanup unsubscribes. Words and Type persist drafts
@@ -170,9 +172,9 @@ Coverage notes:
 
 ## Compatibility and performance
 
-- Manifest v2, lazy per-control bundles, SHA-256 verification, 20 bundles,
+- Manifest v2, lazy per-control bundles, SHA-256 verification, 21 bundles,
   loader 0.23.0, `minLoaderVersion` 0.22.0 and runtime contract/protocol
-  versions are unchanged. The Task 37 app version was 0.29.0; Task 38 moved the app to 0.30.0 (build `35c468a777d44233`) with the same 19-bundle layout; Task 42 added Perception and moved the app to 0.31.0 (build `085bc0c1602b567f`) with 20 bundles (runtime-2 562,831 bytes, lazy `control-perception` 14,195 bytes); Task 43 keeps 0.31.0 version unchanged (build `7e9fccf114d3dd98`, runtime-2 569,276 bytes, lazy `control-perception` 12,151 bytes after removing Both UI, required startup 817,846 bytes, total bundles 1,266,713 bytes). Perception's mini uses the existing pin/drag/persist/unpin/open-full infrastructure and shares state through `PuppetClientMiniShared` with no new pinning implementation. Task 44 (arousal meters, Struggle indicator, restraint audio) does not change the Perception workspace, mini controls or pinning; final Task 44 build `180cc8e092a9777f` keeps 0.31.0, 20 bundles, runtime-2 579,934 bytes (+10,658), lazy `control-perception` 12,151 bytes unchanged, required startup 828,504 bytes (+10,658), total bundles 1,277,371 bytes (+10,658), full suite 787 pass / 0 fail across 86 files.
+  versions are unchanged. The Task 37 app version was 0.29.0; Task 38 moved the app to 0.30.0 (build `35c468a777d44233`) with the same 19-bundle layout; Task 42 added Perception and moved the app to 0.31.0 (build `085bc0c1602b567f`) with 20 bundles (runtime-2 562,831 bytes, lazy `control-perception` 14,195 bytes); Task 43 keeps 0.31.0 version unchanged (build `7e9fccf114d3dd98`, runtime-2 569,276 bytes, lazy `control-perception` 12,151 bytes after removing Both UI, required startup 817,846 bytes, total bundles 1,266,713 bytes). Perception's mini uses the existing pin/drag/persist/unpin/open-full infrastructure and shares state through `PuppetClientMiniShared` with no new pinning implementation. Task 44 (arousal meters, Struggle indicator, restraint audio) does not change the Perception workspace, mini controls or pinning; final Task 44 build `180cc8e092a9777f` keeps 0.31.0, 20 bundles, runtime-2 579,934 bytes (+10,658), lazy `control-perception` 12,151 bytes unchanged, required startup 828,504 bytes (+10,658), total bundles 1,277,371 bytes (+10,658), full suite 787 pass / 0 fail across 86 files. Task 51 (app 0.34.0, build `49e4829264c18c78`) adds Puppet Size with 21 bundles (17 lazy control bundles), `control-puppet-size` 30,310 bytes, runtime-2 637,062 bytes, required startup 889,610 bytes and total bundles 1,371,101 bytes; full suite 892 pass / 0 fail across 93 files. The Puppet Size mini adds the slider, exact lock toggle and Reset while adding no mini-runtime timer, observer, poll or network call; only its own slider trailing timer exists while editing and is cleared on change/unmount.
 - No runtime dependencies were added. Existing feature commands, payload
   validation, Puppet executors, control records, layers and UI identity stay
   intact.
@@ -199,7 +201,7 @@ Automated coverage in Node VM/mocks:
   workspace sync, real Luck/Interface/Blindness/Words/Type/Text Overlay/
   Watermark/Orgasm/Position flows, and custom one-shot `.get` handling.
 - `Tests/MiniControlsFeatures.test.js` — catalogue/bundle mapping, valid mini
-  definitions for all 15 controls and Watermark, guarded globals, real command
+  definitions for all 17 controls and Watermark, guarded globals, real command
   pathways, no timers/observers/DOM scans/network in mini runtime.
 - `Tests/MiniControlsCoreIntegration.test.js` — real `Puppeteer-Core` attach,
   off-screen restoration, sealed/blocked/Dom-blocked suppression, token scope,

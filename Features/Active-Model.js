@@ -14,6 +14,7 @@
   const SPEECH_GROUPS = Object.freeze(["shouting", "maxWords", "minWords", "maxCharsPerWord"]);
   const SPEECH_KEYS = Object.freeze(["blockedWords", "replacements", ...SPEECH_GROUPS]);
   const ORGASM_KEYS = Object.freeze(["lockEnabled", "permissionMode", "timer"]);
+  const PUPPET_SIZE_KEYS = Object.freeze(["adjustmentCm", "lockEnabled"]);
   const POSITION_KEYS = Object.freeze([
     "upperPose", "lowerPose", "fullPose", "lockEnabled", "locked",
     "positionId", "armPosition", "legPosition"
@@ -265,6 +266,12 @@
           const config = picked.present ? picked.value : metadataConfig(ctx, "positionController");
           if (!isObject(config)) return false;
           return config.lockEnabled === true || config.locked === true;
+        }
+        case "puppet-size": {
+          const picked = pickConfig(ctx, PUPPET_SIZE_KEYS);
+          if (picked.present) return isObject(picked.value) && picked.value.lockEnabled === true;
+          const meta = metadataConfig(ctx, "puppetSize");
+          return isObject(meta) && meta.lockEnabled === true;
         }
         case "interface-control": {
           const payload = effectivePayload(ctx);

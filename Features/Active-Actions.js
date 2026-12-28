@@ -15,7 +15,8 @@
     "text-overlay": "textOverlay",
     "text-overlay-watermark": "textOverlay.watermark",
     "orgasm-controller": "orgasmController",
-    "position-controller": "positionController"
+    "position-controller": "positionController",
+    "puppet-size": "puppetSize"
   });
   const SPEECH_KEYS = Object.freeze(["blockedWords", "replacements", "shouting", "maxWords", "minWords", "maxCharsPerWord"]);
   const ORGASM_KEYS = Object.freeze(["lockEnabled", "permissionMode", "timer"]);
@@ -436,6 +437,17 @@
             settingKey: "state",
             settingValue: clone(publishState),
             publishState: clone(publishState)
+          };
+        }
+
+        case "puppet-size": {
+          const next = { adjustmentCm: 0, lockEnabled: false };
+          return {
+            command: commandFor("puppet-size", "set"),
+            payload: clone(next),
+            settingKey: "state",
+            settingValue: clone(next),
+            publishState: clone(next)
           };
         }
 

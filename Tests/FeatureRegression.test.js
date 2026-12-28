@@ -25,7 +25,8 @@ const EXECUTORS = [
   ["Features/Executors/Text-Overlay.js", "text-overlay"],
   ["Features/Executors/Position-Controller.js", "position-controller"],
   ["Features/Executors/Interface-Control.js", "interface-control"],
-  ["Features/Executors/Perception.js", "perception"]
+  ["Features/Executors/Perception.js", "perception"],
+  ["Features/Executors/Puppet-Size.js", "puppet-size"]
 ];
 
 const CONTROLS = [
@@ -43,7 +44,8 @@ const CONTROLS = [
   ["Features/Controls/Text-Overlay.js", "text-overlay", "Text Overlay"],
   ["Features/Controls/Position-Controller.js", "position-controller", "Position Controller"],
   ["Features/Controls/Interface-Control.js", "interface-control", "Interface Control"],
-  ["Features/Controls/Perception.js", "perception", "Perception"]
+  ["Features/Controls/Perception.js", "perception", "Perception"],
+  ["Features/Controls/Puppet-Size.js", "puppet-size", "Puppet Size"]
 ];
 
 test("every built feature module exists and is covered by a regression test file", () => {
@@ -54,7 +56,7 @@ test("every built feature module exists and is covered by a regression test file
     assert.equal(fs.existsSync(path.join(root, file)), true, "missing configured source " + file);
   }
   const testFiles = fs.readdirSync(path.join(root, "Tests")).filter(name => name.endsWith(".test.js"));
-  for (const name of ["Bond-Engine", "Loader", "Build", "Compatibility", "Contracts", "Migration", "Protocol", "Health", "FeatureRegression", "ControlState", "ControlPersistence", "ControlSync", "SpeechControls", "SpeechRules", "SpeakingEnforcement", "TextOverlay", "ActivityLog", "Logs-UI", "UI", "Connectivity", "Persistence", "Session-Reconcile", "Core-DomBlock", "Layers", "FeatureInstaller", "Words", "PositionController", "PositionUI", "PositionIntegration", "VisualEffects", "InputScrambler", "ChatScrambler", "TextPulses", "InteractionUI", "InteractionCore"]) {
+  for (const name of ["Bond-Engine", "Loader", "Build", "Compatibility", "Contracts", "Migration", "Protocol", "Health", "FeatureRegression", "ControlState", "ControlPersistence", "ControlSync", "SpeechControls", "SpeechRules", "SpeakingEnforcement", "TextOverlay", "ActivityLog", "Logs-UI", "UI", "Connectivity", "Persistence", "Session-Reconcile", "Core-DomBlock", "Layers", "FeatureInstaller", "Words", "PositionController", "PositionUI", "PositionIntegration", "VisualEffects", "InputScrambler", "ChatScrambler", "TextPulses", "InteractionUI", "InteractionCore", "PuppetSize", "PuppetSizeUI", "PuppetSizeMultiplayer"]) {
     assert.ok(testFiles.includes(name + ".test.js"), "missing regression test " + name);
   }
 });
@@ -84,7 +86,7 @@ test("a missing SDK dependency fails only the affected executor inside the compo
     const puppet = { registerCommand: () => () => {} };
     let results = [];
     assert.doesNotThrow(() => { results = window.PuppetClientPuppetFeatures.compose(puppet); }, file);
-    const needsMissingDependency = ["luck", "sedate", "words", "speech-controls", "text-overlay", "distortion", "tunnel-vision", "interface-control"].includes(id);
+    const needsMissingDependency = ["luck", "sedate", "words", "speech-controls", "text-overlay", "distortion", "tunnel-vision", "interface-control", "puppet-size"].includes(id);
     if (needsMissingDependency) {
       if (results.length) {
         assert.equal(results[0].id, id);
@@ -126,7 +128,8 @@ test("all registered feature controls preserve their catalogue ids and registrat
         file.endsWith("Controls/Input-Scrambler.js") || file.endsWith("Controls/Chat-Scrambler.js") ||
         file.endsWith("Controls/Text-Pulses.js") ||
         file.endsWith("Controls/Interface-Control.js") ||
-        file.endsWith("Controls/Perception.js")) {
+        file.endsWith("Controls/Perception.js") ||
+        file.endsWith("Controls/Puppet-Size.js")) {
       window.document = window.document || {
         createElement() {
           return { style: {}, className: "", id: "", textContent: "", children: [], setAttribute() {}, append() {}, appendChild() {}, remove() {}, addEventListener() {}, removeEventListener() {} };
@@ -142,6 +145,7 @@ test("all registered feature controls preserve their catalogue ids and registrat
       vm.runInContext(fs.readFileSync(path.join(root, "Features/Text-Pulses-Shared.js"), "utf8"), context, { filename: "Features/Text-Pulses-Shared.js" });
       vm.runInContext(fs.readFileSync(path.join(root, "Features/Interface-Control-Shared.js"), "utf8"), context, { filename: "Features/Interface-Control-Shared.js" });
       vm.runInContext(fs.readFileSync(path.join(root, "Features/Perception-Shared.js"), "utf8"), context, { filename: "Features/Perception-Shared.js" });
+      vm.runInContext(fs.readFileSync(path.join(root, "Features/Puppet-Size-Shared.js"), "utf8"), context, { filename: "Features/Puppet-Size-Shared.js" });
     }
     vm.runInContext(fs.readFileSync(path.join(root, file), "utf8"), context, { filename: file });
     assert.equal(registrations.length > 0, true, file + " did not register a control");

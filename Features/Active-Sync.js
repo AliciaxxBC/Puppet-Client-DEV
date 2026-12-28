@@ -30,6 +30,7 @@
     const words = metadata && metadata.words && typeof metadata.words === "object" ? metadata.words : null;
     const orgasm = metadata && metadata.orgasmController && typeof metadata.orgasmController === "object" ? metadata.orgasmController : null;
     const position = metadata && metadata.positionController && typeof metadata.positionController === "object" ? metadata.positionController : null;
+    const puppetSize = metadata && metadata.puppetSize && typeof metadata.puppetSize === "object" ? metadata.puppetSize : null;
     const timer = orgasm && orgasm.timer && typeof orgasm.timer === "object" ? orgasm.timer : null;
     return [
       String(peer.id),
@@ -39,7 +40,9 @@
       timer && timer.enabled === true ? "1" : "0",
       orgasm && typeof orgasm.permissionMode === "string" ? orgasm.permissionMode : "",
       position && position.lockEnabled === true ? "1" : "0",
-      position && position.locked === true ? "1" : "0"
+      position && position.locked === true ? "1" : "0",
+      puppetSize && puppetSize.lockEnabled === true ? "1" : "0",
+      puppetSize && typeof puppetSize.adjustmentCm === "number" ? String(puppetSize.adjustmentCm) : ""
     ].join("|");
   }
 
@@ -552,6 +555,8 @@
         token = "text-overlay";
       } else if (token === "orgasmController") {
         token = "orgasm-controller";
+      } else if (token === "puppetSize") {
+        token = "puppet-size";
       } else if (token === "positionController") {
         token = "position-controller";
       }

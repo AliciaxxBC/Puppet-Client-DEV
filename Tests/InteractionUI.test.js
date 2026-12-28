@@ -121,7 +121,8 @@ const EXPECTED_IDS = [
   "input-scrambler", "chat-scrambler", "text-pulses",
   "type", "words", "text-overlay", "orgasm-controller", "position-controller",
   "interface-control",
-  "perception"
+  "perception",
+  "puppet-size"
 ];
 
 const EXPECTED_NEW_ENTRIES = [

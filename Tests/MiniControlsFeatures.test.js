@@ -30,7 +30,8 @@ const FEATURES = [
   { id: "orgasm-controller", file: "Features/Controls/Orgasm-Controller.js", commands: ["orgasmController.set", "orgasmController.get"] },
   { id: "position-controller", file: "Features/Controls/Position-Controller.js", commands: ["positionController.set", "positionController.get"] },
   { id: "interface-control", file: "Features/Controls/Interface-Control.js", commands: ["interface-control.set"] },
-  { id: "perception", file: "Features/Controls/Perception.js", commands: ["perception.set"] }
+  { id: "perception", file: "Features/Controls/Perception.js", commands: ["perception.set"] },
+  { id: "puppet-size", file: "Features/Controls/Puppet-Size.js", commands: ["puppetSize.set", "puppetSize.get"] }
 ];
 
 const WIDGET_TYPES = new Set(["toggle", "range", "select", "segmented", "number", "text", "button"]);
@@ -64,7 +65,7 @@ function loadDeps(context, window, file) {
   if (file.endsWith("Text-Overlay.js")) load("Features/Text-Overlay-Shared.js");
   if ([
     "Distortion.js", "Tunnel-Vision.js", "Input-Scrambler.js", "Chat-Scrambler.js",
-    "Text-Pulses.js", "Interface-Control.js", "Perception.js"
+    "Text-Pulses.js", "Interface-Control.js", "Perception.js", "Puppet-Size.js"
   ].some(name => file.endsWith("Controls/" + name))) {
     window.document = window.document || stubDocument();
     for (const relative of [
@@ -74,7 +75,8 @@ function loadDeps(context, window, file) {
       "Features/Chat-Scrambler-Shared.js",
       "Features/Text-Pulses-Shared.js",
       "Features/Interface-Control-Shared.js",
-      "Features/Perception-Shared.js"
+      "Features/Perception-Shared.js",
+      "Features/Puppet-Size-Shared.js"
     ]) load(relative);
   }
 }
@@ -117,7 +119,7 @@ function validateMini(label, mini) {
   }
 }
 
-test("the catalogue and control bundles match the sixteen covered features", () => {
+test("the catalogue and control bundles match the seventeen covered features", () => {
   const window = { console: silentConsole };
   window.window = window;
   const context = vm.createContext({ window, console: silentConsole });
@@ -134,7 +136,7 @@ test("the catalogue and control bundles match the sixteen covered features", () 
   }
 });
 
-test("all sixteen workspaces register valid mini definitions plus the Watermark window", () => {
+test("all seventeen workspaces register valid mini definitions plus the Watermark window", () => {
   const seen = new Set();
   for (const feature of FEATURES) {
     const registrations = [];

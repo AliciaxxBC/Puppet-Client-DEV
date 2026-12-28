@@ -289,6 +289,8 @@
       ["text-pulses", "Text Pulses"],
       ["type", "Type"],
       ["words", "Words"],
+      ["puppet-size", "Puppet Size"],
+      ["puppetsize", "Puppet Size"],
       ["interface-control", "Interface Control"],
       ["perception", "Perception"]
     ]) {

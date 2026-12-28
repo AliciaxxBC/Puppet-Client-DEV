@@ -14,13 +14,15 @@
     textOverlay: "text-overlay",
     "textOverlay.watermark": "text-overlay-watermark",
     orgasmController: "orgasm-controller",
-    positionController: "position-controller"
+    positionController: "position-controller",
+    puppetSize: "puppet-size"
   };
   const COMMAND_ALIASES = {
     "text-overlay": "textOverlay",
     "text-overlay-watermark": "textOverlay.watermark",
     "orgasm-controller": "orgasmController",
-    "position-controller": "positionController"
+    "position-controller": "positionController",
+    "puppet-size": "puppetSize"
   };
   let runtime = null;
 
@@ -177,6 +179,7 @@
         (typeof data.permissionMode === "string" && data.permissionMode !== "none");
     }
     if (controlId === "position-controller") return data.lockEnabled === true;
+    if (controlId === "puppet-size") return data.lockEnabled === true;
     if (controlId === "interface-control") {
       return data.blockLeaving === true || data.blockWardrobe === true ||
         data.blockPlayerInteraction === true;

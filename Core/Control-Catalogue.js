@@ -135,6 +135,12 @@
       title: "Perception",
       description: "Hide clothing and restraint changes from the Puppet's own view.",
       keywords: ["perception", "clothing", "clothes", "restraint", "restraints", "bondage", "illusion", "appearance", "pose", "chat", "awareness", "hide", "not notice"]
+    },
+    {
+      id: "puppet-size",
+      title: "Puppet Size",
+      description: "Adjust the Puppet's visual size independently of their normal height.",
+      keywords: ["size", "height", "tall", "short", "shrink", "grow", "scale", "visual", "appearance", "lock", "height lock"]
     }
   ];
 
