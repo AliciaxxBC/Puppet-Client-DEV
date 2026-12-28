@@ -79,7 +79,7 @@ Related: [ARCHITECTURE.md](ARCHITECTURE.md), [CODING-STANDARDS.md](CODING-STANDA
 
 17. **Reintroducing removed features.**
     Removed and test-guarded: Safemode and its permission UI/fields; old profile-menu integration and old Synchronisation UI; Perception `Both` option; Attention Spotlight, Key Confusion and Input Delay controls; standalone Echo receiver addon.
-    **Rule:** do not restore these without an explicit task and deliberate test updates. Guards live in `Tests/Loader.test.js`, `Tests/FeatureRegression.test.js`, `Tests/Perception.test.js`, `Tests/Build.test.js` and related suites.
+    **Rule:** do not restore these without an explicit task and deliberate test updates. Guards live in `Tests/Bond-Engine.test.js`, `Tests/Persistence.test.js`, `Tests/Loader.test.js`, `Tests/FeatureRegression.test.js`, `Tests/Perception.test.js`, `Tests/Build.test.js` and related suites.
 
 ## Verification limits
 
@@ -90,3 +90,9 @@ Related: [ARCHITECTURE.md](ARCHITECTURE.md), [CODING-STANDARDS.md](CODING-STANDA
 19. **Toolchain assumptions.**
     Node >= 20 is required (verified locally: Node v26.15.1, npm 11.21.3), the session shell is Git Bash on Windows, there is no lint or typecheck script, and `npm test` lists 93 test files explicitly in `package.json`. New test files must be added to that `test` script, which the lead owns during parallel work.
     **Rule:** use `node --check <file>` for syntax, `node scripts/check-ai-infra.js` for AI infrastructure checks, and never assume a new test file runs automatically.
+
+## Agent workflow
+
+20. **Worker scope or Git overreach.**
+    In Task 61 a spawned worker wrote files outside its assigned ownership (including lead-owned `AGENTS.md`), committed to the task branch, merged to `main` and pushed while the lead was still working. Worker reports can describe work they did not own or were not allowed to do.
+    **Rule:** workers never run Git write commands (`add`, `commit`, `checkout`, `switch`, `merge`, `push`, `stash`); only the lead commits, merges and pushes. After any worker run, the lead verifies `git branch --show-current`, `git status`, `git log --oneline -5` and the changed-file list against ownership, then inspects the actual diff before continuing or trusting a report. Source: `PROGRESS.md` Task 61; `AI/workflows/swarm-execution.md`.

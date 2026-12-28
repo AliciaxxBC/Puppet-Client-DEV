@@ -17,6 +17,7 @@ Goal: finish substantial work faster with real parallel agents while keeping one
 2. Split the task into **independent work packages** with disjoint file ownership. If two packages need the same file, redesign the split or keep that file for the lead. Typical packages: core/architecture analysis, feature/executor implementation, UI/mini implementation, tests, documentation/maps, read-only audit.
 3. Keep shared chokepoints with the lead unless one owner is explicitly assigned for the round: `package.json`, `scripts/build-config.js`, `Puppet-Client-DEV.user.js`, `dist/`, `AGENTS.md`, `AI_STATE.txt`, `PROGRESS.md`, shared docs.
 4. Write the shared contract down (interfaces, naming, versions, test commands, report format) so workers do not guess.
+5. Logical specialist roles (combine on a small team, never exceed real concurrency): architecture/repository analysis; feature implementation; UI/interaction; performance; compatibility/multiplayer; testing/regression; security/auditing; integration/documentation.
 
 ## 3. Worker prompt template
 
@@ -27,6 +28,7 @@ Include in every spawn prompt:
 - Project rules: zero new dependencies, no hand-edited `dist/`, strict payloads, fail-closed, owned hooks with cleanup, additive schema 3, `PUPPET/1` envelope identity, Stable repo off-limits.
 - Whether the worker may edit (implementation) or is read-only (auditor/researcher).
 - Verification it may run (focused checks; do not race on `npm run build:bundles` or full tests if the lead owns them) and the required report: status/summary, files changed, exact commands and outcomes, tests (passed/failed/not run/blocked), unresolved risks, anything not done.
+- Git: workers have no Git write permission. They must not run `git add`, `commit`, `checkout`, `switch`, `merge`, `push` or `stash`; the lead alone commits, merges and pushes. After workers return, the lead verifies `git status`, `git log --oneline -5` and changed-file ownership.
 - Tell it it gets the conversation as of spawn time and must not touch files owned by others.
 
 ## 4. Execute in waves
@@ -38,7 +40,7 @@ Include in every spawn prompt:
 
 ## 5. Integrate and verify
 
-1. Inspect the complete diff (`git status`, `git diff main...HEAD`); check imports, globals, registrations, bundle order, feature wiring, docs/maps and that only owned files changed.
+1. First verify no worker committed, merged or switched branches (`git branch --show-current`, `git status`, `git log --oneline -5`). Then inspect the complete diff (`git diff main...HEAD`); check imports, globals, registrations, bundle order, feature wiring, docs/maps and that only owned files changed.
 2. Run the lead-owned checks yourself: `npm run build:bundles`, `git diff --exit-code -- dist`, focused tests, full `npm test` (when source changed), `node scripts/check-ai-infra.js` (when AI docs changed).
 3. For substantial work launch **one independent read-only `freebuff-auditor`** (or reviewer who did not implement) with [independent-review.md](independent-review.md); read its report, make each fix worth making yourself, and re-check.
 4. Update docs/maps/handoff, clear the checkpoint, commit on the task branch, merge to `main` and push per [release-verification.md](release-verification.md).
