@@ -196,7 +196,8 @@ test("catalogue exposes the new controls and keeps wanted controls intact", () =
   assert.equal(new Set(ids).size, ids.length, "catalogue ids are unique");
 
   for (const id of ["speech-controls", "luck", "sedate", "blindness", "distortion",
-    "tunnel-vision", "type", "words", "text-overlay", "orgasm-controller", "position-controller"]) {
+    "tunnel-vision", "type", "words", "text-overlay", "orgasm-controller", "position-controller",
+    "puppet-size"]) {
     assert.ok(ids.includes(id), "wanted control preserved: " + id);
   }
   for (const id of OLD_CONTROLS) {
