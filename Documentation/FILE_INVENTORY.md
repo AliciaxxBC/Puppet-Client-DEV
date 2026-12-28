@@ -123,3 +123,15 @@
 - `Documentation/LIVE-VERIFICATION.md` — exact live-game checks not performed and what must be tested.
 - `Documentation/QA-REVIEW.md` — final sequential review findings and evidence.
 - `Documentation/GUI-REDESIGN/` — before/after screenshots from an earlier local headless-Chrome harness (not live Bondage Club).
+
+## Echo Puppet Size Compat (Task 59)
+
+- `Echo-Compat/src/shared.js` — standalone frozen 24-entry shared height model (`window.EchoPuppetSizeCompatShared`): Echo group `额外身高_Luzi`, `zoomModifier = cm × 0.002`, lookup/resolve helpers mirroring `Features/Puppet-Size-Shared.js`.
+- `Echo-Compat/src/compat.js` — `window.EchoPuppetSizeCompatGuard`: Mod SDK identity `EchoPuppetSizeCompat`, Puppet Client mod/runtime/hook detection (`hookedByMods` plus cheap runtime-global fast path), Echo detection, idempotent fail-closed registration; no hooks or timers.
+- `Echo-Compat/src/assets.js` — `window.EchoPuppetSizeCompatAssets`: 5 priority-1000 wardrobe hooks adopting Echo's group/8 originals, adding the 16 missing height assets, preserving `缩小地上`/`缩小浮空`, reconciling Echo-late duplicates and `AssetLoadAll`, restoring labels/sort/previews/dialog rows, rollback and teardown.
+- `Echo-Compat/src/height.js` — `window.EchoPuppetSizeCompatHeight`: priority-1000 `CharacterAppearanceSetHeightModifiers` receiver hook plus optional priority-1000 `CharacterAppearanceGetCurrentValue` legacy extension using the shared table for local and remote wearers; pass-through when Puppet Client hook is active; removed on `destroy()`.
+- `Echo-Compat/src/main.js` — `window.EchoPuppetSizeCompat`: bounded 250 ms × 240 startup wait, Puppet Client backoff, module installation, status and teardown.
+- `Echo-Compat/Echo-Puppet-Size-Compat.user.js` — generated standalone userscript v1.0.0 (29,302 bytes; do not edit by hand) for Echo Clothing Ext receivers without Puppet Client.
+- `scripts/build-echo-compat.js` — `npm run build:echo-compat`: concatenates the 5 modules, validates version literals, minifies with `scripts/optimise.js`, writes the userscript only (never `dist/`).
+- `Tests/EchoPuppetSizeCompatHarness.js` — Node VM harness with mocked BC, Mod SDK, Echo and Puppet Client hooks plus fake timers; `Tests/EchoPuppetSizeCompat.test.js` (9), `Tests/EchoPuppetSizeCompatCompatibility.test.js` (7), `Tests/EchoPuppetSizeCompatMultiplayer.test.js` (10), `Tests/EchoPuppetSizeCompatPerformance.test.js` (9) — 35 tests.
+- `Documentation/ECHO-COMPAT.md` — receiver compatibility root cause, registration, height rendering, 24-value table, Puppet Client/Echo compatibility, install/update URL, verification status, limitations and attribution.
