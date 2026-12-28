@@ -2,18 +2,20 @@
  * Pure helpers shared by the Controls workspace, Bondage Club adapter and
  * Puppet executor: strict command validation, lenient saved-state sanitising,
  * the authoritative -150..+80 cm mapping (24 Puppet Client custom assets),
- * height-ratio conversion, the independent lock model, effective/applied size
- * calculation and display formatting. No DOM, timers, storage, network or game
- * access.
+ * discrete 0..23 step-index helpers, proportional BC height model, the
+ * independent lock model and display formatting. No DOM, timers, storage,
+ * network or game access.
  *
- * Puppet Client owns the hidden group PuppetClient_Height and 24 hidden step
- * assets, one for every 10 cm increment from -150 cm through +80 cm including
- * a real zero asset. The ratio mapping follows Echo Clothing Ext's step
- * convention: 10 cm = 0.02 HeightRatio, so one adjustment centimetre is
- * 0.002 HeightRatio. Bondage Club clamps rendered height ratios to the safe
- * 0.15..2.0 range; normal native heights (ratio 0.90..1.00, or 1.00 with
- * Force Full Height) plus -0.30..+0.16 give 0.60..1.16, so every normal-height
- * selection is truthful without clamping.
+ * Puppet Client owns the group PuppetClient_Height and 24 step assets, one for
+ * every 10 cm increment from -150 cm through +80 cm including a real zero
+ * asset. The ratio mapping follows Echo Clothing Ext's step convention:
+ * 10 cm = 0.02 HeightRatio, so one adjustment centimetre is 0.002 HeightRatio.
+ * Bondage Club renders HeightRatio as a linear visual scale. Effective physical
+ * height is therefore proportional to the native baseline:
+ *   nativeHeightCm * targetRatio / baseRatio
+ * (or 175 * targetRatio when Force Full Height sets the baseline ratio to 1).
+ * Normal native heights (0.90..1.00) plus -0.30..+0.16 give 0.60..1.16, so
+ * selections are not normally clamped by the 0.15..2.0 safety range.
  */
 (() => {
   "use strict";
@@ -29,22 +31,40 @@
   const MIN_CM = -150;
   const MAX_CM = 80;
   const STEP_CM = 10;
-  // Echo Clothing Ext maps 10 cm to 0.02 HeightRatio (0.002 per cm). Puppet
-  // Client keeps this parity for its own 24-asset group.
+  const STEP_COUNT = 24;
+  const MIN_INDEX = 0;
+  const MAX_INDEX = STEP_COUNT - 1;
   const RATIO_PER_CM = 0.002;
-  // Bondage Club's displayed Height scale maps 0.01 ratio to 2 display cm
-  // (0.90..1.00 = 155..175 cm), so display height uses 0.005 ratio per cm.
-  const DISPLAY_RATIO_PER_CM = 0.005;
+  const FORCE_FULL_HEIGHT_CM = 175;
   const MIN_VISUAL_RATIO = 0.15;
   const MAX_VISUAL_RATIO = 2.0;
 
   const ASSET_FAMILY = "Female3DCG";
   const ASSET_GROUP = "PuppetClient_Height";
   const ASSET_PREFIX = "PuppetClient_Height_";
+  const GROUP_DESCRIPTION = "Puppet Size";
 
   function roundTo(value, factor) {
     const rounded = Math.round(value * factor) / factor;
     return Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
+  }
+
+  function normaliseZero(value) {
+    return Object.is(value, -0) || value === 0 ? 0 : value;
+  }
+
+  function clamp(value, min, max) {
+    if (value < min) return min;
+    if (value > max) return max;
+    return value;
+  }
+
+  function finiteNumber(value) {
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  }
+
+  function isPlainObject(value) {
+    return !!value && typeof value === "object" && !Array.isArray(value);
   }
 
   function assetNameForCm(cm) {
@@ -53,15 +73,26 @@
     return ASSET_PREFIX + "0";
   }
 
-  // Single authoritative mapping between slider value, custom asset name and
-  // HeightRatio delta. All other modules read this table through the helpers.
+  // ASCII-only description text for BC Change Clothes labels and search.
+  function assetDescriptionForCm(cm) {
+    const value = strictAdjustment(cm);
+    if (value === null) return GROUP_DESCRIPTION;
+    if (value === 0) return "0 cm";
+    return (value > 0 ? "+" : "-") + Math.abs(value) + " cm";
+  }
+
+  // Single authoritative mapping between slider index, centimetres, asset name
+  // and HeightRatio delta. All other modules read this table through helpers.
   const HEIGHT_ASSETS = Object.freeze((() => {
     const entries = [];
-    for (let cm = MIN_CM; cm <= MAX_CM; cm += STEP_CM) {
+    for (let index = MIN_INDEX; index <= MAX_INDEX; index += 1) {
+      const adjustmentCm = MIN_CM + index * STEP_CM;
       entries.push(Object.freeze({
-        adjustmentCm: cm,
-        assetName: assetNameForCm(cm),
-        deltaRatio: roundTo(cm * RATIO_PER_CM, 1e6)
+        index,
+        adjustmentCm,
+        assetName: assetNameForCm(adjustmentCm),
+        deltaRatio: roundTo(adjustmentCm * RATIO_PER_CM, 1e6),
+        description: assetDescriptionForCm(adjustmentCm)
       }));
     }
     return entries;
@@ -70,6 +101,7 @@
   const ASSET_NAMES = Object.freeze(HEIGHT_ASSETS.map(entry => entry.assetName));
   const ASSET_BY_CM = new Map(HEIGHT_ASSETS.map(entry => [entry.adjustmentCm, entry]));
   const ASSET_BY_NAME = new Map(HEIGHT_ASSETS.map(entry => [entry.assetName, entry]));
+  const ASSET_BY_INDEX = new Map(HEIGHT_ASSETS.map(entry => [entry.index, entry]));
 
   const APPLICATION_STATUSES = Object.freeze([
     "idle",
@@ -86,24 +118,6 @@
     }
     return Object.freeze(map);
   })();
-
-  function isPlainObject(value) {
-    return !!value && typeof value === "object" && !Array.isArray(value);
-  }
-
-  function normaliseZero(value) {
-    return Object.is(value, -0) || value === 0 ? 0 : value;
-  }
-
-  function clamp(value, min, max) {
-    if (value < min) return min;
-    if (value > max) return max;
-    return value;
-  }
-
-  function finiteNumber(value) {
-    return typeof value === "number" && Number.isFinite(value) ? value : null;
-  }
 
   function defaults() {
     return { adjustmentCm: 0, lockEnabled: false };
@@ -127,8 +141,6 @@
       );
       adjustmentCm = normaliseZero(adjustmentCm);
     }
-    // Lock state is explicit and independent from the adjustment. Zero may be
-    // locked and a non-zero adjustment may be unlocked.
     return {
       adjustmentCm,
       lockEnabled: value.lockEnabled === true
@@ -149,15 +161,6 @@
     };
   }
 
-  function isActive(value) {
-    return sanitise(value).lockEnabled === true;
-  }
-
-  // Locking always enforces the selected asset, including the real 0 cm asset.
-  function requiresEnforcement(value) {
-    return sanitise(value).lockEnabled === true;
-  }
-
   function strictAdjustment(value) {
     if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value)) return null;
     const adjustmentCm = normaliseZero(value);
@@ -166,8 +169,25 @@
     return adjustmentCm;
   }
 
-  // Slider/selection updates never change lock state. Use withLock or Reset
-  // (defaults) to change it.
+  // ---- Discrete slider helpers (integer index 0..23) ----------------------
+  function stepIndexToAdjustment(index) {
+    if (typeof index !== "number" || !Number.isFinite(index) || !Number.isInteger(index)) return null;
+    if (index < MIN_INDEX || index > MAX_INDEX) return null;
+    return MIN_CM + index * STEP_CM;
+  }
+
+  function adjustmentToStepIndex(cm) {
+    const value = strictAdjustment(cm);
+    if (value === null) return null;
+    return (value - MIN_CM) / STEP_CM;
+  }
+
+  function snapStepIndex(index) {
+    const value = finiteNumber(index);
+    if (value === null) return null;
+    return clamp(Math.round(value), MIN_INDEX, MAX_INDEX);
+  }
+
   function withAdjustment(current, adjustmentCm) {
     const base = sanitise(current);
     const nextCm = strictAdjustment(adjustmentCm);
@@ -181,11 +201,26 @@
     return { adjustmentCm: base.adjustmentCm, lockEnabled };
   }
 
+  // A selection is active whenever it differs from native or is locked at zero.
+  // The lock flag itself controls enforcement, not whether the item is worn.
+  function isActive(value) {
+    const state = sanitise(value);
+    return state.adjustmentCm !== 0 || state.lockEnabled === true;
+  }
+
+  // Lock independently enforces the selected asset against external changes.
+  function requiresEnforcement(value) {
+    return sanitise(value).lockEnabled === true;
+  }
+
   function heightAssetForAdjustment(cm) {
-    const value = finiteNumber(cm);
-    if (value === null || !Number.isInteger(value)) return null;
-    if (value < MIN_CM || value > MAX_CM || value % STEP_CM !== 0) return null;
-    return ASSET_BY_CM.get(normaliseZero(value)) || null;
+    const value = strictAdjustment(cm);
+    return value === null ? null : (ASSET_BY_CM.get(normaliseZero(value)) || null);
+  }
+
+  function heightAssetForIndex(index) {
+    if (typeof index !== "number" || !Number.isInteger(index)) return null;
+    return ASSET_BY_INDEX.get(index) || null;
   }
 
   function adjustmentForHeightAsset(name) {
@@ -201,38 +236,53 @@
   function createAssetDefinitions() {
     return HEIGHT_ASSETS.map(entry => ({
       Name: entry.assetName,
+      Description: entry.description,
       Visible: false,
       Random: false,
       Value: 0,
-      AllowLock: false
+      AllowLock: false,
+      Wear: true
     }));
   }
 
   function createGroupDefinition() {
     return {
       Group: ASSET_GROUP,
+      Description: GROUP_DESCRIPTION,
       Priority: 10,
       Default: false,
       Random: false,
       AllowNone: true,
-      AllowCustomize: false,
+      // BC AppearanceLoad lists a custom group in Change Clothes only when it
+      // is an Appearance group with AllowCustomize true.
+      AllowCustomize: true,
+      AllowColorize: false,
       Category: "Appearance",
       Clothing: false,
       BodyCosplay: false,
+      HasPreviewImages: false,
       Asset: []
     };
   }
 
-  function ratioFromNative(cm) {
-    const value = finiteNumber(cm);
-    if (value === null) return null;
-    return roundTo(0.90 + (value - 155) * DISPLAY_RATIO_PER_CM, 1e6);
-  }
-
-  function heightFromRatio(ratio) {
-    const value = finiteNumber(ratio);
-    if (value === null) return null;
-    return roundTo(155 + (value - 0.90) * 200, 10);
+  // Bondage Club draws characters with a linear HeightRatio scale. Derive the
+  // physical height proportionally from the current native baseline. Never
+  // extrapolate a centimetre label when the native height is unknown.
+  function effectiveHeightCm(context) {
+    const c = isPlainObject(context) ? context : {};
+    const rawRatio = finiteNumber(c.ratio);
+    if (rawRatio === null) return null;
+    const ratio = roundTo(clamp(rawRatio, 0, MAX_VISUAL_RATIO), 1e6);
+    const forceFullHeight = c.forceFullHeight === true;
+    if (forceFullHeight) {
+      const rawBase = finiteNumber(c.baseRatio);
+      const base = rawBase !== null && rawBase > 0 ? rawBase : 1;
+      return roundTo(FORCE_FULL_HEIGHT_CM * ratio / base, 10);
+    }
+    const nativeCm = finiteNumber(c.nativeCm != null ? c.nativeCm : c.cm);
+    const rawBase = finiteNumber(c.baseRatio);
+    if (nativeCm === null || nativeCm <= 0 || rawBase === null || rawBase <= 0) return null;
+    return roundTo(nativeCm * ratio / rawBase, 10);
   }
 
   function nativeFromAsset(assetName, zoom) {
@@ -245,14 +295,13 @@
     if (typeof mapped === "number") {
       return { assetName: name, ratio, cm: mapped, exact: true };
     }
-    return { assetName: name, ratio, cm: heightFromRatio(ratio), exact: false };
+    return { assetName: name, ratio, cm: null, exact: false };
   }
 
-  // `effective*` is always the truthful, clamped result of the selected
-  // adjustment on the current native baseline, including while unlocked so
-  // the UI can preview it. Selection maps directly to one Puppet Client asset
-  // and its 0.002 ratio/cm delta; no Echo range clamp exists. `applied*` is
-  // the result once the lock enforces the selection.
+  // `effective*` is the selected adjustment on the current native baseline.
+  // `applied*` mirrors the selection because panel/wardrobe selection applies
+  // immediately regardless of Lock; runtime snapshots replace it with the
+  // ratio actually observed on the character.
   function computeSize(state, native) {
     const s = sanitise(state);
     const n = isPlainObject(native) ? native : {};
@@ -266,31 +315,25 @@
       : roundTo(clamp(providedBase, 0, 2), 1e6);
     const nativeCm = finiteNumber(n.cm);
     const entry = heightAssetForAdjustment(s.adjustmentCm);
-    const active = s.lockEnabled === true;
-    const enforced = active;
     const rawRatio = roundTo(baseRatio + s.adjustmentCm * RATIO_PER_CM, 1e6);
     const targetRatio = roundTo(clamp(rawRatio, MIN_VISUAL_RATIO, MAX_VISUAL_RATIO), 1e6);
     const effectiveAdjustmentCm = normaliseZero(
       Math.round((targetRatio - baseRatio) / RATIO_PER_CM)
     );
-    const effectiveHeightCm = (nativeCm !== null || forceFullHeight)
-      ? heightFromRatio(targetRatio)
-      : null;
-    const effectiveScale = baseRatio > 0
-      ? roundTo(targetRatio / baseRatio, 1e3)
-      : 1;
-    const appliedRatio = active ? targetRatio : baseRatio;
-    const appliedHeightCm = (nativeCm !== null || forceFullHeight)
-      ? heightFromRatio(appliedRatio)
-      : null;
-    const appliedAdjustmentCm = active ? effectiveAdjustmentCm : 0;
+    const effectiveHeight = effectiveHeightCm({
+      ratio: targetRatio,
+      nativeCm,
+      forceFullHeight,
+      baseRatio
+    });
+    const effectiveScale = baseRatio > 0 ? roundTo(targetRatio / baseRatio, 1e3) : 1;
     const clampedAtMax = rawRatio > MAX_VISUAL_RATIO + 0.000001;
     const clampedAtMin = rawRatio < MIN_VISUAL_RATIO - 0.000001;
     return {
       adjustmentCm: s.adjustmentCm,
       lockEnabled: s.lockEnabled,
-      active,
-      enforced,
+      active: isActive(s),
+      enforced: s.lockEnabled === true,
       nativeCm,
       nativeRatio,
       forceFullHeight,
@@ -299,11 +342,11 @@
       targetRatio,
       effectiveRatio: targetRatio,
       effectiveAdjustmentCm,
-      effectiveHeightCm,
+      effectiveHeightCm: effectiveHeight,
       effectiveScale,
-      appliedRatio,
-      appliedAdjustmentCm,
-      appliedHeightCm,
+      appliedRatio: targetRatio,
+      appliedAdjustmentCm: effectiveAdjustmentCm,
+      appliedHeightCm: effectiveHeight,
       clamped: clampedAtMax || clampedAtMin,
       clampedAtMax,
       clampedAtMin,
@@ -340,7 +383,7 @@
     const targetRatio = ratioInRange(raw.targetRatio, baseRatio);
     const effectiveRatio = ratioInRange(raw.effectiveRatio, targetRatio);
     const nativeHeightCm = finiteNumber(raw.nativeHeightCm);
-    const effectiveHeightCm = finiteNumber(raw.effectiveHeightCm);
+    const effectiveHeightCmValue = finiteNumber(raw.effectiveHeightCm);
     const rawEffectiveAdjustment = finiteNumber(raw.effectiveAdjustmentCm);
     const effectiveAdjustmentCm = rawEffectiveAdjustment === null
       ? 0
@@ -355,13 +398,11 @@
     const mapped = heightAssetForAdjustment(baseState.adjustmentCm);
     const assetName = mapped ? mapped.assetName : null;
 
-    // Applied/synchronised runtime state. Missing asset readiness fails closed
-    // in defensive sanitising; canonical executor snapshots always set it.
-    const predictedAppliedRatio = baseState.lockEnabled ? targetRatio : baseRatio;
+    const predictedAppliedRatio = targetRatio;
     const appliedRatio = ratioInRange(raw.appliedRatio, predictedAppliedRatio);
     const rawAppliedAdjustment = finiteNumber(raw.appliedAdjustmentCm);
     const appliedAdjustmentCm = rawAppliedAdjustment === null
-      ? (baseState.lockEnabled ? effectiveAdjustmentCm : 0)
+      ? effectiveAdjustmentCm
       : normaliseZero(clamp(Math.round(rawAppliedAdjustment), MIN_CM, MAX_CM));
     const appliedHeightCm = finiteNumber(raw.appliedHeightCm);
     const assetsAvailable = raw.assetsAvailable === true;
@@ -376,9 +417,9 @@
       ? raw.applicationStatus : null;
     if (!applicationStatus) {
       if (pending) applicationStatus = "pending";
-      else if (baseState.lockEnabled && !assetsAvailable) applicationStatus = "unavailable";
+      else if (!assetsAvailable) applicationStatus = "unavailable";
       else if (lastApplicationError) applicationStatus = "error";
-      else if (baseState.lockEnabled && applied) applicationStatus = "applied";
+      else if (applied) applicationStatus = "applied";
       else applicationStatus = "idle";
     }
 
@@ -395,7 +436,7 @@
       targetRatio,
       effectiveRatio,
       effectiveAdjustmentCm,
-      effectiveHeightCm,
+      effectiveHeightCm: effectiveHeightCmValue,
       effectiveScale,
       clamped: raw.clamped === true || raw.clampedAtMax === true || raw.clampedAtMin === true,
       clampedAtMax: raw.clampedAtMax === true,
@@ -429,6 +470,11 @@
     return value === null ? "Unknown" : Math.round(value) + " cm";
   }
 
+  function formatEffectiveHeight(cm) {
+    const value = finiteNumber(cm);
+    return value === null ? "Unknown" : "\u2248 " + Math.round(value) + " cm";
+  }
+
   function formatScale(scale) {
     const value = finiteNumber(scale);
     return value === null ? "Unknown" : Math.round(value * 100) + "%";
@@ -440,12 +486,16 @@
     MIN_CM,
     MAX_CM,
     STEP_CM,
+    STEP_COUNT,
+    MIN_INDEX,
+    MAX_INDEX,
     RATIO_PER_CM,
-    DISPLAY_RATIO_PER_CM,
+    FORCE_FULL_HEIGHT_CM,
     MIN_VISUAL_RATIO,
     MAX_VISUAL_RATIO,
     ASSET_FAMILY,
     ASSET_GROUP,
+    GROUP_DESCRIPTION,
     HEIGHT_ASSETS,
     ASSET_NAMES,
     APPLICATION_STATUSES,
@@ -454,22 +504,28 @@
     clone,
     sanitise,
     normalise,
+    strictAdjustment,
     isActive,
     requiresEnforcement,
+    stepIndexToAdjustment,
+    adjustmentToStepIndex,
+    snapStepIndex,
     withAdjustment,
     withLock,
     heightAssetForAdjustment,
+    heightAssetForIndex,
     adjustmentForHeightAsset,
     isOwnedHeightAsset,
     createAssetDefinitions,
     createGroupDefinition,
-    ratioFromNative,
-    heightFromRatio,
+    effectiveHeightCm,
     nativeFromAsset,
     computeSize,
     sanitiseSnapshot,
+    assetDescriptionForCm,
     formatAdjustment,
     formatHeight,
+    formatEffectiveHeight,
     formatScale
   });
   console.info("[Puppet Client Puppet Size] Shared model ready.");

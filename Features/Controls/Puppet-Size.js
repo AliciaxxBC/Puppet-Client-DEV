@@ -20,7 +20,9 @@
   const UI = ROOT.PuppetClientVisualEffectsUI;
   const requiredShared = [
     "defaults", "sanitise", "normalise", "clone",
-    "computeSize", "sanitiseSnapshot", "formatAdjustment", "formatHeight", "formatScale"
+    "computeSize", "sanitiseSnapshot", "formatAdjustment", "formatHeight", "formatScale",
+    "stepIndexToAdjustment", "adjustmentToStepIndex", "snapStepIndex",
+    "effectiveHeightCm"
   ];
   if (!SHARED || requiredShared.some(name => typeof SHARED[name] !== "function")) {
     console.error("[Puppet Client Puppet Size] Shared control helpers are unavailable.");
@@ -37,6 +39,7 @@
     ? SHARED.CONTROL_ID : "puppet-size";
   const COMMANDS = SHARED.COMMANDS && typeof SHARED.COMMANDS === "object" ? SHARED.COMMANDS : null;
   const COMMAND_SET = COMMANDS && typeof COMMANDS.set === "string" ? COMMANDS.set : "puppetSize.set";
+  const COMMAND_CLEAR = COMMANDS && typeof COMMANDS.clear === "string" ? COMMANDS.clear : "puppetSize.clear";
   const COMMAND_GET = COMMANDS && typeof COMMANDS.get === "string" ? COMMANDS.get : "puppetSize.get";
   const rawMin = Number(SHARED.MIN_CM);
   const rawMax = Number(SHARED.MAX_CM);
@@ -44,6 +47,10 @@
   const MIN_CM = Number.isFinite(rawMin) ? rawMin : -150;
   const MAX_CM = Number.isFinite(rawMax) ? rawMax : 80;
   const STEP_CM = Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 10;
+  const rawCount = Number(SHARED.STEP_COUNT);
+  const STEP_COUNT = Number.isFinite(rawCount) && rawCount > 1 ? Math.round(rawCount) : 24;
+  const MIN_INDEX = 0;
+  const MAX_INDEX = STEP_COUNT - 1;
   const DEBOUNCE_MS = 120;
   const TITLE = "Puppet Size";
   const DESCRIPTION = "Adjust the Puppet's size through synchronized appearance height, independently of their normal height.";
@@ -162,9 +169,16 @@
   function readMiniSource(api) {
     let source = null;
     try {
-      const record = typeof api.getControlState === "function" ? api.getControlState() : null;
-      if (record && record.status !== "failed" && hasStateFields(record.payload)) source = record.payload;
+      const peer = api && api.peer;
+      const metadata = peer && isPlainObject(peer.metadata) ? peer.metadata.puppetSize : null;
+      if (hasStateFields(metadata)) source = metadata;
     } catch (_) { source = null; }
+    if (!source) {
+      try {
+        const record = typeof api.getControlState === "function" ? api.getControlState() : null;
+        if (record && record.status !== "failed" && hasStateFields(record.payload)) source = record.payload;
+      } catch (_) { source = null; }
+    }
     if (!source) {
       try {
         const saved = typeof api.get === "function" ? api.get("state", null) : null;
@@ -218,12 +232,24 @@
       controls: [
         {
           type: "range",
-          key: "adjustmentCm",
           label: "Size adjustment",
-          min: MIN_CM,
-          max: MAX_CM,
-          step: STEP_CM,
-          format: value => SHARED.formatAdjustment(value)
+          min: MIN_INDEX,
+          max: MAX_INDEX,
+          step: 1,
+          get(state) {
+            const index = SHARED.adjustmentToStepIndex(SHARED.sanitise(state).adjustmentCm);
+            return index === null ? SHARED.adjustmentToStepIndex(0) : index;
+          },
+          set(state, value) {
+            const index = SHARED.snapStepIndex(Number(value));
+            const cm = index === null ? null : SHARED.stepIndexToAdjustment(index);
+            return SHARED.withAdjustment(state, cm);
+          },
+          format(index) {
+            const snapped = SHARED.snapStepIndex(Number(index));
+            const cm = snapped === null ? 0 : SHARED.stepIndexToAdjustment(snapped);
+            return SHARED.formatAdjustment(cm);
+          }
         },
         { type: "toggle", key: "lockEnabled", label: "Lock Them at That Height" },
         {
@@ -231,7 +257,10 @@
           label: "Reset to 0 cm",
           variant: "ghost",
           onClick(api) {
-            api.apply({ adjustmentCm: 0, lockEnabled: false });
+            const defaults = SHARED.defaults();
+            try { api.set("state", SHARED.clone(defaults)); } catch (_) {}
+            try { api.publish(SHARED.clone(defaults)); } catch (_) {}
+            api.send(COMMAND_CLEAR, {});
           }
         }
       ]
@@ -358,7 +387,7 @@
       const effectiveTile = UI.make("div", "ps-height ps-height--effective");
       const effectiveLabel = UI.make("span", "ps-height-label", "Effective Height");
       try {
-        effectiveLabel.title = "Effective height preview or applied/rendered BC height (native scale: 0.01 ratio = 2 cm).";
+        effectiveLabel.title = "Effective height scales proportionally with BC HeightRatio from the native baseline; derived centimetres are approximate.";
       } catch (_) {}
       const effectiveValue = UI.make("strong", "ps-height-value", "Waiting for Puppet…");
       setAttr(effectiveValue, "data-pc-size-effective", "");
@@ -386,10 +415,13 @@
       const sliderInput = UI.make("input", "pc-range ve-range ps-range");
       if (sliderInput) {
         sliderInput.type = "range";
-        sliderInput.min = String(MIN_CM);
-        sliderInput.max = String(MAX_CM);
-        sliderInput.step = String(STEP_CM);
-        sliderInput.value = String(state.adjustmentCm);
+        // Integer step index 0..23 is the canonical DOM slider value. Displayed
+        // and transmitted values are derived exactly as -150 + index * 10.
+        sliderInput.min = String(MIN_INDEX);
+        sliderInput.max = String(MAX_INDEX);
+        sliderInput.step = "1";
+        const initialIndex = SHARED.adjustmentToStepIndex(state.adjustmentCm);
+        sliderInput.value = String(initialIndex === null ? SHARED.adjustmentToStepIndex(0) : initialIndex);
         setAttr(sliderInput, "data-pc-size-slider", "");
         setAttr(sliderInput, "aria-label", "Puppet Size adjustment");
         setAttr(sliderInput, "aria-valuetext", SHARED.formatAdjustment(state.adjustmentCm));
@@ -509,22 +541,27 @@
         return currentAvailability().unavailable === true;
       }
 
-      function snapValue(raw) {
+      function snapIndex(raw) {
         const numeric = Number(raw);
         if (!Number.isFinite(numeric)) return null;
-        const clamped = Math.max(MIN_CM, Math.min(MAX_CM, numeric));
-        const snapped = MIN_CM + Math.round((clamped - MIN_CM) / STEP_CM) * STEP_CM;
-        return Math.max(MIN_CM, Math.min(MAX_CM, snapped));
+        return SHARED.snapStepIndex(numeric);
+      }
+
+      function stateIndex(value) {
+        const index = SHARED.adjustmentToStepIndex(SHARED.sanitise(value).adjustmentCm);
+        return index === null ? SHARED.adjustmentToStepIndex(0) : index;
       }
 
       function sliderNextState(value, baseState) {
-        const snapped = snapValue(value);
-        if (snapped === null) return null;
+        const index = snapIndex(value);
+        if (index === null) return null;
+        const adjustmentCm = SHARED.stepIndexToAdjustment(index);
+        if (adjustmentCm === null) return null;
         const current = SHARED.sanitise(baseState || state);
-        // Slider movement never enables or disables the lock. Keep the
-        // existing lock flag, including zero locked or nonzero unlocked.
+        // Slider movement never enables or disables the lock. Selection applies
+        // immediately at any lock state; the lock enforces it against changes.
         return SHARED.normalise({
-          adjustmentCm: snapped,
+          adjustmentCm,
           lockEnabled: current.lockEnabled === true
         });
       }
@@ -607,18 +644,16 @@
         setText(nativeValue, nativeText);
 
         const locked = state.lockEnabled === true;
+        const forceFullHeight = snapshot.forceFullHeight === true;
         const baseRatio = Number.isFinite(snapshot.baseRatio)
           ? snapshot.baseRatio
-          : (snapshot.forceFullHeight === true ? 1 : snapshot.nativeHeightRatio);
-        // The selected adjustment's clamped preview from the current native
-        // baseline. It is used while unlocked, while a change is pending, and
-        // to detect when the observed applied render differs.
+          : (forceFullHeight ? 1 : snapshot.nativeHeightRatio);
         const preview = SHARED.computeSize(
-          { adjustmentCm: state.adjustmentCm, lockEnabled: true },
+          { adjustmentCm: state.adjustmentCm, lockEnabled: locked },
           {
             ratio: snapshot.nativeHeightRatio,
             cm: snapshot.nativeHeightCm,
-            forceFullHeight: snapshot.forceFullHeight,
+            forceFullHeight,
             baseRatio
           }
         );
@@ -628,63 +663,69 @@
           snapshot.applicationStatus === "pending";
         const settled = matchesSnapshot && !pendingRequest && !debounceHandle &&
           !dragState && !snapshotPending;
-        const knownHeight = snapshot.nativeHeightCm != null || snapshot.forceFullHeight === true;
-        const ratioHeight = ratio => knownHeight ? SHARED.heightFromRatio(ratio) : null;
+        // Proportional BC scale: unknown native height shows scale only.
+        const ratioHeight = ratio => SHARED.effectiveHeightCm({
+          ratio,
+          nativeCm: snapshot.nativeHeightCm,
+          forceFullHeight,
+          baseRatio
+        });
         const ratioScale = ratio => baseRatio > 0 ? ratio / baseRatio : 1;
 
         let displayRatio = preview.effectiveRatio;
         let displayAdj = preview.effectiveAdjustmentCm;
         let displayHeight = preview.effectiveHeightCm;
         let displayScale = preview.effectiveScale;
-        let caption = locked ? "Applying preview" : "Preview (unlocked)";
-        let hint = locked
-          ? "Preview of the requested height while the change is being applied."
-          : "Preview only — lock at this height to apply it; native height is still rendered.";
+        let caption = locked ? "Applying · Locked" : "Applying";
+        let hint = "Requested height while the selected Puppet Size appearance is being applied.";
         let limitMode = preview.clamped ? (preview.clampedAtMax ? "max" : "min") : null;
+        const appliedOk = settled && snapshot.applied === true &&
+          Number.isFinite(snapshot.appliedRatio);
 
-        if (locked && settled) {
-          if (snapshot.applied === true && Number.isFinite(snapshot.appliedRatio)) {
-            // Use the ratio observed on the character, not the optimistic
-            // preview, so the tile reflects what BC actually renders.
-            displayRatio = snapshot.appliedRatio;
-            displayHeight = ratioHeight(displayRatio);
-            displayScale = ratioScale(displayRatio);
-            displayAdj = Number.isFinite(snapshot.appliedAdjustmentCm)
-              ? snapshot.appliedAdjustmentCm
-              : Math.round((displayRatio - baseRatio) / SHARED.RATIO_PER_CM);
-            caption = "Applied";
-            hint = "Current rendered BC height from the applied height ratio (native scale: 0.01 ratio = 2 cm).";
-            if (Math.abs(displayRatio - preview.targetRatio) > 0.000001) {
-              limitMode = "differs";
-            } else {
-              limitMode = preview.clamped ? (preview.clampedAtMax ? "max" : "min") : null;
-            }
-          } else if (snapshot.applied !== true) {
-            // Locked but not applied: BC still renders the native baseline.
-            displayRatio = baseRatio;
-            displayHeight = ratioHeight(baseRatio);
-            displayScale = ratioScale(baseRatio);
-            displayAdj = 0;
-            caption = "Not applied";
-            hint = "Selected height is not applied; showing the current rendered height.";
-            limitMode = null;
+        if (appliedOk) {
+          // Use the ratio observed on the character, not the optimistic preview,
+          // so the tile reflects what BC actually renders.
+          displayRatio = snapshot.appliedRatio;
+          displayHeight = ratioHeight(displayRatio);
+          displayScale = ratioScale(displayRatio);
+          displayAdj = Number.isFinite(snapshot.appliedAdjustmentCm)
+            ? snapshot.appliedAdjustmentCm
+            : Math.round((displayRatio - baseRatio) / SHARED.RATIO_PER_CM);
+          caption = locked ? "Applied · Locked" : "Applied";
+          hint = "Current rendered BC height from the applied HeightRatio, scaled proportionally from the native baseline.";
+          if (Math.abs(displayRatio - preview.targetRatio) > 0.000001) {
+            limitMode = "differs";
+          } else {
+            limitMode = preview.clamped ? (preview.clampedAtMax ? "max" : "min") : null;
           }
+        } else if (settled) {
+          // Not applied (for example externally removed while unlocked): BC
+          // renders the native baseline.
+          displayRatio = baseRatio;
+          displayHeight = ratioHeight(baseRatio);
+          displayScale = ratioScale(baseRatio);
+          displayAdj = 0;
+          caption = locked ? "Not applied · Locked" : "Not applied";
+          hint = "Selected height is not applied; showing the current rendered height.";
+          limitMode = null;
         }
 
         if (effectiveTile) {
           effectiveTile.className = "ps-height ps-height--effective" +
-            (locked ? " ps-height--active" : "");
+            ((appliedOk || locked) ? " ps-height--active" : "");
         }
         setText(effectiveState, caption);
         setEffectiveHint(hint);
 
         if (displayHeight != null) {
-          setText(effectiveValue, SHARED.formatHeight(displayHeight));
+          setText(effectiveValue, SHARED.formatEffectiveHeight
+            ? SHARED.formatEffectiveHeight(displayHeight)
+            : "≈ " + SHARED.formatHeight(displayHeight));
         } else {
-          setText(effectiveValue, SHARED.formatScale(displayScale) + " of normal visual size");
+          setText(effectiveValue, SHARED.formatScale(displayScale) + " of native visual size");
         }
 
-        setHidden(baselineNote, snapshot.forceFullHeight !== true);
+        setHidden(baselineNote, forceFullHeight !== true);
 
         if (limitMode) {
           const requested = SHARED.formatAdjustment(state.adjustmentCm);
@@ -707,19 +748,15 @@
         const locked = state.lockEnabled === true;
         setText(valueEl, SHARED.formatAdjustment(state.adjustmentCm));
         if (sliderInput) {
-          const expected = String(state.adjustmentCm);
+          const expected = String(stateIndex(state));
           if (String(sliderInput.value) !== expected) sliderInput.value = expected;
+          setAttr(sliderInput, "aria-valuenow", expected);
           setAttr(sliderInput, "aria-valuetext", SHARED.formatAdjustment(state.adjustmentCm));
         }
         if (lockToggle && lockToggle.input) {
           lockToggle.input.checked = locked;
         }
         setAttr(root, "data-locked", locked ? "true" : "false");
-        if (effectiveTile) {
-          // Keep the active left accent in sync with the real lock state.
-          const base = "ps-height ps-height--effective" + (locked ? " ps-height--active" : "");
-          if (effectiveTile.className !== base) effectiveTile.className = base;
-        }
       }
 
       function syncUI() {
@@ -741,7 +778,7 @@
         if (!rect || !(Number(rect.width) > 0)) return null;
         const left = Number(rect.left) || 0;
         const ratio = Math.max(0, Math.min(1, (event.clientX - left) / Number(rect.width)));
-        return snapValue(MIN_CM + ratio * (MAX_CM - MIN_CM));
+        return snapIndex(ratio * MAX_INDEX);
       }
 
       function pointerMatches(event) {
@@ -785,13 +822,14 @@
       }
 
       function finishDrag(flush) {
+        const value = sliderInput ? sliderInput.value : stateIndex(state);
         if (!dragState) {
-          if (flush) flushSliderCommit(sliderInput ? sliderInput.value : state.adjustmentCm);
+          if (flush) flushSliderCommit(value);
           return;
         }
         releasePointerCapture();
         clearDragState();
-        if (flush) flushSliderCommit(sliderInput ? sliderInput.value : state.adjustmentCm);
+        if (flush) flushSliderCommit(value);
       }
 
       function cancelDrag() {
@@ -810,7 +848,7 @@
           return true;
         }
         if (sliderInput && sliderInput.value !== "") {
-          const fromInput = snapValue(sliderInput.value);
+          const fromInput = snapIndex(sliderInput.value);
           if (fromInput !== null) {
             handleSliderInput(fromInput);
             return true;
@@ -866,15 +904,15 @@
         const key = event.key;
         if (!KEYBOARD_KEYS.has(key)) return;
         if (typeof event.preventDefault === "function") event.preventDefault();
-        const current = snapValue(sliderInput.value);
-        const base = current === null ? state.adjustmentCm : current;
+        const current = snapIndex(sliderInput.value);
+        const base = current === null ? stateIndex(state) : current;
         let next = null;
-        if (key === "ArrowLeft" || key === "ArrowDown") next = snapValue(base - STEP_CM);
-        else if (key === "ArrowRight" || key === "ArrowUp") next = snapValue(base + STEP_CM);
-        else if (key === "PageDown") next = snapValue(base - STEP_CM * 5);
-        else if (key === "PageUp") next = snapValue(base + STEP_CM * 5);
-        else if (key === "Home") next = snapValue(MIN_CM);
-        else if (key === "End") next = snapValue(MAX_CM);
+        if (key === "ArrowLeft" || key === "ArrowDown") next = SHARED.snapStepIndex(base - 1);
+        else if (key === "ArrowRight" || key === "ArrowUp") next = SHARED.snapStepIndex(base + 1);
+        else if (key === "PageDown") next = SHARED.snapStepIndex(base - 5);
+        else if (key === "PageUp") next = SHARED.snapStepIndex(base + 5);
+        else if (key === "Home") next = MIN_INDEX;
+        else if (key === "End") next = MAX_INDEX;
         if (next === null) return;
         if (String(sliderInput.value) !== String(next)) sliderInput.value = String(next);
         handleSliderInput(next);
@@ -1022,10 +1060,9 @@
 
       function ensureSnapshot() {
         if (destroyed || !selectedId || !selectedBonded) return;
-        if (snapshot && !isUnavailable()) return;
-        // One get per selection/connection/open, including when the presence
-        // snapshot reports assets unavailable: this is the only way a late
-        // registration can become visible. getRequestedFor prevents tight retries.
+        // One authoritative get per selection/connection/open so reopened
+        // panels and stale presence snapshots always refresh from the Puppet.
+        // getRequestedFor prevents duplicate reads for the same transition.
         const transitionKey = String(selectedId) + "|bonded";
         if (getRequestedFor === transitionKey) return;
         getRequestedFor = transitionKey;
@@ -1136,7 +1173,7 @@
           return;
         }
         const command = message.command;
-        if (command !== COMMAND_SET && command !== "puppetSize.clear") return;
+        if (command !== COMMAND_SET && command !== COMMAND_CLEAR) return;
         if (!pendingRequest) return;
         if (pendingRequest.peerId !== fromId) return;
         if (pendingRequest.command && command !== pendingRequest.command) return;
@@ -1234,8 +1271,9 @@
         const next = sliderNextState(value);
         if (!next) { syncUI(); return; }
         if (currentStateKey(next) === currentStateKey(state)) {
-          if (sliderInput && String(sliderInput.value) !== String(state.adjustmentCm)) {
-            sliderInput.value = String(state.adjustmentCm);
+          const expectedIndex = String(stateIndex(state));
+          if (sliderInput && String(sliderInput.value) !== expectedIndex) {
+            sliderInput.value = expectedIndex;
           }
           return;
         }
@@ -1322,14 +1360,60 @@
         commitImmediate(next);
       }
 
+      function sendClear() {
+        if (destroyed) return false;
+        const p = typeof ctx.getSelectedParticipant === "function" ? ctx.getSelectedParticipant() : null;
+        if (!p || p.bonded !== true) {
+          refreshStatusForConnection();
+          return false;
+        }
+        const payload = SHARED.defaults();
+        const peerId = String(p.id);
+        const key = currentStateKey(payload);
+        if (pendingRequest && pendingRequest.peerId === peerId &&
+            pendingRequest.command === COMMAND_CLEAR && pendingRequest.sentKey === key) {
+          return true;
+        }
+        try {
+          const requestId = typeof ctx.sendCommand === "function"
+            ? ctx.sendCommand(COMMAND_CLEAR, {}, p.id)
+            : null;
+          pendingRequest = {
+            requestId: requestId == null ? null : String(requestId),
+            peerId,
+            sentKey: key,
+            payload: SHARED.clone(payload),
+            command: COMMAND_CLEAR
+          };
+          setStatus(applyingStatusText(), "pending");
+          return true;
+        } catch (error) {
+          pendingRequest = null;
+          confirmedPeerId = null;
+          confirmedStateKey = null;
+          setStatus("Could not reset Puppet Size: " +
+            (error && error.message ? error.message : String(error)), "error");
+          return false;
+        }
+      }
+
       function resetSize() {
         if (destroyed) return;
         // Reset is a safe cleanup path even when assets/APIs are unavailable:
-        // it sends defaults so the Puppet can remove a recognized PC item and
-        // turn the lock off.
+        // the explicit clear command removes a recognized PC item and turns
+        // the lock off, distinct from selecting the real 0 cm asset.
         cancelDrag();
         clearDebounce();
-        commitImmediate(SHARED.defaults(), { force: true });
+        state = SHARED.defaults();
+        syncUI();
+        saveLocal();
+        if (!selectedId || !selectedBonded) {
+          refreshStatusForConnection();
+          return;
+        }
+        setStatus(applyingStatusText(), "pending");
+        if (!sendClear()) refreshStatusForConnection();
+        else paintDisabled();
       }
 
       // ---- Loading, subscriptions and lifecycle ----------------------------
@@ -1485,7 +1569,9 @@
       return () => {
         if (destroyed) return;
         if (dragState) finishDrag(true);
-        else if (debounceHandle) flushSliderCommit(sliderInput ? sliderInput.value : state.adjustmentCm);
+        else if (debounceHandle) {
+          flushSliderCommit(sliderInput ? sliderInput.value : stateIndex(state));
+        }
         clearDebounce();
         cancelDrag();
         try { saveLocal(); } catch (_) {}

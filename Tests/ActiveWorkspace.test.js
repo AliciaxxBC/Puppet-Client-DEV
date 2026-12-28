@@ -208,14 +208,15 @@ test("Active model predicates cover Type, Words, Text Overlay, Watermark, Orgasm
   assert.equal(isActive("puppet-size", snap({ adjustmentCm: -40, lockEnabled: true })), true);
   assert.equal(isActive("puppet-size", snap({ adjustmentCm: 0, lockEnabled: true })), true,
     "the size lock alone is active");
-  assert.equal(isActive("puppet-size", snap({ adjustmentCm: -40, lockEnabled: false })), false,
-    "unlocked remembered adjustment is not active");
+  assert.equal(isActive("puppet-size", snap({ adjustmentCm: -40, lockEnabled: false })), true,
+    "an unlocked applied adjustment is active");
+  assert.equal(isActive("puppet-size", snap({ adjustmentCm: 0, lockEnabled: false })), false);
   assert.equal(isActive("puppet-size", snap(null, {
     peer: peer({ puppetSize: { adjustmentCm: -40, lockEnabled: true, hookActive: true } })
   })), true, "live Puppet Size presence marks the row active");
   assert.equal(isActive("puppet-size", snap(null, {
     peer: peer({ puppetSize: { adjustmentCm: -40, lockEnabled: false, hookActive: false } })
-  })), false);
+  })), true, "a nonzero adjustment is active whether or not it is locked");
 });
 
 test("Active model ignores failed requested records and falls back to restored or live state", () => {
@@ -345,7 +346,7 @@ test("Action plans cover all seventeen controls plus Watermark with real command
     ["position-controller", snap({ lockEnabled: true, upperPose: "Yoked", lowerPose: "Kneel" }), "positionController.set", { lockEnabled: false }, "state", true, null],
     ["interface-control", snap({ blockLeaving: true, blockWardrobe: true, blockPlayerInteraction: true, blockSelf: true }), "interface-control.set", { blockLeaving: false, blockWardrobe: false, blockPlayerInteraction: false, blockSelf: false }, "state", true, null],
     ["perception", snap({ clothing: true, restraints: false }), "perception.set", { clothing: false, restraints: false }, "state", true, null],
-    ["puppet-size", snap({ adjustmentCm: -40, lockEnabled: true }), "puppetSize.set", null, "state", true, { adjustmentCm: 0, lockEnabled: false }]
+    ["puppet-size", snap({ adjustmentCm: -40, lockEnabled: true }), "puppetSize.clear", {}, "state", true, null]
   ];
   for (const [id, snapshot, command, payload, settingKey, publishes, exactPayload] of cases) {
     const plan = actions.planDisable(id, snapshot);
@@ -362,6 +363,9 @@ test("Action plans cover all seventeen controls plus Watermark with real command
       assert.equal(plan.publishState, undefined, id + " does not publish an unrelated state");
     }
   }
+  const puppetSizePlan = actions.planDisable("puppet-size", snap({ adjustmentCm: -40, lockEnabled: true }));
+  assert.deepEqual(clone(puppetSizePlan.publishState), { adjustmentCm: 0, lockEnabled: false },
+    "Active reset clears the lock and publishes the zero defaults");
 });
 
 test("Action plans preserve each feature's settings and remove only the active behaviour", () => {

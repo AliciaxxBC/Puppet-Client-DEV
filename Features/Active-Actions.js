@@ -443,8 +443,8 @@
         case "puppet-size": {
           const next = { adjustmentCm: 0, lockEnabled: false };
           return {
-            command: commandFor("puppet-size", "set"),
-            payload: clone(next),
+            command: commandFor("puppet-size", "clear"),
+            payload: {},
             settingKey: "state",
             settingValue: clone(next),
             publishState: clone(next)

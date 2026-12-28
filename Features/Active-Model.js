@@ -269,9 +269,12 @@
         }
         case "puppet-size": {
           const picked = pickConfig(ctx, PUPPET_SIZE_KEYS);
-          if (picked.present) return isObject(picked.value) && picked.value.lockEnabled === true;
+          if (picked.present) {
+            return isObject(picked.value) &&
+              (picked.value.lockEnabled === true || picked.value.adjustmentCm !== 0);
+          }
           const meta = metadataConfig(ctx, "puppetSize");
-          return isObject(meta) && meta.lockEnabled === true;
+          return isObject(meta) && (meta.lockEnabled === true || meta.adjustmentCm !== 0);
         }
         case "interface-control": {
           const payload = effectivePayload(ctx);

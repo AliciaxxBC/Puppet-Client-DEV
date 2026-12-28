@@ -1,34 +1,31 @@
 /* Puppet Client Puppet Size — Bondage Club custom height asset adapter.
  *
- * Puppet Size owns a dedicated hidden appearance group ("PuppetClient_Height")
- * with 24 Puppet Client height assets (-150..+80 cm in 10 cm steps, including
- * zero). The group and asset names are unique to Puppet Client and never touch
- * Echo's "额外身高_Luzi" group, inventory entries or registrations.
+ * Verified against current Bondage Club source (R136 alpha, commit 28690bd):
+ * - AssetGroupAdd(Family, GroupDef) defaults AllowCustomize to true; the
+ *   Change Clothes wardrobe filters g.IsAppearance() && g.AllowCustomize, so
+ *   the PuppetClient_Height group must explicitly allow customization.
+ * - AssetAdd(Group, AssetDef, ExtendedConfig, GroupDef) initializes Description
+ *   from the asset name and stores assets with Value:0 (free/available) while
+ *   Visible:false only suppresses drawing. BC's async AssetLoadDescription /
+ *   AssetBuildDescription later overwrites custom descriptions with
+ *   "MISSING ASSET DESCRIPTION"; a persistent post-hook restores the labels.
+ * - AssetLoadAll replaces live Asset/AssetGroup arrays; a persistent hook
+ *   re-registers the 24 assets after any reload. No polling or timers exist.
+ * - CharacterAppearanceSetHeightModifiers runs during CharacterLoadCanvas;
+ *   HeightRatio is a linear visual scale. One priority-1000 hook adds the
+ *   selected asset's delta once, for any character wearing a recognized asset.
+ *   The hook is installed without requiring Player or write/sync APIs so
+ *   passive receivers render remote Puppet Size items after login.
+ * - CharacterLoadCanvas(Player) runs for every local appearance change path
+ *   (CharacterRefresh, Change Clothes Cancel/Restore and direct redraws; BC's
+ *   CharacterAppearanceExit only calls CharacterAppearanceRestore then
+ *   CharacterLoadCanvas). A guarded post-hook adopts wardrobe selections while
+ *   unlocked, sends the missing ChatRoomCharacterItemUpdate, and re-asserts
+ *   the selected asset while Lock is enabled.
  *
- * Verified against current Bondage Club R135:
- * - AssetGroupAdd(Family, GroupDef) creates a group and AssetAdd(Group,
- *   AssetDef, ExtendedConfig, GroupDef) requires the fourth GroupDef argument
- *   for custom groups. AssetAdd clamps AssetDef.Zoom to 0.90..1.00, so the
- *   hidden definitions omit Zoom and carry no native height side effects.
- * - CharacterGetHeight still reads only the native Height group. Puppet Client
- *   applies its own authoritative delta ratio in one Mod SDK hook on
- *   CharacterAppearanceSetHeightModifiers (priority 1000), after BC/other hooks.
- *   The hook runs only for characters wearing a recognized PC height asset,
- *   reads their native baseline, adds the table delta after next(), clamps to
- *   the visual safety range and never writes appearance or sends messages.
- * - Bondage Club sends custom items as normal appearance bundles. Clients with
- *   Puppet Client recognize and render them; clients without it safely drop the
- *   unknown group item without corrupting other appearance entries.
- * - Asset registration happens once at module load (before login appearance
- *   validation). If BC assets are not ready yet, one temporary AssetLoadAll
- *   hook registers the group right after BC finishes loading, then removes
- *   itself. Registration is idempotent and fails closed.
- *
- * Applying a locked selection wears exactly one PC height asset (including the
- * zero asset for locked 0 cm) and sends one CharacterRefresh, one
- * ServerPlayerAppearanceSync and one ChatRoomCharacterItemUpdate. Unlocking or
- * resetting removes only Puppet Client's own group item. Repeated identical
- * state performs no writes, refreshes, syncs or hook installs.
+ * Selection always wears one of the 24 PC assets (including the real 0 cm
+ * asset). Lock only controls enforcement. Reset uses clear() and removes only
+ * the PC group item. Destroy/cleanup only removes hooks (no logout churn).
  */
 (() => {
   "use strict";
@@ -36,19 +33,15 @@
   const ROOT = typeof window !== "undefined" ? window : globalThis;
   const SHARED = ROOT.PuppetClientPuppetSizeShared || null;
   if (!SHARED ||
-      typeof SHARED.defaults !== "function" ||
-      typeof SHARED.sanitise !== "function" ||
+      typeof SHARED.defaults !== "function" || typeof SHARED.sanitise !== "function" ||
       typeof SHARED.heightAssetForAdjustment !== "function" ||
       typeof SHARED.adjustmentForHeightAsset !== "function" ||
       typeof SHARED.isOwnedHeightAsset !== "function" ||
       typeof SHARED.createAssetDefinitions !== "function" ||
       typeof SHARED.createGroupDefinition !== "function" ||
-      typeof SHARED.ASSET_FAMILY !== "string" ||
-      typeof SHARED.ASSET_GROUP !== "string" ||
-      !Array.isArray(SHARED.HEIGHT_ASSETS) ||
-      !Array.isArray(SHARED.ASSET_NAMES) ||
-      SHARED.HEIGHT_ASSETS.length !== 24 ||
-      SHARED.ASSET_NAMES.length !== 24 ||
+      typeof SHARED.ASSET_FAMILY !== "string" || typeof SHARED.ASSET_GROUP !== "string" ||
+      !Array.isArray(SHARED.HEIGHT_ASSETS) || !Array.isArray(SHARED.ASSET_NAMES) ||
+      SHARED.HEIGHT_ASSETS.length !== 24 || SHARED.ASSET_NAMES.length !== 24 ||
       !Number.isFinite(SHARED.RATIO_PER_CM) ||
       !Number.isFinite(SHARED.MIN_VISUAL_RATIO) ||
       !Number.isFinite(SHARED.MAX_VISUAL_RATIO)) {
@@ -58,13 +51,17 @@
 
   const FAMILY = SHARED.ASSET_FAMILY;
   const GROUP = SHARED.ASSET_GROUP;
+  const GROUP_DESCRIPTION = SHARED.GROUP_DESCRIPTION || "Puppet Size";
   const ASSET_NAMES = Object.freeze(SHARED.ASSET_NAMES.slice());
   const RATIO_PER_CM = SHARED.RATIO_PER_CM;
   const MIN_RATIO = SHARED.MIN_VISUAL_RATIO;
   const MAX_RATIO = SHARED.MAX_VISUAL_RATIO;
   const HOOK_NAME = "CharacterAppearanceSetHeightModifiers";
-  const HOOK_PRIORITY = 1000;
+  const REFRESH_HOOK_NAME = "CharacterLoadCanvas";
+  const PREVIEW_HOOK_NAME = "DrawAssetPreview";
   const ASSET_LOAD_HOOK_NAME = "AssetLoadAll";
+  const DESCRIPTION_HOOK_NAME = "AssetBuildDescription";
+  const HOOK_PRIORITY = 1000;
   const REGISTRATION_MODE = "puppet-client-assets";
 
   const REASON_NOT_READY = "Bondage Club assets are not ready.";
@@ -83,6 +80,8 @@
   let assetsReason = REASON_NOT_READY;
   let assetsMode = null;
   let assetLoadHookRemover = null;
+  let descriptionHookRemover = null;
+  let windowLoadListener = null;
   let ownedGroup = null;
 
   function finiteNumber(value, fallback) {
@@ -141,9 +140,6 @@
     catch (error) { return null; }
   }
 
-  // AssetLoadAll resets BC's live AssetGroup/Asset arrays but does not clear
-  // AssetGroupMap/AssetMap. Validate against the live arrays when present so a
-  // stale map entry can never be mistaken for a registered group or asset.
   function liveGroup(groupName) {
     const group = safeGroupGet(groupName);
     if (!group) return null;
@@ -151,9 +147,6 @@
     return group;
   }
 
-  // AssetLoadAll replaces the live group object, so checking the live group's
-  // own Asset array is both O(24) and rejects stale AssetMap entries whose
-  // Group still points at the old group object.
   function liveAsset(groupName, name, knownGroup) {
     const group = knownGroup === undefined ? liveGroup(groupName) : knownGroup;
     if (!group) return null;
@@ -185,12 +178,25 @@
     };
   }
 
-  function removeAssetLoadHook() {
-    const remover = assetLoadHookRemover;
-    assetLoadHookRemover = null;
-    if (typeof remover !== "function") return;
-    try { remover(); }
-    catch (error) { /* best effort */ }
+  // Restore human-readable labels and wardrobing flags after BC's async
+  // description builder or an AssetLoadAll refresh touches our live objects.
+  function decorateAssets() {
+    try {
+      const group = liveGroup(GROUP);
+      if (!group) return;
+      group.Description = GROUP_DESCRIPTION;
+      group.AllowCustomize = true;
+      group.AllowColorize = false;
+      for (const name of ASSET_NAMES) {
+        const asset = liveAsset(GROUP, name, group);
+        if (!asset) continue;
+        const cm = SHARED.adjustmentForHeightAsset(name);
+        const description = SHARED.assetDescriptionForCm
+          ? SHARED.assetDescriptionForCm(cm)
+          : (cm === null ? name : (cm > 0 ? "+" + cm : String(cm)) + " cm");
+        asset.Description = description;
+      }
+    } catch (error) { /* decoration must never break BC */ }
   }
 
   function installAssetLoadHook(api) {
@@ -204,8 +210,8 @@
           result = typeof next === "function" ? next(args) : undefined;
         } finally {
           try { ensureAssets(api, { installHook: false }); }
-          catch (error) { /* ensureAssets never throws for registration */ }
-          removeAssetLoadHook();
+          catch (error) { /* ensureAssets fails closed */ }
+          try { decorateAssets(); } catch (error) { /* best effort */ }
         }
         return result;
       });
@@ -213,31 +219,72 @@
         assetLoadHookRemover = remover;
         return true;
       }
-    } catch (error) {
-      return false;
-    }
+    } catch (error) { /* fall through */ }
     return false;
   }
 
-  // Register once, idempotently, after BC's built-in catalog exists. Never
-  // throws: capability failures are reported through assetsAvailable/reason.
+  function installDescriptionHook(api) {
+    if (typeof descriptionHookRemover === "function") return true;
+    if (!api || typeof api.hookFunction !== "function") return false;
+    if (typeof ROOT[DESCRIPTION_HOOK_NAME] !== "function") return false;
+    try {
+      const remover = api.hookFunction(DESCRIPTION_HOOK_NAME, HOOK_PRIORITY, function descriptionHook(args, next) {
+        let result;
+        try {
+          result = typeof next === "function" ? next(args) : undefined;
+        } finally {
+          try { decorateAssets(); } catch (error) { /* best effort */ }
+        }
+        return result;
+      });
+      if (typeof remover === "function") {
+        descriptionHookRemover = remover;
+        return true;
+      }
+    } catch (error) { /* fall through */ }
+    return false;
+  }
+
+  function installWindowLoadRecovery(api) {
+    if (windowLoadListener) return;
+    if (typeof ROOT.addEventListener !== "function") return;
+    const onLoad = function onPuppetSizeWindowLoad() {
+      try { ROOT.removeEventListener?.("load", onLoad); } catch (error) { /* best effort */ }
+      windowLoadListener = null;
+      try { ensureAssets(api, { installHook: true }); }
+      catch (error) { /* fails closed */ }
+    };
+    try {
+      ROOT.addEventListener("load", onLoad, { once: true });
+      windowLoadListener = onLoad;
+    } catch (error) { /* ignore */ }
+  }
+
+  // Register idempotently after BC's catalog exists. Never throws: capability
+  // failures are reported through assetsAvailable/reason.
   function ensureAssets(modApi, options) {
     const settings = options && typeof options === "object" ? options : {};
     const installHook = settings.installHook !== false;
     const api = modApi && typeof modApi.hookFunction === "function" ? modApi : sdkModApi();
 
+    if (installHook) {
+      installAssetLoadHook(api);
+      installDescriptionHook(api);
+    }
+
     if (typeof ROOT.AssetGet !== "function") {
       assetsAvailable = false;
       assetsReason = REASON_API_UNAVAILABLE;
       assetsMode = null;
+      if (installHook) installWindowLoadRecovery(api);
       return currentCapability();
     }
 
     if (assetsAvailable) {
-      // Validate all 24 live assets, not just the first one: a partial live
-      // catalog must fail closed instead of reporting supported while other
-      // selections cannot be written or rendered.
-      if (allAssetsPresent()) return currentCapability();
+      if (allAssetsPresent()) {
+        decorateAssets();
+        return currentCapability();
+      }
       assetsAvailable = false;
       assetsMode = null;
     }
@@ -246,7 +293,6 @@
       assetsAvailable = false;
       assetsReason = REASON_NOT_READY;
       assetsMode = null;
-      if (installHook) installAssetLoadHook(api);
       return currentCapability();
     }
 
@@ -254,7 +300,7 @@
       assetsAvailable = true;
       assetsReason = null;
       assetsMode = REGISTRATION_MODE;
-      removeAssetLoadHook();
+      decorateAssets();
       return currentCapability();
     }
 
@@ -262,7 +308,6 @@
       assetsAvailable = false;
       assetsReason = REASON_REGISTRATION_API;
       assetsMode = null;
-      removeAssetLoadHook();
       return currentCapability();
     }
 
@@ -280,7 +325,6 @@
           assetsAvailable = false;
           assetsReason = REASON_CONFLICT;
           assetsMode = null;
-          removeAssetLoadHook();
           return currentCapability();
         }
       } else {
@@ -288,7 +332,6 @@
           assetsAvailable = false;
           assetsReason = REASON_INCOMPLETE;
           assetsMode = null;
-          removeAssetLoadHook();
           return currentCapability();
         }
         group = ROOT.AssetGroupAdd(FAMILY, groupDefinition);
@@ -316,12 +359,11 @@
       assetsAvailable = true;
       assetsReason = null;
       assetsMode = REGISTRATION_MODE;
-      removeAssetLoadHook();
+      decorateAssets();
     } catch (error) {
       assetsAvailable = false;
       assetsReason = REASON_REGISTRATION_FAILED;
       assetsMode = null;
-      removeAssetLoadHook();
     }
 
     return currentCapability();
@@ -331,12 +373,19 @@
     const settings = options && typeof options === "object" ? options : {};
     const injectedApi = settings.modApi && typeof settings.modApi.hookFunction === "function"
       ? settings.modApi : null;
+    const onPlayerAppearanceChange = typeof settings.onPlayerAppearanceChange === "function"
+      ? settings.onPlayerAppearanceChange : null;
 
     let destroyed = false;
-    let renderHookRemover = null;
+    let heightHookRemover = null;
+    let previewHookRemover = null;
+    let refreshHookRemover = null;
+    let selfRefreshDepth = 0;
     let ownedItemName = null;
     let localApplied = false;
     let lastSyncOk = false;
+    let observationInitialized = false;
+    let lastObservedName = null;
     let currentState = SHARED.defaults();
     let lastResult = makeResult();
 
@@ -446,6 +495,29 @@
       return ASSET_NAMES.includes(name);
     }
 
+    function readObserved(character) {
+      const raw = character ? readPCItem(character) : null;
+      const rawName = raw ? assetName(raw.Asset) : null;
+      const owned = rawName ? isOwnedAssetName(rawName) : false;
+      return {
+        raw,
+        rawName,
+        owned,
+        name: owned ? rawName : null,
+        adjustmentCm: owned ? SHARED.adjustmentForHeightAsset(rawName) : null,
+        unknown: !!(rawName && !owned)
+      };
+    }
+
+    function initObservation() {
+      if (observationInitialized) return;
+      try {
+        const observed = readObserved(playerCharacter());
+        lastObservedName = observed.owned ? observed.name : null;
+        observationInitialized = true;
+      } catch (error) { /* keep uninitialized until Player exists */ }
+    }
+
     function captureRecognizedItem(item) {
       if (!item || typeof item !== "object" || !item.Asset) return null;
       const name = assetName(item.Asset);
@@ -486,9 +558,7 @@
       }
       const current = readPCItem(character);
       const currentName = current ? assetName(current.Asset) : null;
-      if (currentName !== name && assetName(written && written.Asset) !== name) {
-        throw new Error(APPEARANCE_ERROR_MESSAGE);
-      }
+      if (currentName !== name) throw new Error(APPEARANCE_ERROR_MESSAGE);
       if (capture && capture.property !== undefined) {
         const target = current && current.Asset ? current : written;
         if (target) {
@@ -511,9 +581,20 @@
       if (readPCItem(character)) throw new Error(APPEARANCE_ERROR_MESSAGE);
     }
 
+    function quietRefresh(character) {
+      if (typeof ROOT.CharacterRefresh !== "function") return false;
+      selfRefreshDepth += 1;
+      try {
+        ROOT.CharacterRefresh(character, false, false);
+        return true;
+      } finally {
+        selfRefreshDepth -= 1;
+      }
+    }
+
     function refreshAndSync(character, sync) {
       if (typeof ROOT.CharacterRefresh !== "function") throw new Error(UNAVAILABLE_MESSAGE);
-      ROOT.CharacterRefresh(character, false, false);
+      quietRefresh(character);
       if (sync === false) return { refreshed: true, synchronised: false };
       if (typeof ROOT.ServerPlayerAppearanceSync !== "function" ||
           typeof ROOT.ChatRoomCharacterItemUpdate !== "function") {
@@ -550,9 +631,9 @@
       try {
         const character = args && args[0];
         if (!character || typeof character !== "object") return result;
-        const item = readPCItem(character);
-        if (!item) return result;
-        const name = assetName(item.Asset);
+        const raw = readPCItem(character);
+        if (!raw) return result;
+        const name = assetName(raw.Asset);
         const adjustmentCm = name ? SHARED.adjustmentForHeightAsset(name) : null;
         if (adjustmentCm === null || !Number.isFinite(adjustmentCm)) return result;
         const entry = SHARED.heightAssetForAdjustment(adjustmentCm);
@@ -567,37 +648,193 @@
       return result;
     }
 
-    function removeRenderHook() {
-      const remover = renderHookRemover;
-      renderHookRemover = null;
+    // Empty-path preview for our custom group: BC normally requests missing
+    // Preview/<Asset>.png files. Draw the labeled box without an image request.
+    function previewHook(args, next) {
+      try {
+        const asset = args && args[2];
+        if (asset && assetGroupName(asset) === GROUP && typeof ROOT.DrawPreviewBox === "function") {
+          const drawOptions = args[3] && typeof args[3] === "object" ? args[3] : {};
+          const description = drawOptions.Description != null
+            ? drawOptions.Description
+            : (typeof asset.Description === "string" && asset.Description
+              ? asset.Description
+              : (assetName(asset) || GROUP_DESCRIPTION));
+          ROOT.DrawPreviewBox(args[0], args[1], "", description, drawOptions);
+          return undefined;
+        }
+      } catch (error) { /* fall through to BC's default preview */ }
+      return typeof next === "function" ? next(args) : undefined;
+    }
+
+    function callExternalChange(change) {
+      if (!onPlayerAppearanceChange) return;
+      try { onPlayerAppearanceChange(change); }
+      catch (error) {
+        console.warn("[Puppet Client Puppet Size] External appearance reconciliation failed:", error);
+      }
+    }
+
+    function reassertLocked(player, desiredName) {
+      if (!desiredName) return;
+      const previousRaw = readPCItem(player);
+      const previousName = previousRaw ? assetName(previousRaw.Asset) : null;
+      const previousItem = captureRecognizedItem(previousRaw);
+      try {
+        // InventoryWear replaces the same-group item directly, so there is no
+        // remove/write failure window for a recognized external PC asset.
+        writeItem(player, desiredName, null);
+        refreshAndSync(player, true);
+        currentState = { adjustmentCm: currentState.adjustmentCm, lockEnabled: true };
+        ownedItemName = desiredName;
+        localApplied = true;
+        lastSyncOk = true;
+        lastObservedName = desiredName;
+        lastResult = makeResult({ applied: true, synchronised: true, refreshed: true, restored: false });
+      } catch (error) {
+        // Restore the externally worn recognized item without a refresh so the
+        // observer leaves lastObservedName unchanged and retries later.
+        try {
+          if (previousName && isOwnedAssetName(previousName)) {
+            writeItem(player, previousName, previousItem);
+          } else {
+            const current = readPCItem(player);
+            const currentName = current ? assetName(current.Asset) : null;
+            if (currentName && isOwnedAssetName(currentName)) removePCItem(player);
+          }
+        } catch (restoreError) { /* retry remains armed */ }
+        lastSyncOk = false;
+        lastResult = makeResult({ applied: false, synchronised: false, refreshed: false, restored: false });
+        throw error;
+      }
+    }
+
+    // Guarded post-CharacterLoadCanvas observer. Runs only for the local
+    // Player after BC's canvas load has completed (CharacterRefresh, Change
+    // Clothes Cancel/Restore and direct redraws) and not for controller-
+    // initiated refreshes. Handles wardrobe selection/removal and Lock
+    // enforcement.
+    function afterPlayerRefresh() {
+      if (destroyed) return;
+      if (selfRefreshDepth > 0) return;
+      const player = playerCharacter();
+      if (!player) return;
+      const observed = readObserved(player);
+      if (!observationInitialized) {
+        lastObservedName = observed.owned ? observed.name : null;
+        observationInitialized = true;
+        return;
+      }
+      // Never touch or interpret a foreign/unrecognized item in our group.
+      if (observed.unknown) return;
+      const nextObserved = observed.owned ? observed.name : null;
+      if (nextObserved === lastObservedName) return;
+      const desiredEntry = SHARED.heightAssetForAdjustment(currentState.adjustmentCm);
+      const desiredName = desiredEntry ? desiredEntry.assetName : null;
+
+      if (currentState.lockEnabled === true) {
+        if (nextObserved === desiredName) {
+          lastObservedName = nextObserved;
+          return;
+        }
+        try {
+          reassertLocked(player, desiredName);
+        } catch (error) {
+          // Keep lastObservedName unchanged so the next appearance redraw or
+          // CharacterRefresh retries enforcement instead of silently locking
+          // in the escape selection.
+        }
+        return;
+      }
+
+      const nextCm = nextObserved === null ? 0 : SHARED.adjustmentForHeightAsset(nextObserved);
+      if (nextCm === null || nextCm === undefined) return;
+      const nextState = SHARED.sanitise({ adjustmentCm: nextCm, lockEnabled: false });
+      if (nextState.adjustmentCm === currentState.adjustmentCm && nextObserved === lastObservedName) return;
+
+      currentState = nextState;
+      ownedItemName = nextObserved;
+      localApplied = nextObserved !== null;
+      lastSyncOk = true;
+      lastObservedName = nextObserved;
+      let synchronised = false;
+      try {
+        if (typeof ROOT.ChatRoomCharacterItemUpdate === "function") {
+          ROOT.ChatRoomCharacterItemUpdate(player, GROUP);
+          synchronised = true;
+        }
+      } catch (error) { /* best effort room update */ }
+      lastResult = makeResult({
+        applied: nextObserved !== null,
+        synchronised,
+        refreshed: false,
+        restored: false
+      });
+      callExternalChange({
+        state: { ...currentState },
+        external: true,
+        removed: nextObserved === null,
+        assetName: nextObserved,
+        synchronised
+      });
+    }
+
+    function refreshHook(args, next) {
+      const result = typeof next === "function" ? next(args) : undefined;
+      try {
+        if (selfRefreshDepth > 0) return result;
+        const character = args && args[0];
+        const player = playerCharacter();
+        if (player && character === player) afterPlayerRefresh();
+      } catch (error) { /* never break CharacterLoadCanvas */ }
+      return result;
+    }
+
+    function removeHook(remover, label) {
       if (typeof remover !== "function") return;
       try { remover(); }
       catch (error) {
-        console.warn("[Puppet Client Puppet Size] Height hook cleanup failed.", error);
+        console.warn("[Puppet Client Puppet Size] " + label + " cleanup failed.", error);
       }
+    }
+
+    function removeRenderHook() {
+      removeHook(heightHookRemover, "Height hook");
+      heightHookRemover = null;
+      removeHook(previewHookRemover, "Preview hook");
+      previewHookRemover = null;
+    }
+
+    function removeRefreshHook() {
+      removeHook(refreshHookRemover, "Canvas observer");
+      refreshHookRemover = null;
     }
 
     function ensureRenderHook() {
-      if (typeof renderHookRemover === "function") return true;
       const api = modApi();
-      if (!api || !hasHeightFunction()) return false;
-      try {
-        const remover = api.hookFunction(HOOK_NAME, HOOK_PRIORITY, sizeHook);
-        if (typeof remover === "function") {
-          renderHookRemover = remover;
-          return true;
-        }
-      } catch (error) {
-        return false;
+      if (!api) return false;
+      if (typeof heightHookRemover !== "function") {
+        if (!hasHeightFunction()) return false;
+        try {
+          const remover = api.hookFunction(HOOK_NAME, HOOK_PRIORITY, sizeHook);
+          if (typeof remover === "function") heightHookRemover = remover;
+        } catch (error) { /* fail below */ }
       }
-      return false;
-    }
-
-    function restoreTracking(previous) {
-      currentState = previous.state;
-      ownedItemName = previous.ownedItemName;
-      localApplied = previous.localApplied;
-      lastSyncOk = previous.lastSyncOk;
+      if (typeof previewHookRemover !== "function" &&
+          typeof ROOT.DrawAssetPreview === "function" &&
+          typeof ROOT.DrawPreviewBox === "function") {
+        try {
+          const remover = api.hookFunction(PREVIEW_HOOK_NAME, HOOK_PRIORITY, previewHook);
+          if (typeof remover === "function") previewHookRemover = remover;
+        } catch (error) { /* optional */ }
+      }
+      if (typeof refreshHookRemover !== "function" && typeof ROOT.CharacterLoadCanvas === "function") {
+        try {
+          const remover = api.hookFunction(REFRESH_HOOK_NAME, HOOK_PRIORITY, refreshHook);
+          if (typeof remover === "function") refreshHookRemover = remover;
+        } catch (error) { /* optional */ }
+      }
+      return typeof heightHookRemover === "function";
     }
 
     function snapshotTracking() {
@@ -605,8 +842,21 @@
         state: currentState,
         ownedItemName,
         localApplied,
-        lastSyncOk
+        lastSyncOk,
+        lastObservedName,
+        observationInitialized,
+        lastResult
       };
+    }
+
+    function restoreTracking(previous) {
+      currentState = previous.state;
+      ownedItemName = previous.ownedItemName;
+      localApplied = previous.localApplied;
+      lastSyncOk = previous.lastSyncOk;
+      lastObservedName = previous.lastObservedName;
+      observationInitialized = previous.observationInitialized;
+      lastResult = previous.lastResult;
     }
 
     function rollbackAppearance(player, previousItem, previous, hadChanged) {
@@ -620,13 +870,8 @@
           const name = raw ? assetName(raw.Asset) : null;
           if (name && isOwnedAssetName(name)) removePCItem(player);
         }
-        if (player && typeof ROOT.CharacterRefresh === "function") {
-          ROOT.CharacterRefresh(player, false, false);
-        }
+        if (player && typeof ROOT.CharacterRefresh === "function") quietRefresh(player);
       } catch (rollbackError) {
-        // If BC's refresh or write is the failing API, restore the ratio that
-        // matches the previous recognized appearance item (never native when
-        // a previous Puppet Size item was restored).
         try {
           if (player) {
             const raw = readPCItem(player);
@@ -646,134 +891,22 @@
       bestEffortSync(player);
     }
 
-    function cleanupWithoutAssets(desired) {
-      removeRenderHook();
-      let removed = false;
-      let refreshed = false;
-      try {
-        const player = playerCharacter();
-        const raw = player ? readPCItem(player) : null;
-        const name = raw ? assetName(raw.Asset) : null;
-        if (player && name && isOwnedAssetName(name)) {
-          removePCItem(player);
-          removed = true;
-          if (typeof ROOT.CharacterRefresh === "function") {
-            ROOT.CharacterRefresh(player, false, false);
-            refreshed = true;
-          }
-          bestEffortSync(player);
-        }
-      } catch (error) {
-        // Best-effort cleanup only; never disturb an unknown item.
-      }
-      currentState = desired;
-      resetTracking();
-      lastResult = makeResult({
-        applied: false,
-        synchronised: false,
-        refreshed,
-        restored: removed,
-        assetsAvailable: false,
-        assetsReason: assetsReason || REASON_NOT_READY,
-        assetsMode: null
-      });
-      return lastResult;
-    }
-
-    function cleanupWithoutRuntime(desired) {
-      removeRenderHook();
-      let removed = false;
-      let refreshed = false;
-      try {
-        const player = playerCharacter();
-        const raw = player ? readPCItem(player) : null;
-        const name = raw ? assetName(raw.Asset) : null;
-        if (player && name && isOwnedAssetName(name) &&
-            (typeof ROOT.InventoryRemove === "function" ||
-              typeof ROOT.CharacterAppearanceSetItem === "function")) {
-          removePCItem(player);
-          removed = true;
-          if (typeof ROOT.CharacterRefresh === "function") {
-            try { ROOT.CharacterRefresh(player, false, false); refreshed = true; }
-            catch (error) { /* best effort */ }
-          }
-          bestEffortSync(player);
-        }
-      } catch (error) { /* best effort */ }
-      currentState = desired;
-      resetTracking();
-      lastResult = makeResult({
-        applied: false,
-        synchronised: false,
-        refreshed,
-        restored: removed
-      });
-      return lastResult;
-    }
-
     function applyInternal(state) {
       if (destroyed) return makeResult();
       const desired = SHARED.sanitise(state);
-      const wantLocked = desired.lockEnabled === true;
       const previous = snapshotTracking();
       const capability = ensureAssets(modApi(), { installHook: false });
-
       if (!capability.available) {
-        if (wantLocked) {
-          throw new Error(ASSETS_UNAVAILABLE_MESSAGE + " (" +
-            (capability.reason || REASON_NOT_READY) + ")");
-        }
-        return cleanupWithoutAssets(desired);
+        throw new Error(ASSETS_UNAVAILABLE_MESSAGE + " (" +
+          (capability.reason || REASON_NOT_READY) + ")");
       }
-
-      const api = modApi();
       const player = playerCharacter();
-      const runtimeOk = !!(api && hasHeightFunction() && hasSyncFunctions() &&
-        hasAppearanceWriteApis() && hasAppearanceRemoveApis() && player);
-      if (!runtimeOk) {
-        if (wantLocked) throw new Error(UNAVAILABLE_MESSAGE);
-        return cleanupWithoutRuntime(desired);
-      }
+      if (!runtimeSupported(player)) throw new Error(UNAVAILABLE_MESSAGE);
+      if (!ensureRenderHook()) throw new Error(UNAVAILABLE_MESSAGE);
 
       const currentRaw = readPCItem(player);
       const currentName = currentRaw ? assetName(currentRaw.Asset) : null;
-
-      // Unknown items in our namespaced group are never overwritten or removed.
-      if (currentName && !isOwnedAssetName(currentName)) {
-        if (wantLocked) throw new Error(CONFLICT_MESSAGE);
-        currentState = desired;
-        resetTracking();
-        lastResult = makeResult({ applied: false, synchronised: false, refreshed: false, restored: false });
-        return lastResult;
-      }
-
-      if (!ensureRenderHook()) {
-        if (wantLocked) throw new Error(UNAVAILABLE_MESSAGE);
-        // Unlocked cleanup can still proceed without a render hook; snapshot
-        // reports supported:false while hookActive is false.
-      }
-
-      if (!wantLocked) {
-        if (!currentName) {
-          currentState = desired;
-          resetTracking();
-          lastResult = makeResult({ applied: false, synchronised: false, refreshed: false, restored: false });
-          return lastResult;
-        }
-
-        const previousItem = captureRecognizedItem(currentRaw);
-        try {
-          removePCItem(player);
-          currentState = desired;
-          resetTracking();
-          refreshAndSync(player, true);
-          lastResult = makeResult({ applied: false, synchronised: true, refreshed: true, restored: true });
-          return lastResult;
-        } catch (error) {
-          rollbackAppearance(player, previousItem, previous, true);
-          throw new Error(APPEARANCE_ERROR_MESSAGE);
-        }
-      }
+      if (currentName && !isOwnedAssetName(currentName)) throw new Error(CONFLICT_MESSAGE);
 
       const entry = SHARED.heightAssetForAdjustment(desired.adjustmentCm);
       if (!entry || typeof entry.assetName !== "string") {
@@ -785,47 +918,34 @@
         throw new Error(ASSETS_UNAVAILABLE_MESSAGE + " (" + (assetsReason || REASON_NOT_READY) + ")");
       }
 
-      // Identical locked state: no write, refresh, sync or hook churn.
-      if (localApplied && ownedItemName === wantedName && currentName === wantedName) {
+      observationInitialized = true;
+      // Matching worn asset: adopt/toggle lock without any write, refresh or
+      // network update (selection and lock are independent).
+      if (currentName === wantedName) {
         currentState = desired;
+        ownedItemName = wantedName;
+        localApplied = true;
         lastSyncOk = true;
-        lastResult = makeResult({ applied: true, synchronised: true, refreshed: false, restored: false });
-        return lastResult;
-      }
-
-      // A matching recognized item already on the Player (not written by this
-      // controller instance): adopt it, refresh locally, no network sync needed
-      // because the appearance already matches what the server has.
-      if (!localApplied && currentName === wantedName) {
-        try {
-          currentState = desired;
-          ownedItemName = wantedName;
-          localApplied = true;
-          lastSyncOk = true;
-          ROOT.CharacterRefresh(player, false, false);
-          lastResult = makeResult({ applied: true, synchronised: true, refreshed: true, restored: false });
-          return lastResult;
-        } catch (error) {
-          restoreTracking(previous);
-          try {
-            if (typeof ROOT.CharacterRefresh === "function") ROOT.CharacterRefresh(player, false, false);
-          } catch (refreshError) {
-            try { player.HeightRatio = round6(nativeBaseRatio(player)); } catch (ratioError) { /* best effort */ }
-          }
-          bestEffortSync(player);
-          throw new Error(APPEARANCE_ERROR_MESSAGE);
+        lastObservedName = wantedName;
+        let refreshed = false;
+        const base = nativeBaseRatio(player);
+        const expected = round6(clamp(base + entry.deltaRatio, MIN_RATIO, MAX_RATIO));
+        const observedRatio = finiteNumber(player.HeightRatio, null);
+        if (observedRatio === null || Math.abs(observedRatio - expected) > 0.000001) {
+          try { refreshed = quietRefresh(player); } catch (error) { /* snapshot reports observed */ }
         }
+        lastResult = makeResult({ applied: true, synchronised: true, refreshed, restored: false });
+        return lastResult;
       }
 
       const previousItem = captureRecognizedItem(currentRaw);
       try {
-        if (currentName !== wantedName) writeItem(player, wantedName, null);
-        // Ownership/state must be live before CharacterRefresh runs so the
-        // render hook and snapshot observe the intended locked selection.
+        writeItem(player, wantedName, null);
         currentState = desired;
         ownedItemName = wantedName;
         localApplied = true;
         lastSyncOk = false;
+        lastObservedName = wantedName;
         refreshAndSync(player, true);
         lastSyncOk = true;
         lastResult = makeResult({ applied: true, synchronised: true, refreshed: true, restored: false });
@@ -843,39 +963,106 @@
 
     function clear() {
       if (destroyed) return lastResult;
-      // applyInternal rolls back appearance and tracking before throwing, so
-      // let failures propagate instead of misreporting an applied item as gone.
-      return applyInternal(SHARED.defaults());
+      const previous = snapshotTracking();
+      const previousState = currentState;
+      currentState = SHARED.defaults();
+      let removed = false;
+      let refreshed = false;
+      let synchronised = false;
+      let previousItem = null;
+      try {
+        const player = playerCharacter();
+        if (!player) {
+          resetTracking();
+          lastObservedName = null;
+          observationInitialized = true;
+          lastResult = makeResult({ applied: false, synchronised: false, refreshed: false, restored: false });
+          return lastResult;
+        }
+        const observed = readObserved(player);
+        previousItem = captureRecognizedItem(observed.raw);
+        if (observed.unknown) {
+          // Leave unrecognized items untouched; Reset still clears PC state.
+          lastObservedName = null;
+          setResetTracking();
+          lastResult = makeResult({ applied: false, synchronised: false, refreshed: false, restored: false });
+          return lastResult;
+        }
+        if (!observed.owned) {
+          lastObservedName = null;
+          observationInitialized = true;
+          setResetTracking();
+          lastResult = makeResult({ applied: false, synchronised: false, refreshed: false, restored: false });
+          return lastResult;
+        }
+        if (!hasAppearanceRemoveApis()) {
+          lastObservedName = null;
+          setResetTracking();
+          lastResult = makeResult({ applied: false, synchronised: false, refreshed: false, restored: false });
+          return lastResult;
+        }
+        removePCItem(player);
+        removed = true;
+        lastObservedName = null;
+        observationInitialized = true;
+        setResetTracking();
+        refreshed = quietRefresh(player);
+        let accountSynced = false;
+        let roomSynced = false;
+        if (typeof ROOT.ServerPlayerAppearanceSync === "function") {
+          try { ROOT.ServerPlayerAppearanceSync(); accountSynced = true; } catch (error) { /* best effort */ }
+        }
+        if (typeof ROOT.ChatRoomCharacterItemUpdate === "function") {
+          try { ROOT.ChatRoomCharacterItemUpdate(player, GROUP); roomSynced = true; } catch (error) { /* best effort */ }
+        }
+        synchronised = accountSynced && roomSynced;
+        lastResult = makeResult({
+          applied: false,
+          synchronised,
+          refreshed,
+          restored: removed
+        });
+        return lastResult;
+      } catch (error) {
+        restoreTracking(previous);
+        currentState = previousState;
+        try {
+          const rollbackPlayer = playerCharacter();
+          if (rollbackPlayer && previousItem && previousItem.assetName &&
+              isOwnedAssetName(previousItem.assetName)) {
+            writeItem(rollbackPlayer, previousItem.assetName, previousItem);
+            quietRefresh(rollbackPlayer);
+          }
+        } catch (rollbackError) { /* best effort restore */ }
+        throw new Error(APPEARANCE_ERROR_MESSAGE);
+      }
+
+      function setResetTracking() {
+        ownedItemName = null;
+        localApplied = false;
+        lastSyncOk = false;
+      }
     }
 
+    // Lifecycle cleanup removes hooks/listeners only. Appearance belongs to the
+    // account and must survive transient logout/runtime teardown; explicit
+    // Reset/clear and Puppet-Core role-swap cleanup remove the item.
     function destroy() {
       if (destroyed) return;
       destroyed = true;
-      currentState = SHARED.defaults();
-      // Remove the owned hook first so the cleanup refresh computes BC's real
-      // appearance with no Puppet Size rendering.
       removeRenderHook();
-      try {
-        const player = playerCharacter();
-        const raw = player ? readPCItem(player) : null;
-        const name = raw ? assetName(raw.Asset) : null;
-        if (player && name && isOwnedAssetName(name)) {
-          removePCItem(player);
-          if (typeof ROOT.CharacterRefresh === "function") ROOT.CharacterRefresh(player, false, false);
-          bestEffortSync(player);
-        }
-      } catch (error) {
-        // Best-effort cleanup; leave unknown items untouched.
-      }
+      removeRefreshHook();
       resetTracking();
+      lastObservedName = null;
     }
 
     function snapshot() {
       const capability = ensureAssets(modApi(), { installHook: false });
+      const hookActive = ensureRenderHook();
+      initObservation();
       let player = null;
       try { player = playerCharacter(); }
       catch (error) { player = null; }
-      const hookActive = typeof renderHookRemover === "function";
       const supported = capability.available === true && hookActive && runtimeSupported(player);
       const forceFullHeight = (() => {
         try { return forceFullHeightFor(player); }
@@ -887,25 +1074,22 @@
       })();
       const nativeRatio = round6(native.ratio);
       const baseRatio = round6(forceFullHeight ? 1 : nativeRatio);
-      const wantLocked = currentState.lockEnabled === true;
       const entry = SHARED.heightAssetForAdjustment(currentState.adjustmentCm);
       const selectedName = entry && typeof entry.assetName === "string" ? entry.assetName : null;
-      const wantedName = wantLocked ? selectedName : null;
-      let playerItem = null;
-      try { playerItem = player ? readPCItem(player) : null; }
-      catch (error) { playerItem = null; }
-      const wornName = playerItem ? assetName(playerItem.Asset) : null;
-
-      const applied = !!(supported && wantLocked && selectedName &&
-        localApplied && ownedItemName === selectedName && wornName === selectedName);
+      const observed = (() => {
+        try { return readObserved(player); }
+        catch (error) { return { raw: null, rawName: null, owned: false, name: null, adjustmentCm: null, unknown: false }; }
+      })();
+      const wornName = observed.owned ? observed.name : null;
+      const applied = !!(capability.available && hookActive && selectedName && wornName === selectedName);
       const synchronised = !!(applied && lastSyncOk);
 
       let appliedRatio = baseRatio;
       let appliedAdjustmentCm = 0;
       if (applied && entry && Number.isFinite(entry.deltaRatio)) {
         const expected = round6(clamp(baseRatio + entry.deltaRatio, MIN_RATIO, MAX_RATIO));
-        const observed = finiteNumber(player && player.HeightRatio, null);
-        const actual = observed === null ? expected : round6(clamp(observed, 0, 2));
+        const observedRatio = finiteNumber(player && player.HeightRatio, null);
+        const actual = observedRatio === null ? expected : round6(clamp(observedRatio, 0, 2));
         appliedRatio = actual;
         appliedAdjustmentCm = normaliseZero(Math.round((actual - baseRatio) / RATIO_PER_CM));
       }
@@ -924,15 +1108,20 @@
         synchronised,
         appliedRatio,
         appliedAdjustmentCm,
+        lockEnabled: currentState.lockEnabled === true,
         assetName: selectedName,
-        localItem: ownedItemName || null
+        localItem: ownedItemName || wornName || null,
+        wornAssetName: wornName,
+        wornAdjustmentCm: observed.owned ? observed.adjustmentCm : null
       };
     }
 
     try {
       ensureAssets(modApi(), { installHook: true });
-      const initialCapability = currentCapability();
-      if (initialCapability.available && runtimeSupported()) ensureRenderHook();
+      // Passive receivers need the render hook even before Player exists; it
+      // depends only on Mod SDK and BC's height function.
+      ensureRenderHook();
+      initObservation();
     } catch (error) {
       // Controller creation must not break Puppet Client startup.
     }

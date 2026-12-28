@@ -1,12 +1,13 @@
 /* Puppet Client Puppet Size executor.
  * Registers the puppetSize.set / clear / get commands, applies the size state
  * through the Bondage Club custom-height-appearance adapter and publishes one
- * canonical snapshot with native baseline, selected adjustment, preview
- * effective size, actually applied appearance state and custom asset/API
- * availability. Locked values wear one Puppet Client height asset (including
- * zero); unlocking removes only Puppet Client's own group item while keeping
- * the selected adjustment. Persistence uses the generic Puppet-Core imposed
- * control record; no extra network messages, timers or polling are created.
+ * canonical snapshot with native baseline, selected adjustment, effective
+ * height, actually applied appearance state and custom asset/API availability.
+ * Every selection (panel or wardrobe) wears one Puppet Client height asset,
+ * including zero. Lock only controls enforcement; Reset uses clear() and
+ * removes only Puppet Client's own group item. Startup adopts a worn asset
+ * without deleting it. Wardrobe-origin changes reconcile state, persistence
+ * and presence through one event-driven path. No timers or polling exist.
  */
 (() => {
   "use strict";
@@ -26,7 +27,7 @@
       typeof SHARED.normalise !== "function" ||
       typeof SHARED.nativeFromAsset !== "function" ||
       typeof SHARED.computeSize !== "function" ||
-      typeof SHARED.heightFromRatio !== "function" ||
+      typeof SHARED.effectiveHeightCm !== "function" ||
       !Number.isFinite(SHARED.MIN_CM) ||
       !Number.isFinite(SHARED.MAX_CM) ||
       !SHARED.COMMANDS) {
@@ -51,15 +52,6 @@
         throw new Error("Puppet Size Bondage Club helper is unavailable.");
       }
 
-      const controller = BC.create({ modApi });
-      if (!controller ||
-          typeof controller.apply !== "function" ||
-          typeof controller.clear !== "function" ||
-          typeof controller.snapshot !== "function" ||
-          typeof controller.destroy !== "function") {
-        throw new Error("Puppet Size Bondage Club helper did not return a valid controller.");
-      }
-
       let closed = false;
       let state = SHARED.defaults();
       let lastAppliedState = SHARED.defaults();
@@ -67,6 +59,8 @@
       let lastApplicationError = null;
       let removePresence = null;
       const unregisterCommands = [];
+
+      let controller = null;
 
       function finiteNumber(value, fallback) {
         return typeof value === "number" && Number.isFinite(value) ? value : fallback;
@@ -82,9 +76,101 @@
         return left.adjustmentCm === right.adjustmentCm && left.lockEnabled === right.lockEnabled;
       }
 
-      // One canonical snapshot. `effective*` is the truthful clamped preview
-      // from the current native baseline plus the selected adjustment;
-      // `applied*` describes what BC is actually rendering right now.
+      function announcePresence() {
+        if (closed) return;
+        try {
+          if (typeof Puppet.announce !== "function" ||
+              typeof Puppet.getPuppeteers !== "function") return;
+          const peers = Puppet.getPuppeteers();
+          if (!Array.isArray(peers)) return;
+          for (const peer of peers) {
+            if (!peer || peer.id == null) continue;
+            try { Puppet.announce({}, peer.id); } catch (error) { /* per-peer best effort */ }
+          }
+        } catch (error) {
+          console.warn("[Puppet Client Puppet Size] Presence announcement failed:", error);
+        }
+      }
+
+      // Keep existing verified imposed records aligned with wardrobe-origin
+      // changes so reconnect restore cannot overwrite the worn item with stale
+      // state, and so a removed item is not re-applied on next login.
+      function persistAdoptedState(next, removed) {
+        try {
+          const store = ROOT.PuppetClientAccountStore;
+          const Controls = ROOT.PuppetClientControls;
+          if (!store || !Controls || typeof Controls.imposedRelationshipFor !== "function") return;
+          if (typeof store.getImposedControls !== "function" ||
+              typeof store.saveImposedControl !== "function") return;
+          const own = store.memberNumber == null ? "" : String(store.memberNumber);
+          if (!own) return;
+          const all = store.getImposedControls();
+          if (!all || typeof all !== "object") return;
+          const adopted = SHARED.sanitise(next);
+          const payload = removed ? SHARED.defaults() : SHARED.clone(adopted);
+          const enabled = !removed && (adopted.adjustmentCm !== 0 || adopted.lockEnabled === true);
+          for (const [puppeteerId, records] of Object.entries(all)) {
+            if (!records || typeof records !== "object") continue;
+            const record = records[SHARED.CONTROL_ID];
+            if (!record || typeof record !== "object") continue;
+            const relation = Controls.imposedRelationshipFor(store, puppeteerId, own);
+            if (!relation || relation.ok !== true ||
+                relation.relationshipId !== record.relationshipId ||
+                String(record.puppetAccountId) !== own ||
+                String(record.puppeteerAccountId) !== String(puppeteerId)) continue;
+            const now = Date.now();
+            const revision = (Number(record.revision) || 0) + 1;
+            const nextRecord = {
+              ...record,
+              revision,
+              updatedAt: now,
+              updatedBy: own,
+              payload: SHARED.clone(payload),
+              enabled,
+              status: enabled ? "active" : "disabled",
+              applied: enabled,
+              appliedAt: enabled ? now : null,
+              lastError: null,
+              operationId: ("adopt-" + String(now) + "-" + String(revision)).slice(0, 200)
+            };
+            try { store.saveImposedControl(nextRecord); }
+            catch (error) { /* best effort persistence */ }
+          }
+        } catch (error) {
+          console.warn("[Puppet Client Puppet Size] Adopted state could not be saved:", error);
+        }
+      }
+
+      function handleExternalAppearanceChange(change) {
+        if (closed || !change || typeof change !== "object") return;
+        if (change.external !== true || change.enforced === true) return;
+        const next = SHARED.normalise({
+          adjustmentCm: change.removed === true ? 0 : change.state && change.state.adjustmentCm,
+          lockEnabled: false
+        });
+        if (!next) return;
+        if (sameState(state, next)) return;
+        state = next;
+        lastAppliedState = SHARED.clone(next);
+        lastApplicationError = null;
+        persistAdoptedState(next, change.removed === true);
+        announcePresence();
+      }
+
+      controller = BC.create({
+        modApi,
+        onPlayerAppearanceChange: handleExternalAppearanceChange
+      });
+      if (!controller ||
+          typeof controller.apply !== "function" ||
+          typeof controller.clear !== "function" ||
+          typeof controller.snapshot !== "function" ||
+          typeof controller.destroy !== "function") {
+        throw new Error("Puppet Size Bondage Club helper did not return a valid controller.");
+      }
+
+      // One canonical snapshot. `effective*` is the selected adjustment on the
+      // current native baseline; `applied*` describes what BC is rendering now.
       function snapshot() {
         const bc = typeof controller.snapshot === "function" ? controller.snapshot() : {};
         const native = SHARED.nativeFromAsset(bc.nativeHeightAsset, bc.nativeHeightRatio);
@@ -114,15 +200,20 @@
         const appliedAdjustmentCm = rawAppliedAdjustment === null
           ? 0
           : clamp(Math.round(rawAppliedAdjustment), SHARED.MIN_CM, SHARED.MAX_CM);
-        const appliedHeightCm = SHARED.heightFromRatio(appliedRatio);
+        const appliedHeightCm = SHARED.effectiveHeightCm({
+          ratio: appliedRatio,
+          nativeCm: native.cm,
+          forceFullHeight: bc.forceFullHeight === true,
+          baseRatio: size.baseRatio
+        });
         const applied = supported && bc.applied === true;
         const synchronised = applied && bc.synchronised === true;
 
         let applicationStatus = "idle";
         if (pending) applicationStatus = "pending";
-        else if (state.lockEnabled && !supported) applicationStatus = "unavailable";
+        else if (!supported) applicationStatus = "unavailable";
         else if (lastApplicationError) applicationStatus = "error";
-        else if (state.lockEnabled) applicationStatus = applied ? "applied" : "pending";
+        else if (applied) applicationStatus = "applied";
 
         return {
           adjustmentCm: state.adjustmentCm,
@@ -155,40 +246,34 @@
           assetsMode,
           synchronised,
           lastApplicationError,
-          localItem
+          localItem,
+          wornAssetName: typeof bc.wornAssetName === "string" ? bc.wornAssetName : null,
+          wornAdjustmentCm: finiteNumber(bc.wornAdjustmentCm, null)
         };
       }
 
-      // Apply a state atomically: if the Bondage Club helper rejects it, roll
-      // the previous runtime state back before rethrowing so commands fail
-      // closed without leaving a partially applied size override. Identical
-      // confirmed state is a no-op (no refresh, no hook churn).
+      // Apply atomically through the adapter (which performs its own rollback on
+      // failure). Identical confirmed state is a no-op; a lock toggle on the
+      // already-worn asset is handled by the adapter without writes/refreshes.
       function applyState(next, options) {
         const candidate = SHARED.normalise(next);
         if (!candidate) throw new TypeError("Puppet Size settings are invalid.");
         const force = !!(options && options.force === true);
         if (!force && sameState(state, candidate) && sameState(lastAppliedState, candidate)) {
           const existing = snapshot();
-          if (!candidate.lockEnabled || existing.applied === true || existing.assetsAvailable !== true) {
+          if (existing.applied === true && existing.assetsAvailable === true) {
             lastApplicationError = null;
             return existing;
           }
         }
-        const previous = state;
         pending = true;
         try {
           controller.apply(candidate);
           state = candidate;
-          lastAppliedState = candidate;
+          lastAppliedState = SHARED.clone(candidate);
           lastApplicationError = null;
         } catch (error) {
           lastApplicationError = String(error && error.message ? error.message : error).slice(0, 240);
-          try {
-            controller.apply(previous);
-            lastAppliedState = previous;
-          } catch (rollbackError) {
-            console.error("[Puppet Client Puppet Size] Rollback failed:", rollbackError);
-          }
           throw error;
         } finally {
           pending = false;
@@ -196,42 +281,85 @@
         return snapshot();
       }
 
-      // The generic restore path replays enabled lock records only. For an
-      // unlocked record, restore the selected adjustment (lock stays OFF and
-      // no appearance is applied) from the same persisted control record after
-      // verifying current tether ownership. Native height is always read fresh.
-      function loadPersistedSelection() {
+      function clearState() {
+        pending = true;
         try {
-          const store = ROOT.PuppetClientAccountStore;
-          const Controls = ROOT.PuppetClientControls;
-          if (!store || typeof store.getImposedControls !== "function") return;
-          if (!Controls || typeof Controls.imposedRelationshipFor !== "function") return;
-          const all = store.getImposedControls();
-          if (!all || typeof all !== "object") return;
-          const own = store.memberNumber == null ? "" : String(store.memberNumber);
-          let best = null;
-          for (const [puppeteerId, records] of Object.entries(all)) {
-            if (!records || typeof records !== "object") continue;
-            for (const record of Object.values(records)) {
-              if (!record || record.controlId !== SHARED.CONTROL_ID) continue;
-              if (record.enabled === true || record.status === "failed") continue;
-              const relation = Controls.imposedRelationshipFor(store, puppeteerId, own);
-              if (!relation || relation.ok !== true ||
-                  relation.relationshipId !== record.relationshipId ||
-                  String(record.puppetAccountId) !== own ||
-                  String(record.puppeteerAccountId) !== String(puppeteerId)) continue;
-              const persisted = SHARED.normalise(record.payload);
-              if (!persisted || persisted.lockEnabled) continue;
-              const updatedAt = finiteNumber(Number(record.updatedAt), 0);
-              if (!best || updatedAt > best.updatedAt) {
-                best = { state: persisted, updatedAt };
+          controller.clear();
+          state = SHARED.defaults();
+          lastAppliedState = SHARED.defaults();
+          lastApplicationError = null;
+        } catch (error) {
+          lastApplicationError = String(error && error.message ? error.message : error).slice(0, 240);
+          throw error;
+        } finally {
+          pending = false;
+        }
+        return snapshot();
+      }
+
+      // Reconcile once at startup from the actual worn item. Never delete it;
+      // Puppet-Core restore later replays an enabled lock record over this.
+      function adoptInitialWorn() {
+        try {
+          const initial = controller.snapshot();
+          if (!initial || initial.assetsAvailable !== true) return;
+          const wornCm = finiteNumber(initial.wornAdjustmentCm, null);
+          if (wornCm === null) return;
+          const adopted = SHARED.normalise({ adjustmentCm: wornCm, lockEnabled: false });
+          if (!adopted) return;
+          controller.apply(adopted);
+          state = adopted;
+          lastAppliedState = SHARED.clone(adopted);
+          lastApplicationError = null;
+        } catch (error) {
+          lastApplicationError = String(error && error.message ? error.message : error).slice(0, 240);
+        }
+      }
+
+      // Event-driven reconciliation for explicit get (panel open): re-arm the
+      // receiver hook, enforce a missing locked item once, or adopt an external
+      // wardrobe change that happened while the observer was unavailable.
+      function reconcileFromSnapshot() {
+        try {
+          const before = controller.snapshot();
+          if (!before || before.assetsAvailable !== true) return;
+          if (before.hookActive !== true) {
+            controller.apply(state);
+            lastAppliedState = SHARED.clone(state);
+            lastApplicationError = null;
+            return;
+          }
+          if (before.applied === true) lastApplicationError = null;
+          const wornCm = finiteNumber(before.wornAdjustmentCm, null);
+          if (state.lockEnabled === true) {
+            if (before.applied !== true) {
+              controller.apply(state);
+              lastAppliedState = SHARED.clone(state);
+              lastApplicationError = null;
+            }
+            return;
+          }
+          if (wornCm !== null) {
+            if (wornCm !== state.adjustmentCm) {
+              const next = SHARED.normalise({ adjustmentCm: wornCm, lockEnabled: false });
+              if (next) {
+                controller.apply(next);
+                state = next;
+                lastAppliedState = SHARED.clone(next);
+                lastApplicationError = null;
+                persistAdoptedState(next, false);
               }
             }
+            return;
           }
-          if (best && !sameState(state, best.state)) state = best.state;
+          if (state.adjustmentCm !== 0 || lastAppliedState.adjustmentCm !== 0) {
+            state = SHARED.defaults();
+            lastAppliedState = SHARED.defaults();
+            lastApplicationError = null;
+            persistAdoptedState(state, true);
+          }
         } catch (error) {
-          // Optional preview restoration is best effort; lock restore stays
-          // with the generic verified path.
+          lastApplicationError = String(error && error.message ? error.message : error).slice(0, 240);
         }
       }
 
@@ -281,7 +409,7 @@
 
         unregisterCommands.push(Puppet.registerCommand(SHARED.COMMANDS.clear, () => {
           if (closed) throw new Error("Puppet Size is unavailable.");
-          applyState(SHARED.defaults(), { force: true });
+          clearState();
           return snapshot();
         }, {
           controlId: SHARED.CONTROL_ID,
@@ -290,26 +418,7 @@
 
         unregisterCommands.push(Puppet.registerCommand(SHARED.COMMANDS.get, () => {
           if (closed) throw new Error("Puppet Size is unavailable.");
-          // Lazy, event-driven reconciliation: if Bondage Club assets were
-          // still loading at startup, the next explicit get (for example when
-          // the panel opens) arms the receiver hook and retries a locked
-          // selection once. No polling; an unlocked receiver also gets its
-          // render hook here.
-          try {
-            const before = controller.snapshot();
-            if (before && before.assetsAvailable === true) {
-              const needsLocked = state.lockEnabled === true &&
-                (before.applied !== true || before.hookActive !== true);
-              const needsHook = before.hookActive !== true;
-              if (needsLocked || needsHook) {
-                controller.apply(state);
-                lastAppliedState = state;
-                lastApplicationError = null;
-              }
-            }
-          } catch (error) {
-            lastApplicationError = String(error && error.message ? error.message : error).slice(0, 240);
-          }
+          reconcileFromSnapshot();
           return snapshot();
         }, {
           controlId: SHARED.CONTROL_ID,
@@ -321,11 +430,7 @@
           if (typeof remove === "function") removePresence = remove;
         }
 
-        // Fresh runtimes start inactive; sync the helper to defaults so no
-        // stale Puppet Client height item, hook or override can survive from
-        // an earlier lifecycle. Core restore replays enabled locks afterward.
-        applyState(SHARED.defaults(), { force: true });
-        loadPersistedSelection();
+        adoptInitialWorn();
       } catch (error) {
         cleanup();
         throw error;
