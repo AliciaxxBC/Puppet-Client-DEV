@@ -153,7 +153,7 @@ Panel and bubble position cleaning/clamping stay unchanged.
 | `position-controller` | Custom window: Position lock toggle, Upper body select, Lower body select and All Fours button; one-shot `positionController.get`, capability/availability-aware disabled states and busy state. | `positionController.set`, `positionController.get` |
 | `interface-control` | Block Leaving, Block Wardrobe, Block Player Interaction toggles and contextual Also Block Self toggle shown only while Block Player Interaction is on. | `interface-control.set` |
 | `perception` | Clothing Changes and Restraint Changes toggles only. Both individual options are independent and may be enabled simultaneously; obsolete Both is absent from the mini and workspace. | `perception.set` |
-| `puppet-size` | Adjustment slider (−150..+40 cm, step 10), independent exact **Lock Them at That Height** toggle and **Reset to 0 cm** button with a compact native/effective status line. Moving the slider never changes the lock; Reset sends `{ adjustmentCm: 0, lockEnabled: false }`. | `puppetSize.set`, `puppetSize.get` |
+| `puppet-size` | Adjustment slider (−150..+80 cm, 24 values, step 10), independent exact **Lock Them at That Height** toggle and **Reset to 0 cm** button. Moving the slider never changes the lock; Reset sends `{ adjustmentCm: 0, lockEnabled: false }`. | `puppetSize.set`, `puppetSize.get` |
 
 Coverage notes:
 
@@ -164,7 +164,7 @@ Coverage notes:
   renderers. Their first state read is one-shot per peer; replies update state
   and controls and clear loading/setup text. Presence refreshes reset stale
   transient status before the renderer decides its contextual status.
-- Puppet Size's mini keeps the lock completely independent from the slider: slider changes preserve the current lock state (nonzero unlocked and zero locked are valid), the toggle applies/stops applying the current selection without resetting it, Reset sends `{ adjustmentCm: 0, lockEnabled: false }`, and unchanged payloads send nothing. The slider snaps/validates the strict −150..+40 cm 10 cm range before sending; Echo-unavailable and disabled states match the workspace.
+- Puppet Size's mini keeps the lock completely independent from the slider: slider changes preserve the current lock state (nonzero unlocked and zero locked are valid), the toggle applies/stops applying the current selection without resetting it, Reset sends `{ adjustmentCm: 0, lockEnabled: false }`, and unchanged payloads send nothing. The slider snaps/validates the strict −150..+80 cm 10 cm range before sending; height-asset-unavailable and disabled states match the workspace.
 - Workspaces subscribe to the shared bus for mini-originated confirmed changes
   and publish workspace changes through `setSetting` auto-publish or explicit
   `publishControlChange`; cleanup unsubscribes. Words and Type persist drafts
@@ -174,7 +174,7 @@ Coverage notes:
 
 - Manifest v2, lazy per-control bundles, SHA-256 verification, 21 bundles,
   loader 0.23.0, `minLoaderVersion` 0.22.0 and runtime contract/protocol
-  versions are unchanged. The Task 37 app version was 0.29.0; Task 38 moved the app to 0.30.0 (build `35c468a777d44233`) with the same 19-bundle layout; Task 42 added Perception and moved the app to 0.31.0 (build `085bc0c1602b567f`) with 20 bundles; Task 43/44/47 kept 0.31.0; Task 45 added Active and Task 48/50 kept 0.32.0/0.33.0; Task 51 introduced Puppet Size in 0.34.0 (build `49e4829264c18c78`, 21 bundles with `control-puppet-size` 30,310 bytes, runtime-2 637,062, required startup 889,610, total 1,371,101; 892 tests/93 files). **Task 53 (current)** reworks Puppet Size for Echo integration in **0.35.0** (build `63f924ba9360de3a`, 21 bundles, `control-puppet-size` 26,535 bytes, runtime-2 649,351, required startup 901,899, total 1,379,615; 910 tests/93 files); the Puppet Size mini has the independent lock rule above and adds no mini-runtime timer, observer, poll or network call (only its own slider trailing timer exists while editing and is cleared on change/unmount).
+  versions are unchanged. The Task 37 app version was 0.29.0; Task 38 moved the app to 0.30.0 (build `35c468a777d44233`) with the same 19-bundle layout; Task 42 added Perception and moved the app to 0.31.0 (build `085bc0c1602b567f`) with 20 bundles; Task 43/44/47 kept 0.31.0; Task 45 added Active and Task 48/50 kept 0.32.0/0.33.0; Task 51 introduced Puppet Size in 0.34.0 (build `49e4829264c18c78`, 21 bundles with `control-puppet-size` 30,310 bytes, runtime-2 637,062, required startup 889,610, total 1,371,101; 892 tests/93 files). Task 53 reworked Puppet Size for Echo integration in **0.35.0** (historical). **Task 54 (current)** replaces the Echo-only implementation with Puppet Client custom height assets in **0.36.0** (build `887048480e9ca638`, 21 bundles, `control-puppet-size` 27,644 bytes, runtime-2 650,937, required startup 903,485, total 1,382,310; 916 tests/93 files); the Puppet Size mini has the independent lock rule above and adds no mini-runtime timer, observer, poll or network call (only its own slider trailing timer exists while editing and is cleared on change/unmount).
 - No runtime dependencies were added. Existing feature commands, payload
   validation, Puppet executors, control records, layers and UI identity stay
   intact.

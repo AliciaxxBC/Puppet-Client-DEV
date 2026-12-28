@@ -2,7 +2,7 @@
 
 // Focused coverage for the Puppet Size Controls workspace and pinned mini:
 // registration metadata, native/effective display, slider range/step and
-// debounce, independent lock semantics, Echo range limits, reset, unknown
+// debounce, independent lock semantics, full -150..+80 cm range, reset, unknown
 // native states, presence/responses/stale rejection, mini definition and
 // lifecycle cleanup.
 const test = require("node:test");
@@ -26,8 +26,8 @@ const CONTROL_FILE = "Features/Controls/Puppet-Size.js";
 const EXPECTED_METADATA = {
   id: "puppet-size",
   title: "Puppet Size",
-  description: "Adjust the Puppet's visual size independently of their normal height.",
-  keywords: ["size", "height", "tall", "short", "shrink", "grow", "scale", "visual", "appearance", "lock", "height lock"]
+  description: "Adjust the Puppet's size through synchronized appearance height, independently of their normal height.",
+  keywords: ["size", "height", "tall", "short", "shrink", "grow", "scale", "appearance", "synchronized", "lock", "height lock"]
 };
 
 function requireSource(relative) {
@@ -280,11 +280,13 @@ function makeSnapshot(overrides = {}) {
     clamped: false,
     clampedAtMax: false,
     clampedAtMin: false,
+    assetName: "PuppetClient_Height_0",
     hookActive: false,
     supported: true,
-    echoAvailable: true,
-    echoReason: null,
-    echoMode: "builtin",
+    assetsAvailable: true,
+    assetsReason: null,
+    assetsMode: "puppet-client-assets",
+    localItem: null,
     pending: false,
     applied: false,
     appliedRatio: 0.95,
@@ -294,7 +296,19 @@ function makeSnapshot(overrides = {}) {
     applicationStatus: "idle",
     lastApplicationError: null
   };
-  return { ...base, ...overrides };
+  const merged = { ...base, ...overrides };
+  // A locked fixture describes a settled applied lock unless the test
+  // explicitly overrides applied/pending fields.
+  if (merged.lockEnabled === true && overrides.applied === undefined) {
+    merged.applied = true;
+    merged.appliedRatio = merged.effectiveRatio;
+    merged.appliedAdjustmentCm = merged.effectiveAdjustmentCm;
+    merged.appliedHeightCm = merged.effectiveHeightCm;
+    merged.synchronised = true;
+    merged.applicationStatus = "applied";
+    if (overrides.localItem === undefined) merged.localItem = merged.assetName;
+  }
+  return merged;
 }
 
 function loadWorkspace() {
@@ -529,6 +543,9 @@ function effectiveNode(rootNode) {
 function limitNode(rootNode) {
   return findData(rootNode, "data-pc-size-limit");
 }
+function effectiveStateNode(rootNode) {
+  return findData(rootNode, "data-pc-size-effective-state");
+}
 function baselineNode(rootNode) {
   return findData(rootNode, "data-pc-size-baseline");
 }
@@ -685,7 +702,7 @@ function dragInput(slider, value) {
   slider.dispatch("input");
 }
 
-function sliderXFor(slider, value, min = -150, max = 40) {
+function sliderXFor(slider, value, min = -150, max = 80) {
   const rect = slider.getBoundingClientRect();
   const ratio = (Number(value) - min) / (max - min);
   return rect.left + ratio * rect.width;
@@ -772,13 +789,15 @@ test("Puppet Size registers exact catalogue metadata and a complete pinned mini 
   assert.ok(range, "mini range exists");
   assert.equal(range.key, "adjustmentCm");
   assert.equal(range.min, -150);
-  assert.equal(range.max, 40);
+  assert.equal(range.max, 80);
   assert.equal(range.step, 10);
   assert.equal(typeof range.label, "string");
   assert.ok(range.label.length > 0);
+  assert.equal(range.format(-150), "\u2212150 cm");
   assert.equal(range.format(-40), "\u221240 cm");
   assert.equal(range.format(0), "0 cm");
   assert.equal(range.format(10), "+10 cm");
+  assert.equal(range.format(80), "+80 cm");
   const toggle = mini.controls.find(item => item.type === "toggle");
   assert.ok(toggle, "mini lock toggle exists");
   assert.equal(toggle.key, "lockEnabled");
@@ -798,6 +817,12 @@ test("Puppet Size registers exact catalogue metadata and a complete pinned mini 
   assert.deepEqual(plain(mini.read(api3)), { adjustmentCm: 0, lockEnabled: false });
   assert.deepEqual(plain(mini.normalise({ adjustmentCm: -44, lockEnabled: true, extra: 1 })), {
     adjustmentCm: -40, lockEnabled: true
+  });
+  assert.deepEqual(plain(mini.normalise({ adjustmentCm: 84, lockEnabled: true })), {
+    adjustmentCm: 80, lockEnabled: true
+  });
+  assert.deepEqual(plain(mini.normalise({ adjustmentCm: -155, lockEnabled: false })), {
+    adjustmentCm: -150, lockEnabled: false
   });
   assert.equal(mini.normalise({ adjustmentCm: -40, lockEnabled: true }).lockEnabled, true);
 });
@@ -844,7 +869,8 @@ test("mini apply keeps lock independent from the slider, resets explicitly and v
   const invalidApi = makeMiniApi({ current: { adjustmentCm: 0, lockEnabled: false } });
   for (const invalid of [
     { adjustmentCm: 15, lockEnabled: true },
-    { adjustmentCm: 50, lockEnabled: true },
+    { adjustmentCm: 85, lockEnabled: true },
+    { adjustmentCm: -155, lockEnabled: true },
     { adjustmentCm: -40, lockEnabled: "yes" },
     null
   ]) {
@@ -896,7 +922,7 @@ test("workspace renders the adjustment, native height and effective height from 
   assert.equal(slider.tagName, "INPUT");
   assert.equal(slider.type, "range");
   assert.equal(String(slider.min), "-150");
-  assert.equal(String(slider.max), "40");
+  assert.equal(String(slider.max), "80");
   assert.equal(String(slider.step), "10");
   assert.equal(String(slider.value), "-40");
   assert.equal(slider.getAttribute("aria-label"), "Puppet Size adjustment");
@@ -918,10 +944,98 @@ test("workspace renders the adjustment, native height and effective height from 
   assert.equal(ctx.selectionListeners.length, 1);
 });
 
+test("effective height distinguishes unlocked preview, pending preview, applied observed render and not-applied state", () => {
+  const previewSnap = makeSnapshot({
+    adjustmentCm: -40, lockEnabled: false, assetName: "PuppetClient_Height_M40",
+    targetRatio: 0.87, effectiveRatio: 0.87, effectiveAdjustmentCm: -40,
+    effectiveHeightCm: 149, effectiveScale: 0.916, hookActive: true
+  });
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(previewSnap), {
+    settings: { 2: { state: { adjustmentCm: -40, lockEnabled: false } } }
+  });
+  const preview = mount(env, ctx);
+  const previewRoot = preview.workspace.children[0];
+  assert.match(effectiveNode(previewRoot).textContent, /149 cm/);
+  assert.equal(effectiveStateNode(previewRoot).textContent, "Preview (unlocked)",
+    "unlocked value is visibly a preview, not the rendered height");
+  assert.match(effectiveNode(previewRoot).title, /Preview only/i);
+  assert.equal(isShown(limitNode(previewRoot)), false);
+  preview.cleanup();
+
+  // Observed appliedRatio differs from the selected preview: show the actual
+  // rendered result and an explicit notice, not the optimistic preview.
+  const mismatch = makeSnapshot({
+    adjustmentCm: -40, lockEnabled: true, assetName: "PuppetClient_Height_M40",
+    targetRatio: 0.87, effectiveRatio: 0.87, effectiveAdjustmentCm: -40,
+    effectiveHeightCm: 149, effectiveScale: 0.916, hookActive: true,
+    applied: true, appliedRatio: 0.92, appliedAdjustmentCm: -15, appliedHeightCm: 159,
+    synchronised: true, applicationStatus: "applied"
+  });
+  const mismatchEnv = loadWorkspace();
+  const mismatchCtx = makeContext(presencePeer(mismatch), {
+    settings: { 2: { state: { adjustmentCm: -40, lockEnabled: true } } }
+  });
+  const mismatchView = mount(mismatchEnv, mismatchCtx);
+  const mismatchRoot = mismatchView.workspace.children[0];
+  assert.equal(effectiveNode(mismatchRoot).textContent, "159 cm",
+    "applied display uses the observed rendered ratio, not the preview");
+  assert.equal(effectiveStateNode(mismatchRoot).textContent, "Applied");
+  assert.match(effectiveNode(mismatchRoot).title, /rendered BC height/i);
+  assert.equal(isShown(limitNode(mismatchRoot)), true, "mismatch notice is visible");
+  assert.ok(limitNode(mismatchRoot).textContent.includes("Applied height differs from preview"));
+  assert.ok(limitNode(mismatchRoot).textContent.includes("\u221215 cm"));
+  assert.ok(limitNode(mismatchRoot).textContent.includes("\u221240 cm"));
+  mismatchView.cleanup();
+
+  const notApplied = makeSnapshot({
+    adjustmentCm: -40, lockEnabled: true, assetName: "PuppetClient_Height_M40",
+    targetRatio: 0.87, effectiveRatio: 0.87, effectiveAdjustmentCm: -40,
+    effectiveHeightCm: 149, effectiveScale: 0.916, hookActive: true,
+    applied: false, appliedRatio: 0.95, appliedAdjustmentCm: 0, appliedHeightCm: 165,
+    synchronised: false, applicationStatus: "error", lastApplicationError: "refresh failed"
+  });
+  const notAppliedEnv = loadWorkspace();
+  const notAppliedCtx = makeContext(presencePeer(notApplied), {
+    settings: { 2: { state: { adjustmentCm: -40, lockEnabled: true } } }
+  });
+  const notAppliedView = mount(notAppliedEnv, notAppliedCtx);
+  const notAppliedRoot = notAppliedView.workspace.children[0];
+  assert.equal(effectiveNode(notAppliedRoot).textContent, "165 cm",
+    "locked but not applied shows the current rendered native height");
+  assert.equal(effectiveStateNode(notAppliedRoot).textContent, "Not applied");
+  assert.equal(isShown(limitNode(notAppliedRoot)), false);
+  notAppliedView.cleanup();
+
+  // Pending local change shows an applying preview until the confirmed applied
+  // snapshot arrives, then switches to the observed applied state.
+  const pendingEnv = loadWorkspace();
+  const pendingCtx = makeContext(presencePeer(makeSnapshot()));
+  const pending = mount(pendingEnv, pendingCtx);
+  const pendingRoot = pending.workspace.children[0];
+  setSlider(pendingRoot, -40, "change");
+  setChecked(lockNode(pendingRoot), true);
+  assert.equal(effectiveStateNode(pendingRoot).textContent, "Applying preview");
+  assert.match(effectiveNode(pendingRoot).textContent, /149 cm/);
+  const request = lastSent(pendingCtx);
+  pendingCtx.respond({
+    from: "2", command: "puppetSize.set", requestId: request.requestId,
+    status: "ok", controlRevision: 1,
+    result: makeSnapshot({
+      adjustmentCm: -40, lockEnabled: true, assetName: "PuppetClient_Height_M40",
+      targetRatio: 0.87, effectiveRatio: 0.87, effectiveAdjustmentCm: -40,
+      effectiveHeightCm: 149, effectiveScale: 0.916, hookActive: true
+    })
+  });
+  assert.equal(effectiveStateNode(pendingRoot).textContent, "Applied");
+  assert.match(effectiveNode(pendingRoot).textContent, /149 cm/);
+  pending.cleanup();
+});
+
 test("native height stays honest for unknown, approximate and ForceFullHeight snapshots", () => {
   const cases = [
     {
-      name: "Echo +40 cm at native 155 renders 171 cm without clamping",
+      name: "Puppet Size +40 cm at native 155 renders 171 cm without clamping",
       snapshot: makeSnapshot({
         adjustmentCm: 40, lockEnabled: true, nativeHeightCm: 155, nativeHeightRatio: 0.9,
         nativeHeightAsset: "H0900", baseRatio: 0.9, targetRatio: 0.98, effectiveRatio: 0.98,
@@ -934,7 +1048,7 @@ test("native height stays honest for unknown, approximate and ForceFullHeight sn
       limitIncludes: null
     },
     {
-      name: "Echo +40 cm at native 165 renders 181 cm above ratio 1.0",
+      name: "Puppet Size +40 cm at native 165 renders 181 cm above ratio 1.0",
       snapshot: makeSnapshot({
         adjustmentCm: 40, lockEnabled: true, targetRatio: 1.03, effectiveRatio: 1.03,
         effectiveAdjustmentCm: 40, effectiveHeightCm: 181, effectiveScale: 1.084, clamped: false,
@@ -946,16 +1060,41 @@ test("native height stays honest for unknown, approximate and ForceFullHeight sn
       limitIncludes: null
     },
     {
-      name: "Echo below -40 cm clamps truthfully and explains the limit",
+      name: "Puppet Size -150 cm at native 165 renders 105 cm without clamping",
       snapshot: makeSnapshot({
-        adjustmentCm: -150, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
-        effectiveAdjustmentCm: -40, representableAdjustmentCm: -40, echoClamped: true,
-        effectiveHeightCm: 149, effectiveScale: 0.916, clamped: true, hookActive: true
+        adjustmentCm: -150, lockEnabled: true, assetName: "PuppetClient_Height_M150",
+        targetRatio: 0.65, effectiveRatio: 0.65, effectiveAdjustmentCm: -150,
+        effectiveHeightCm: 105, effectiveScale: 0.684, clamped: false, hookActive: true
       }),
       state: { adjustmentCm: -150, lockEnabled: true },
       native: "165 cm",
-      effective: /149 cm/,
-      limitIncludes: ["\u221240 cm", "\u2212150 cm"]
+      effective: /105 cm/,
+      limitIncludes: null
+    },
+    {
+      name: "Puppet Size +80 cm at native 165 renders 197 cm without clamping",
+      snapshot: makeSnapshot({
+        adjustmentCm: 80, lockEnabled: true, assetName: "PuppetClient_Height_P80",
+        targetRatio: 1.11, effectiveRatio: 1.11, effectiveAdjustmentCm: 80,
+        effectiveHeightCm: 197, effectiveScale: 1.168, clamped: false, hookActive: true
+      }),
+      state: { adjustmentCm: 80, lockEnabled: true },
+      native: "165 cm",
+      effective: /197 cm/,
+      limitIncludes: null
+    },
+    {
+      name: "synthetic visual limit clamps truthfully and explains the limit",
+      snapshot: makeSnapshot({
+        adjustmentCm: -150, lockEnabled: true, nativeHeightCm: null, nativeHeightRatio: 0.3,
+        nativeHeightAsset: null, nativeHeightExact: false, baseRatio: 0.3, targetRatio: 0.15,
+        effectiveRatio: 0.15, effectiveAdjustmentCm: -75, effectiveHeightCm: null,
+        effectiveScale: 0.5, clamped: true, clampedAtMin: true, hookActive: true
+      }),
+      state: { adjustmentCm: -150, lockEnabled: true },
+      native: /Not recognised/,
+      effective: /50% of normal visual size/,
+      limitIncludes: ["\u221275 cm", "\u2212150 cm", "Minimum render ratio 0.15 reached"]
     },
     {
       name: "unknown native height falls back to scale",
@@ -1126,11 +1265,11 @@ test("slider changes update intent immediately without changing lock, coalesce w
   assert.equal(lock.checked, false);
   env.timers.advance(200);
   assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: -150, lockEnabled: false });
-  setSlider(rootNode, 40, "input");
-  assert.equal(String(slider.value), "40");
+  setSlider(rootNode, 80, "input");
+  assert.equal(String(slider.value), "80");
   assert.equal(lock.checked, false);
   env.timers.advance(200);
-  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 40, lockEnabled: false });
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 80, lockEnabled: false });
   cleanup();
 
   // Locked dragging keeps the lock on, including when moving to zero.
@@ -1144,11 +1283,10 @@ test("slider changes update intent immediately without changing lock, coalesce w
   assert.equal(lockedLock.checked, true);
   dragInput(lockedSlider, "-60");
   assert.equal(lockedLock.checked, true, "moving the slider while locked keeps the lock on");
-  assert.match(effectiveNode(lockedRoot).textContent, /149 cm/,
-    "locked effective height preview updates immediately during dragging (Echo clamp -40 cm)");
-  assert.equal(isShown(limitNode(lockedRoot)), true,
-    "Echo range limit is shown truthfully while dragging below -40 cm");
-  assert.match(limitNode(lockedRoot).textContent, /\u221240 cm/);
+  assert.match(effectiveNode(lockedRoot).textContent, /141 cm/,
+    "locked effective height preview updates immediately during dragging");
+  assert.equal(isShown(limitNode(lockedRoot)), false,
+    "limit note stays hidden while the full range renders without clamping");
   lockedEnv.timers.advance(200);
   assert.deepEqual(lastSent(lockedCtx).payload, { adjustmentCm: -60, lockEnabled: true });
   dragInput(lockedSlider, "0");
@@ -1156,6 +1294,32 @@ test("slider changes update intent immediately without changing lock, coalesce w
   lockedEnv.timers.advance(200);
   assert.deepEqual(lastSent(lockedCtx).payload, { adjustmentCm: 0, lockEnabled: true });
   lockedMount.cleanup();
+});
+
+test("slider offers all 24 values from -150 to +80 cm with truthful labels and effective heights", () => {
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(makeSnapshot()));
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  const values = [];
+  for (let cm = -150; cm <= 80; cm += 10) values.push(cm);
+  assert.equal(values.length, 24, "24 selectable values include zero");
+  assert.equal(values[0], -150);
+  assert.equal(values[values.length - 1], 80);
+  for (const cm of values) {
+    setSlider(rootNode, cm, "change");
+    assert.equal(String(sliderNode(rootNode).value), String(cm));
+    assert.equal(selectedValueText(rootNode), env.shared.formatAdjustment(cm));
+    assert.equal(lockNode(rootNode).checked, false, "selection never enables the lock");
+    assert.equal(nativeNode(rootNode).textContent, "165 cm");
+    const expectedHeight = Math.round(165 + cm * 0.4) + " cm";
+    assert.equal(effectiveNode(rootNode).textContent, expectedHeight,
+      "effective height is truthful for " + cm + " cm");
+    assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: cm, lockEnabled: false });
+    assert.equal(isShown(limitNode(rootNode)), false, "normal native heights never hit the visual clamp");
+  }
+  assert.equal(sentByCommand(ctx, "puppetSize.set").length, 24);
+  cleanup();
 });
 
 test("workspace follows the simplified layout with only native height, effective height, slider, lock and Reset", () => {
@@ -1240,10 +1404,10 @@ test("slider bounds are accepted, Reset returns to 0 and unlocks, and defaults d
   assert.equal(String(slider.value), "-150", "minimum -150 cm is accepted");
   assert.equal(lockNode(rootNode).checked, false, "boundary change keeps the lock off");
   assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: -150, lockEnabled: false });
-  setSlider(rootNode, 40, "change");
-  assert.equal(String(slider.value), "40", "maximum +40 cm is accepted");
+  setSlider(rootNode, 80, "change");
+  assert.equal(String(slider.value), "80", "maximum +80 cm is accepted");
   assert.equal(lockNode(rootNode).checked, false, "boundary change keeps the lock off");
-  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 40, lockEnabled: false });
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 80, lockEnabled: false });
   assert.equal(nativeNode(rootNode).textContent, "165 cm", "native height stays distinct from adjustments");
   cleanup();
 });
@@ -1262,7 +1426,10 @@ test("Lock Them at That Height is controlled only by its toggle and preserves th
   assert.match(selectedValueText(rootNode), /40/);
   assert.equal(lock.checked, false);
   assert.match(effectiveNode(rootNode).textContent, /149 cm/i,
-    "effective display remains truthful for the unlocked state");
+    "unlocked selection previews the clamped effective height");
+  assert.equal(effectiveStateNode(rootNode).textContent, "Preview (unlocked)",
+    "unlocked height is visibly marked as a preview, not a rendered result");
+  assert.match(effectiveNode(rootNode).title, /Preview only/i);
   assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0, "loading an unlocked saved target does not send");
 
   setChecked(lock, true);
@@ -1310,9 +1477,9 @@ test("responses ignore stale or superseded replies, apply confirmations and surf
 
   // Presence must not overwrite a newer pending optimistic selection.
   const stalePresence = makeSnapshot({
-    adjustmentCm: -80, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
-    effectiveAdjustmentCm: -40, representableAdjustmentCm: -40, echoClamped: true,
-    effectiveHeightCm: 149, effectiveScale: 0.916, clamped: true, hookActive: true
+    adjustmentCm: -80, lockEnabled: true, targetRatio: 0.79, effectiveRatio: 0.79,
+    effectiveAdjustmentCm: -80, effectiveHeightCm: 133, effectiveScale: 0.832,
+    clamped: false, hookActive: true
   });
   ctx.participantStatus(presencePeer(stalePresence));
   assert.match(selectedValueText(rootNode), /40/, "pending optimistic intent is preserved");
@@ -1559,7 +1726,7 @@ test("pointer drag snaps to 10 cm, previews effective height immediately, coales
   dragPointer(env, slider, 7, -60);
   assert.equal(String(slider.value), "-60", "pointer drag tracks and snaps to a 10 cm increment");
   assert.match(selectedValueText(rootNode), /60/, "selected value updates synchronously during drag");
-  assert.match(effectiveNode(rootNode).textContent, /149 cm/,
+  assert.match(effectiveNode(rootNode).textContent, /141 cm/,
     "effective height preview updates immediately while locked");
   assert.equal(lock.checked, true, "drag never changes the lock state");
   assert.equal(env.timers.pending(), 1, "one bounded timer is scheduled during a drag");
@@ -1577,20 +1744,20 @@ test("pointer drag snaps to 10 cm, previews effective height immediately, coales
     assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0,
       "no appearance update is sent before the drag finishes");
   }
-  // An in-range value shows the effective preview moving immediately and
-  // hides the Echo limit note again.
+  // A value in the full range shows the effective preview moving immediately
+  // and keeps the limit note hidden.
   dragPointer(env, slider, 7, 20);
   assert.equal(String(slider.value), "20");
   assert.match(effectiveNode(rootNode).textContent, /173 cm/,
-    "in-range drag preview updates immediately (0.95 + 0.04 = 0.99 -> 173 cm)");
-  assert.equal(isShown(limitNode(rootNode)), false, "Echo limit note hides for in-range values");
+    "drag preview updates immediately (0.95 + 0.04 = 0.99 -> 173 cm)");
+  assert.equal(isShown(limitNode(rootNode)), false, "limit note hides for in-range values");
   // Raw input values from non-pointer sources (for example assistive input)
   // must also snap exactly to the nearest 10 cm step.
   dragInput(slider, "-72");
   assert.equal(String(slider.value), "-70", "final direction wins and snaps to -70 cm");
   assert.match(selectedValueText(rootNode), /70/);
-  assert.match(effectiveNode(rootNode).textContent, /149 cm/,
-    "effective preview matches the final dragged value");
+  assert.match(effectiveNode(rootNode).textContent, /137 cm/,
+    "effective preview matches the final dragged value (-70 cm at native 165)");
   assert.equal(env.timers.pending(), 1);
   assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0);
 
@@ -1602,7 +1769,7 @@ test("pointer drag snaps to 10 cm, previews effective height immediately, coales
   assert.deepEqual(sets[0].payload, { adjustmentCm: -70, lockEnabled: true });
   assert.equal(String(slider.value), "-70");
   assert.equal(lock.checked, true);
-  assert.match(effectiveNode(rootNode).textContent, /149 cm/);
+  assert.match(effectiveNode(rootNode).textContent, /137 cm/);
 
   slider.value = "-70";
   slider.dispatch("change");
@@ -1699,7 +1866,7 @@ test("toggling the lock during a drag keeps the drag alive and the final release
 
   dragInput(slider, "-60");
   assert.equal(lock.checked, true, "continuing the drag keeps the new lock state");
-  assert.match(effectiveNode(rootNode).textContent, /149 cm/);
+  assert.match(effectiveNode(rootNode).textContent, /141 cm/);
   assert.equal(env.timers.pending(), 1);
   pointerRelease(env, slider, "pointerup", 4);
   sets = sentByCommand(ctx, "puppetSize.set");
@@ -1726,9 +1893,9 @@ test("toggling the lock during a drag keeps the drag alive and the final release
 
 test("Reset while locked and mid-drag clears pending work, returns to 0 and unlocks", () => {
   const snapshot = makeSnapshot({
-    adjustmentCm: -80, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
-    effectiveAdjustmentCm: -40, representableAdjustmentCm: -40, echoClamped: true,
-    effectiveHeightCm: 149, effectiveScale: 0.916, clamped: true, hookActive: true
+    adjustmentCm: -80, lockEnabled: true, targetRatio: 0.79, effectiveRatio: 0.79,
+    effectiveAdjustmentCm: -80, effectiveHeightCm: 133, effectiveScale: 0.832,
+    clamped: false, hookActive: true
   });
   const env = loadWorkspace();
   const ctx = makeContext(presencePeer(snapshot), {
@@ -1783,9 +1950,9 @@ test("an authoritative presence snapshot with real state overrides stale saved d
 test("reopening the control restores the saved adjustment and lock without sending", () => {
   const savedState = { adjustmentCm: -110, lockEnabled: true };
   const snapshot = makeSnapshot({
-    adjustmentCm: -110, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
-    effectiveAdjustmentCm: -40, representableAdjustmentCm: -40, echoClamped: true,
-    effectiveHeightCm: 149, effectiveScale: 0.916, clamped: true, hookActive: true
+    adjustmentCm: -110, lockEnabled: true, assetName: "PuppetClient_Height_M110",
+    targetRatio: 0.73, effectiveRatio: 0.73, effectiveAdjustmentCm: -110,
+    effectiveHeightCm: 121, effectiveScale: 0.768, clamped: false, hookActive: true
   });
 
   const env1 = loadWorkspace();
@@ -1795,7 +1962,7 @@ test("reopening the control restores the saved adjustment and lock without sendi
   assert.equal(String(sliderNode(firstRoot).value), "-110");
   assert.equal(lockNode(firstRoot).checked, true);
   assert.equal(nativeNode(firstRoot).textContent, "165 cm");
-  assert.match(effectiveNode(firstRoot).textContent, /149 cm/);
+  assert.match(effectiveNode(firstRoot).textContent, /121 cm/);
   assert.equal(sentByCommand(ctx1, "puppetSize.set").length, 0, "opening a saved locked state does not send");
   first.cleanup();
 
@@ -1806,7 +1973,7 @@ test("reopening the control restores the saved adjustment and lock without sendi
   assert.equal(String(sliderNode(secondRoot).value), "-110", "reopen restores the selected adjustment");
   assert.equal(lockNode(secondRoot).checked, true, "reopen restores the lock state");
   assert.match(selectedValueText(secondRoot), /110/);
-  assert.match(effectiveNode(secondRoot).textContent, /149 cm/);
+  assert.match(effectiveNode(secondRoot).textContent, /121 cm/);
   assert.equal(env2.timers.pending(), 0, "reopen schedules no timer");
   assert.equal(ctx2.sent.length, 0, "reopen sends no command");
   second.cleanup();
@@ -1856,24 +2023,53 @@ test("delayed stale response cannot overwrite a newer selection during or after 
   cleanup();
 });
 
-test("missing or incompatible Echo support shows a concise unavailable state and disables the controls", () => {
+test("Reset stays available when height assets are unavailable to clean up a recognized selection", () => {
   const unavailable = makeSnapshot({
-    echoAvailable: false,
-    echoReason: "Echo height support was not detected.",
-    echoMode: null,
+    supported: false, assetsAvailable: false,
+    assetsReason: "Puppet Size height assets could not be registered.",
+    assetsMode: null, adjustmentCm: -40, lockEnabled: true,
+    assetName: "PuppetClient_Height_M40", localItem: "PuppetClient_Height_M40",
+    applied: false, applicationStatus: "unavailable"
+  });
+  const env = loadWorkspace();
+  const ctx = makeContext(presencePeer(unavailable), {
+    settings: { 2: { state: { adjustmentCm: -40, lockEnabled: true } } }
+  });
+  const { workspace, cleanup } = mount(env, ctx);
+  const rootNode = workspace.children[0];
+  assert.equal(sliderNode(rootNode).disabled, true, "slider stays disabled while unavailable");
+  assert.equal(lockNode(rootNode).disabled, true, "lock stays disabled while unavailable");
+  assert.equal(resetNode(rootNode).disabled, false, "Reset remains available to remove a recognized PC item");
+  resetNode(rootNode).click();
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 0, lockEnabled: false },
+    "Reset sends defaults through the cleanup path even while assets are unavailable");
+  assert.deepEqual(plain(ctx.settings[2].state), { adjustmentCm: 0, lockEnabled: false });
+  assert.equal(String(sliderNode(rootNode).value), "0");
+  assert.equal(lockNode(rootNode).checked, false);
+  assert.equal(resetNode(rootNode).disabled, true, "Reset disables after the cleanup request is sent");
+  cleanup();
+});
+
+test("missing or incompatible height assets show a concise unavailable state and disable the controls", () => {
+  const unavailable = makeSnapshot({
+    supported: false,
+    assetsAvailable: false,
+    assetsReason: "Puppet Size height assets could not be registered.",
+    assetsMode: null,
     applicationStatus: "unavailable"
   });
   const env = loadWorkspace();
   const ctx = makeContext(presencePeer(unavailable));
   const { workspace, cleanup } = mount(env, ctx);
   const rootNode = workspace.children[0];
-  assert.equal(sliderNode(rootNode).disabled, true, "slider is disabled while Echo support is unavailable");
-  assert.equal(lockNode(rootNode).disabled, true, "lock is disabled while Echo support is unavailable");
-  assert.equal(resetNode(rootNode).disabled, true, "Reset is disabled while Echo support is unavailable");
-  assert.match(renderedText(rootNode), /Echo|unavailable/i, "a concise Echo unavailable state is shown");
+  assert.equal(sliderNode(rootNode).disabled, true, "slider is disabled while height assets are unavailable");
+  assert.equal(lockNode(rootNode).disabled, true, "lock is disabled while height assets are unavailable");
+  assert.equal(resetNode(rootNode).disabled, true, "Reset is disabled while height assets are unavailable");
+  assert.match(renderedText(rootNode), /Puppet Size height assets could not be registered|unavailable/i,
+    "a concise asset unavailable state is shown");
   assert.equal(sentByCommand(ctx, "puppetSize.set").length, 0, "unavailable state never sends an update");
   assert.equal(sentByCommand(ctx, "puppetSize.get").length, 1,
-    "one bounded recovery probe allows a late Echo load to become visible without tight retry");
+    "one bounded recovery probe allows late asset registration to become visible without tight retry");
   cleanup();
 });
 
@@ -1897,9 +2093,9 @@ test("keyboard interaction changes the slider in 10 cm steps, keeps lock indepen
   assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 10, lockEnabled: false });
 
   press("End");
-  assert.equal(String(slider.value), "40", "End jumps to +40 cm");
+  assert.equal(String(slider.value), "80", "End jumps to +80 cm");
   assert.equal(lock.checked, false);
-  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 40, lockEnabled: false });
+  assert.deepEqual(lastSent(ctx).payload, { adjustmentCm: 80, lockEnabled: false });
 
   press("Home");
   assert.equal(String(slider.value), "-150", "Home jumps to -150 cm");
@@ -2022,9 +2218,9 @@ test("changing the selected Puppet during a drag cancels the old drag and its pe
 
 test("Reset while a change request is pending supersedes the older result cleanly", () => {
   const lockedSnapshot = makeSnapshot({
-    adjustmentCm: -80, lockEnabled: true, targetRatio: 0.87, effectiveRatio: 0.87,
-    effectiveAdjustmentCm: -40, representableAdjustmentCm: -40, echoClamped: true,
-    effectiveHeightCm: 149, effectiveScale: 0.916, clamped: true, hookActive: true
+    adjustmentCm: -80, lockEnabled: true, targetRatio: 0.79, effectiveRatio: 0.79,
+    effectiveAdjustmentCm: -80, effectiveHeightCm: 133, effectiveScale: 0.832,
+    clamped: false, hookActive: true
   });
   const env = loadWorkspace();
   const ctx = makeContext(presencePeer(lockedSnapshot), {
