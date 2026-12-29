@@ -4,7 +4,7 @@ Use a checkpoint for substantial or multi-step tasks so work can survive context
 
 ## Current checkpoint
 
-None. Task 61 (AI development infrastructure and follow-up fixes) is complete; no task is in progress.
+None.
 
 ## When to use
 

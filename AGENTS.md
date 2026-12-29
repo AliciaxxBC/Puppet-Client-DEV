@@ -20,7 +20,7 @@ Puppet Client is one shared Bondage Club userscript for consensual Puppeteer/Pup
 | `Core/`, `UI/` | Core systems (`runtime-1`/`runtime-2`) and panel workspaces (`runtime-2`). |
 | `Features/` | Lazy control workspaces, shared pure models, Puppet executors (`runtime-2`). |
 | `dist/`, `dist/manifest.json` | Generated bundles + manifest + logo. Never hand-edit. |
-| `Tests/` | 93 Node `node:test` + `node:vm` files with mocked game/DOM/SDK. |
+| `Tests/` | 94 Node `node:test` + `node:vm` files with mocked game/DOM/SDK. |
 | `Documentation/` | Detailed specs and history (can be stale; check source). |
 | `AI/`, `.agents/skills/` | Maintained AI knowledge base + on-demand specialist skills. |
 | `AI_STATE.txt`, `PROGRESS.md` | Large detailed history records; consult only relevant entries. |
@@ -62,7 +62,7 @@ Then load only the relevant references:
 No lint or typecheck script exists. Run the smallest check that covers the change:
 
 - `npm run build:bundles` — regenerate `dist/` bundles + manifest from source (after any `Core/`, `UI/`, `Features/` or `scripts/build-config.js` change).
-- `npm test` — full suite (`node --test`, 93 files); `node --test Tests/<Name>.test.js` — focused; `npm run test:bond-engine`, `npm run test:ui`, `npm run benchmark` also exist.
+- `npm test` — full suite (`node --test`, 94 files); `node --test Tests/<Name>.test.js` — focused; `npm run test:bond-engine`, `npm run test:ui`, `npm run benchmark` also exist.
 - `git diff --exit-code -- dist` — CI check that committed `dist/` matches source.
 - `node --check <file>` — syntax check; `node scripts/check-ai-infra.js` — AI docs/skills/links drift check.
 - Safe loop: edit source -> `npm run build:bundles` -> focused tests -> full `npm test` -> `git diff --exit-code -- dist` -> update docs/maps -> commit source + regenerated `dist/` together. Never hand-edit `dist/`. New test files must be added to `scripts.test` in `package.json` (lead-owned).

@@ -27,7 +27,7 @@ The CI workflow `.github/workflows/bond-engine.yml` performs the same build, `gi
 ## Release checklist
 
 - [ ] All stage commits pushed to the working branch.
-- [ ] Full test suite passes (current expectation: 877 tests across 93 test files, verified 2026-12-28).
+- [ ] Full test suite passes (current expectation: 889 tests across 94 test files, verified 2026-12-29).
 - [ ] Build succeeds and `dist/` matches source exactly.
 - [ ] `dist/manifest.json` has the intended version, build ID, `minLoaderVersion`, `runtimeContract`, `protocolVersion`, 21 ordered bundles, byte sizes and SHA-256 hashes.
 - [ ] No stale extra file exists in `dist/` (the build refuses to run if one is present).

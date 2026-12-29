@@ -738,3 +738,468 @@ test("failed forced speech sends restore every-N counters so retries are determi
   assert.deepEqual(env.window.sentChats, ["I hate this", "I like this"]);
   env.stop();
 });
+
+test("speech presets integrate with replacements, blocked words, shouting and limits in the existing pipeline", async () => {
+  const env = createEnv();
+  let reply = await setConfig(env, baseConfig(), 1, "op-preset-off");
+  assert.equal(reply.status, "ok", JSON.stringify(reply.error));
+  assert.equal(env.submitChat("Can you come here?").submitted, "Can you come here?",
+    "disabled presets leave the outgoing message unchanged");
+
+  reply = await setConfig(env, baseConfig({
+    presets: { enabled: true, animal: "cow", intensity: "medium" },
+    replacements: [{ from: "hate", to: "like", mode: "chance", chance: 100 }],
+    blockedWords: ["forbidden"],
+    maxWords: { enabled: true, value: 4 },
+    maxCharsPerWord: { enabled: true, value: 6 },
+    shouting: { enabled: true, threshold: 60 }
+  }), 2, "op-preset-on");
+  assert.equal(reply.status, "ok", JSON.stringify(reply.error));
+
+  const sent = env.submitChat("I hate this room");
+  assert.equal(sent.blocked, false);
+  assert.ok(sent.submitted.includes("I like this room"),
+    "word replacement runs before the preset: " + sent.submitted);
+  assert.notEqual(sent.submitted, "I like this room", "preset sounds are added");
+  assert.match(sent.submitted, /moo|mmm/i);
+
+  const blocked = env.submitChat("this is forbidden");
+  assert.equal(blocked.blocked, true, "blocked words still block with presets enabled");
+  assert.equal(blocked.inputAfter, "this is forbidden");
+  const blockedAfterReplace = env.submitChat("I hate this forbidden room");
+  assert.equal(blockedAfterReplace.blocked, true,
+    "blocked words are checked after replacement and before presets");
+
+  // Four words is allowed even though medium presets add more words/sounds.
+  const within = env.submitChat("Can you come here?");
+  assert.equal(within.blocked, false, "preset sounds do not count against maxWords");
+  assert.match(within.submitted, /moo|mmm/i);
+  assert.equal(env.submitChat("one two three four five").blocked, true);
+  assert.equal(env.submitChat("hello world").blocked, false,
+    "preset sounds do not trip maxCharsPerWord");
+  assert.equal(env.submitChat("STOP THAT NOW").blocked, true,
+    "shouting is still blocked when presets are enabled");
+
+  reply = await setConfig(env, baseConfig({
+    presets: { enabled: true, animal: "dog", intensity: "extreme" },
+    shouting: { enabled: true, threshold: 60 },
+    maxCharsPerWord: { enabled: true, value: 6 }
+  }), 3, "op-preset-dog");
+  assert.equal(reply.status, "ok", JSON.stringify(reply.error));
+  const calm = env.submitChat("hello friend");
+  assert.equal(calm.blocked, false,
+    "uppercase extreme dog sounds are added after shouting and word-length checks");
+  assert.match(calm.submitted, /woof|ruff|arf|bark/i);
+  assert.equal(env.submitChat("STOP THAT NOW").blocked, true);
+
+  reply = await setConfig(env, baseConfig({
+    presets: { enabled: true, animal: "cow", intensity: "medium" }
+  }), 4, "op-preset-nocompound");
+  assert.equal(reply.status, "ok", JSON.stringify(reply.error));
+  const once = env.submitChat("Can you come here?");
+  assert.equal(once.blocked, false);
+  const twice = env.submitChat(once.submitted);
+  assert.equal(twice.blocked, false);
+  assert.equal(twice.submitted, once.submitted,
+    "re-sending an already transformed message does not compound sounds");
+
+  reply = await setConfig(env, baseConfig({
+    presets: { enabled: false, animal: "dog", intensity: "extreme" }
+  }), 5, "op-preset-disabled");
+  assert.equal(reply.status, "ok", JSON.stringify(reply.error));
+  assert.equal(env.submitChat("Can you come here?").submitted, "Can you come here?",
+    "disabling presets restores the unchanged pipeline");
+  env.stop();
+});
+
+test("speech presets persist through control state, respect disable and reject malformed settings", async () => {
+  const env = createEnv();
+  let reply = await setConfig(env, baseConfig({
+    presets: { enabled: true, animal: "fox", intensity: "strong" }
+  }), 1, "op-preset-store-1");
+  assert.equal(reply.status, "ok", JSON.stringify(reply.error));
+  assert.deepEqual(plain(env.store.getImposedControl("2", "speech-controls").payload.presets),
+    { enabled: true, animal: "fox", intensity: "strong" },
+    "the imposed control record persists the preset selection");
+  assert.deepEqual(plain(env.window.PuppetClientSpeechControlsIntegration.getConfig().presets),
+    { enabled: true, animal: "fox", intensity: "strong" });
+  assert.match(env.submitChat("Can you come here?").submitted, /yip|hehe|kya/i);
+
+  reply = await setConfig(env, baseConfig({
+    presets: { enabled: true, animal: "mouse", intensity: "light" }
+  }), 5, "op-preset-store-2");
+  assert.equal(reply.status, "ok", JSON.stringify(reply.error));
+  assert.match(env.submitChat("Can you come here?").submitted, /squeak|eek|eep|squee/i);
+
+  const stale = await setConfig(env, baseConfig({
+    presets: { enabled: true, animal: "cat", intensity: "extreme" }
+  }), 2, "op-preset-stale");
+  assert.equal(stale.status, "error");
+  assert.equal(stale.error.code, "STALE_CONTROL_REVISION",
+    "an older preset change cannot overwrite the newer configuration");
+  assert.deepEqual(plain(env.window.PuppetClientSpeechControlsIntegration.getConfig().presets),
+    { enabled: true, animal: "mouse", intensity: "light" });
+
+  const invalidCases = [
+    { enabled: "yes" },
+    { animal: "dragon" },
+    { intensity: "mega" },
+    "cow"
+  ];
+  let revision = 10;
+  for (const presets of invalidCases) {
+    revision += 1;
+    const rejected = await setConfig(env, baseConfig({ presets }), revision,
+      "op-preset-invalid-" + revision);
+    assert.equal(rejected.status, "error", "rejects malformed presets: " + JSON.stringify(presets));
+    assert.ok(/preset/i.test(rejected.error.message || ""), rejected.error.message);
+  }
+  assert.deepEqual(plain(env.window.PuppetClientSpeechControlsIntegration.getConfig().presets),
+    { enabled: true, animal: "mouse", intensity: "light" },
+    "rejected settings never replace the active preset");
+
+  const current = env.window.PuppetClientSpeechControlsIntegration.getConfig();
+  reply = await setConfig(env, { ...current, enabled: false }, 30, "op-preset-disable-2");
+  assert.equal(reply.status, "ok", JSON.stringify(reply.error));
+  const imposedOff = env.store.getImposedControl("2", "speech-controls");
+  assert.equal(imposedOff.enabled, false);
+  assert.equal(imposedOff.status, "disabled");
+  assert.deepEqual(plain(imposedOff.payload.presets),
+    { enabled: true, animal: "mouse", intensity: "light" },
+    "disabling Speech Controls preserves the preset selection");
+  assert.equal(env.submitChat("Can you come here?").submitted, "Can you come here?",
+    "top-level disable stops all preset transformation");
+
+  reply = await setConfig(env, { ...current, enabled: true }, 31, "op-preset-reenable-2");
+  assert.equal(reply.status, "ok", JSON.stringify(reply.error));
+  assert.deepEqual(plain(env.window.PuppetClientSpeechControlsIntegration.getConfig().presets),
+    { enabled: true, animal: "mouse", intensity: "light" });
+  assert.match(env.submitChat("Can you come here?").submitted, /squeak|eek|eep|squee/i,
+    "re-enabling restores the preserved preset");
+
+  // Replaying the same operation at the same revision is idempotent.
+  const replay = await env.send({
+    requestId: "req-preset-replay",
+    command: "speech-controls.set",
+    payload: { ...current, enabled: true },
+    controlRevision: 31,
+    operationId: "op-preset-reenable-2"
+  });
+  assert.equal(replay.status, "ok", JSON.stringify(replay.error));
+  assert.deepEqual(plain(env.store.getImposedControl("2", "speech-controls").payload.presets),
+    { enabled: true, animal: "mouse", intensity: "light" });
+  env.stop();
+});
+
+test("forced speech applies presets once, is deterministic per operation and never compounds", async () => {
+  const env = createEnv();
+  const configured = await setConfig(env, baseConfig({
+    presets: { enabled: true, animal: "cat", intensity: "extreme" }
+  }), 1, "op-preset-fs-config");
+  assert.equal(configured.status, "ok", JSON.stringify(configured.error));
+  env.window.sentChats.length = 0;
+  const sendSay = (requestId, operationId, message) => env.send({
+    requestId,
+    command: "speech-controls.say",
+    payload: { message, operationId }
+  });
+
+  const first = await sendSay("req-preset-say-1", "op-preset-say-1", "Can you come here?");
+  assert.equal(first.status, "ok", JSON.stringify(first.error));
+  assert.equal(first.result.sent, true);
+  assert.match(first.result.text, /nya|mew|mrrp|prr|meow/i);
+  assert.ok(first.result.text.includes("Can you") && first.result.text.includes("here"),
+    "forced speech keeps the original wording: " + first.result.text);
+  assert.deepEqual(env.window.sentChats, [first.result.text]);
+
+  const retry = await sendSay("req-preset-say-2", "op-preset-say-1", "Can you come here?");
+  assert.equal(retry.status, "ok");
+  assert.equal(retry.result.duplicate, true);
+  assert.equal(retry.result.text, first.result.text, "a retry returns the exact same text");
+  assert.deepEqual(env.window.sentChats, [first.result.text],
+    "a duplicate operation sends nothing and compounds nothing");
+
+  const already = await sendSay("req-preset-say-3", "op-preset-say-3", first.result.text);
+  assert.equal(already.status, "ok", JSON.stringify(already.error));
+  assert.equal(already.result.text, first.result.text,
+    "already-transformed forced speech is not transformed again");
+  assert.equal(already.result.changed, false);
+  assert.equal(env.window.sentChats.length, 2);
+  env.stop();
+});
+
+test("presets never push chat or forced speech past the platform length limit", async () => {
+  const env = createEnv();
+  let reply = await setConfig(env, baseConfig({
+    presets: { enabled: true, animal: "mouse", intensity: "extreme" }
+  }), 1, "op-length-config");
+  assert.equal(reply.status, "ok", JSON.stringify(reply.error));
+  env.window.sentChats.length = 0;
+  const long = "hello world ".repeat(208).trim(); // 2495 characters
+  assert.ok(long.length <= 2500);
+
+  const forced = await env.send({
+    requestId: "req-length-say",
+    command: "speech-controls.say",
+    payload: { message: long, operationId: "op-length-say" }
+  });
+  assert.equal(forced.status, "ok", JSON.stringify(forced.error));
+  assert.equal(forced.result.sent, true);
+  assert.ok(forced.result.text.length <= 2500, "forced speech stays within the hard limit");
+  assert.equal(forced.result.text, long, "presets are skipped instead of overflowing");
+  assert.equal(forced.result.changed, false);
+  assert.deepEqual(env.window.sentChats, [long]);
+
+  const short = await env.send({
+    requestId: "req-length-short",
+    command: "speech-controls.say",
+    payload: { message: "Can you come here?", operationId: "op-length-short" }
+  });
+  assert.equal(short.status, "ok", JSON.stringify(short.error));
+  assert.ok(short.result.text.length > "Can you come here?".length,
+    "shorter messages still receive presets");
+
+  // Ordinary room chat also respects the input's maxLength for preset additions.
+  env.inputChat.maxLength = 25;
+  const capped = env.submitChat("Can you come here?");
+  assert.equal(capped.blocked, false);
+  assert.equal(capped.submitted, "Can you come here?",
+    "ordinary chat skips presets that would overflow InputChat.maxLength");
+  env.inputChat.maxLength = 2500;
+
+  // Replacements that overflow the hard limit are rejected before sending.
+  reply = await setConfig(env, baseConfig({
+    replacements: [{ from: "x", to: "b".repeat(40) }]
+  }), 2, "op-length-replace");
+  assert.equal(reply.status, "ok", JSON.stringify(reply.error));
+  env.window.sentChats.length = 0;
+  const oversized = "x " + "a ".repeat(1245);
+  assert.ok(oversized.length <= 2500 && oversized.length > 2400);
+  const rejected = await env.send({
+    requestId: "req-length-replace",
+    command: "speech-controls.say",
+    payload: { message: oversized, operationId: "op-length-replace" }
+  });
+  assert.equal(rejected.status, "error");
+  assert.equal(rejected.error.code, "MESSAGE_TOO_LONG");
+  assert.equal(env.window.sentChats.length, 0, "oversized transformed text is not sent");
+  env.stop();
+});
+
+function createFakeDom() {
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = String(tag || "div").toUpperCase();
+      this.children = [];
+      this.parentNode = null;
+      this.listeners = new Map();
+      this.attributes = new Map();
+      this.dataset = {};
+      this.className = "";
+      this.id = "";
+      this.textContent = "";
+      this.value = "";
+      this.checked = false;
+      this.disabled = false;
+      this.hidden = false;
+      this.type = "";
+      this.style = {};
+      const setClasses = (name, force) => {
+        const set = new Set(String(this.className || "").split(/\s+/).filter(Boolean));
+        const on = force === undefined ? !set.has(name) : !!force;
+        if (on) set.add(name);
+        else set.delete(name);
+        this.className = [...set].join(" ");
+        return on;
+      };
+      this.classList = {
+        toggle: setClasses,
+        add: (...names) => { for (const name of names) setClasses(name, true); },
+        remove: (...names) => { for (const name of names) setClasses(name, false); },
+        contains: name => String(this.className).split(/\s+/).includes(name)
+      };
+    }
+    append(...nodes) { for (const node of nodes) this.appendChild(node); }
+    appendChild(node) {
+      if (node && typeof node === "object") {
+        node.parentNode = this;
+        this.children.push(node);
+      }
+      return node;
+    }
+    replaceChildren(...nodes) {
+      this.children = [];
+      this.append(...nodes);
+    }
+    setAttribute(name, value) {
+      this.attributes.set(name, String(value));
+      if (name === "id") this.id = String(value);
+    }
+    getAttribute(name) {
+      return this.attributes.has(name) ? this.attributes.get(name) : null;
+    }
+    removeAttribute(name) { this.attributes.delete(name); }
+    addEventListener(type, fn) {
+      const list = this.listeners.get(type) || [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    removeEventListener(type, fn) {
+      const list = this.listeners.get(type) || [];
+      const index = list.indexOf(fn);
+      if (index >= 0) list.splice(index, 1);
+    }
+    dispatch(type) {
+      for (const fn of [...(this.listeners.get(type) || [])]) {
+        fn({ key: "", preventDefault() {}, stopPropagation() {}, target: this });
+      }
+    }
+    focus() {}
+    remove() { this.removed = true; }
+  }
+  function walk(node, visit) {
+    visit(node);
+    for (const child of node.children || []) walk(child, visit);
+  }
+  function find(rootNode, predicate) {
+    const found = [];
+    walk(rootNode, node => { if (predicate(node)) found.push(node); });
+    return found;
+  }
+  const document = {
+    createElement(tag) { return new FakeElement(tag); },
+    getElementById() { return null; }
+  };
+  return { FakeElement, document, find };
+}
+
+test("Speech Presets workspace panel previews locally, sends only on Apply and exposes the mini toggle", () => {
+  const controlSource = fs.readFileSync(path.join(root, "Features/Controls/Speech-Controls.js"), "utf8");
+  assert.match(controlSource, /\["presets", "Speech Presets"\]/);
+  assert.match(controlSource, /RULES\.PRESET_ANIMALS/);
+  assert.match(controlSource, /RULES\.PRESET_INTENSITIES/);
+  assert.match(controlSource, /RULES\.previewSpeechPreset\(/);
+  assert.match(controlSource, /aria-label", "Enable Speech Presets"/);
+  assert.match(controlSource, /\{ type: "toggle", key: "presets\.enabled", label: "Speech presets" \}/);
+  assert.equal(/innerHTML/.test(controlSource), false, "the workspace never uses innerHTML");
+  const previewFn = /function updatePresetPreview\([^)]*\) \{[\s\S]*?\n      \}/.exec(controlSource);
+  assert.ok(previewFn, "updatePresetPreview is present");
+  assert.equal(/sendCommand|setSetting|api\.send/.test(previewFn[0]), false,
+    "the preview never sends commands or writes settings");
+
+  const dom = createFakeDom();
+  const silent = { info() {}, warn() {}, error() {}, log() {} };
+  const window = {
+    console: silent,
+    document: dom.document,
+    PuppetClientControlPanel: {
+      registerControl(definition) { window.__speechDefinition = definition; return () => {}; }
+    }
+  };
+  window.window = window;
+  const context = vm.createContext({
+    window, document: dom.document, console: silent, Intl, Date, Math, setTimeout, clearTimeout
+  });
+  vm.runInContext(sources.rules, context, { filename: "Features/Speech-Rules.js" });
+  vm.runInContext(controlSource, context, { filename: "Features/Controls/Speech-Controls.js" });
+  const RULES = window.PuppetClientSpeechRules;
+  const definition = window.__speechDefinition;
+  assert.ok(definition && definition.id === "speech-controls");
+
+  const commands = [];
+  const workspace = new dom.FakeElement("div");
+  const peer = { id: "2", label: "Puppet", bonded: true };
+  const mountContext = {
+    getSelectedParticipant: () => peer,
+    getSetting: () => null,
+    onSelectionChange: () => () => {},
+    onParticipantStatus: () => () => {},
+    onResponse: () => () => {},
+    getControlStatus: () => ({ status: "none" }),
+    sendCommand(command, payload, peerId) {
+      commands.push({ command, payload: plain(payload), peerId });
+      return "req-" + commands.length;
+    }
+  };
+  const cleanup = definition.mount(mountContext, workspace);
+  const rootNode = workspace.children[1];
+  const presetsSection = dom.find(rootNode, node => node.id === "pc-speech-section-presets")[0];
+  assert.ok(presetsSection, "the Speech Presets section is mounted");
+  const statusPill = dom.find(presetsSection,
+    node => node.classList && node.classList.contains("pc-speech-preset-status"))[0];
+  assert.equal(statusPill.textContent, "Off");
+  const previewOut = dom.find(presetsSection,
+    node => node.classList && node.classList.contains("pc-speech-preview"))[0];
+  assert.equal(previewOut.textContent,
+    RULES.previewSpeechPreset("Can you come here?", "cow", "medium"));
+
+  const animalButtons = dom.find(presetsSection,
+    node => node.classList && node.classList.contains("pc-speech-animal"));
+  assert.equal(animalButtons.length, 6, "all six animals are offered");
+  const catButton = animalButtons.find(button => button.children[0].textContent === "Cat");
+  assert.ok(catButton);
+  catButton.dispatch("click");
+  assert.equal(previewOut.textContent,
+    RULES.previewSpeechPreset("Can you come here?", "cat", "medium"));
+  assert.equal(catButton.getAttribute("aria-pressed"), "true");
+
+  const levelButtons = dom.find(presetsSection,
+    node => node.classList && node.classList.contains("pc-speech-level"));
+  assert.equal(levelButtons.length, 4, "all four intensity levels are offered");
+  const extremeButton = levelButtons.find(button => button.textContent === "Extreme");
+  assert.ok(extremeButton);
+  extremeButton.dispatch("click");
+  assert.equal(previewOut.textContent,
+    RULES.previewSpeechPreset("Can you come here?", "cat", "extreme"));
+
+  const previewInput = dom.find(presetsSection,
+    node => node.getAttribute("aria-label") === "Preview message")[0];
+  previewInput.value = "Hello Alice at 12:30";
+  previewInput.dispatch("input");
+  assert.equal(previewOut.textContent,
+    RULES.previewSpeechPreset("Hello Alice at 12:30", "cat", "extreme"));
+  assert.equal(commands.length, 0,
+    "changing animals, intensity and preview text sends nothing");
+
+  const toggle = dom.find(presetsSection,
+    node => node.getAttribute("aria-label") === "Enable Speech Presets")[0];
+  toggle.checked = true;
+  toggle.dispatch("change");
+  assert.equal(statusPill.textContent, "Active · Cat · Extreme");
+  const apply = dom.find(rootNode,
+    node => node.tagName === "BUTTON" && node.textContent === "Apply to Puppet")[0];
+  assert.equal(apply.disabled, false, "dirty valid presets enable Apply on a bonded tether");
+  apply.dispatch("click");
+  assert.equal(commands.length, 1, "only Apply sends a command");
+  assert.equal(commands[0].command, "speech-controls.set");
+  assert.equal(commands[0].peerId, "2");
+  assert.equal(commands[0].payload.enabled, true);
+  assert.deepEqual(commands[0].payload.presets,
+    { enabled: true, animal: "cat", intensity: "extreme" });
+  cleanup();
+
+  const api = {
+    calls: [],
+    getControlState() { return null; },
+    get() { return null; },
+    set(key, value) { api.calls.push(["set", key, plain(value)]); },
+    send(command, payload) { api.calls.push(["send", command, plain(payload)]); }
+  };
+  const mini = definition.mini;
+  assert.ok(mini.controls.some(control =>
+    control.type === "toggle" && control.key === "presets.enabled"));
+  const miniState = mini.read(api);
+  assert.deepEqual(plain(miniState.presets),
+    { enabled: false, animal: "cow", intensity: "medium" });
+  const applied = mini.apply(api, {
+    ...miniState,
+    presets: { enabled: true, animal: "wolf", intensity: "strong" }
+  });
+  assert.equal(applied.enabled, true);
+  assert.deepEqual(plain(applied.presets),
+    { enabled: true, animal: "wolf", intensity: "strong" });
+  assert.deepEqual(api.calls.map(call => call[0]), ["set", "send"]);
+  assert.equal(api.calls[1][1], "speech-controls.set");
+  assert.deepEqual(api.calls[1][2].presets,
+    { enabled: true, animal: "wolf", intensity: "strong" });
+});

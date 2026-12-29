@@ -128,6 +128,12 @@ test("Active model predicates cover Speech Controls, Luck, Sedate, Blindness and
     const configValue = { ...SPEECH_DEFAULT, [key]: { ...SPEECH_DEFAULT[key], enabled: true } };
     assert.equal(isActive("speech-controls", snap(configValue)), true, key + " enabled rules are active");
   }
+  assert.equal(isActive("speech-controls", snap({
+    presets: { enabled: true, animal: "cat", intensity: "strong" }
+  })), true, "enabled speech presets make Speech Controls active");
+  assert.equal(isActive("speech-controls", snap({
+    presets: { enabled: false, animal: "cat", intensity: "strong" }
+  })), false, "a disabled preset selection does not activate Speech Controls");
   assert.equal(isActive("speech-controls", snap({ blockedWords: ["old"] }, { record: record({}, false) })), false,
     "an explicit clear record suppresses stale speech settings");
   assert.equal(isActive("speech-controls", snap(null, { record: record({ blockedWords: ["remote"] }) })), true);
@@ -329,7 +335,8 @@ test("Action plans cover all seventeen controls plus Watermark with real command
     ["speech-controls", snap({ blockedWords: ["bad"] }), "speech-controls.set", null, "state", true,
       { enabled: false, blockedWords: ["bad"], replacements: [], shouting: { enabled: false, threshold: 60 },
         maxWords: { enabled: false, value: 10 }, minWords: { enabled: false, value: 1 },
-        maxCharsPerWord: { enabled: false, value: 12 } }],
+        maxCharsPerWord: { enabled: false, value: 12 },
+        presets: { enabled: false, animal: "cow", intensity: "medium" } }],
     ["luck", snap({ enabled: true, luck: 42 }), "luck.set", { enabled: false, luck: 42 }, "state", true, { enabled: false, luck: 42 }],
     ["sedate", snap({ blockCommunication: true }), "sedate.set", { blockSelfEscape: false, blockTyingOthers: false, blockCommunication: false }, "state", true, null],
     ["blindness", snap({ blurEnabled: true }), "blindness.set", null, "state", true, null],
@@ -381,7 +388,8 @@ test("Action plans preserve each feature's settings and remove only the active b
   assert.deepEqual(clone(speech.payload), {
     enabled: false, blockedWords: ["secret"], replacements: ["a:b"],
     shouting: { enabled: true, threshold: 75 }, maxWords: { enabled: true, value: 20 },
-    minWords: { enabled: false, value: 3 }, maxCharsPerWord: { enabled: true, value: 9 }
+    minWords: { enabled: false, value: 3 }, maxCharsPerWord: { enabled: true, value: 9 },
+    presets: { enabled: false, animal: "cow", intensity: "medium" }
   }, "Speech Controls disables with its full preserved configuration instead of clear");
   assert.deepEqual(clone(speech.settingValue), clone(speech.payload));
   assert.deepEqual(clone(speech.publishState), clone(speech.payload));
@@ -1523,7 +1531,8 @@ test("Active sync Speech Controls disable preserves the complete saved configura
     shouting: { enabled: true, threshold: 75 },
     maxWords: { enabled: true, value: 20 },
     minWords: { enabled: false, value: 3 },
-    maxCharsPerWord: { enabled: true, value: 9 }
+    maxCharsPerWord: { enabled: true, value: 9 },
+    presets: { enabled: true, animal: "fox", intensity: "strong" }
   };
   env.fake.setSetting("speech-controls", "state", speech, "2");
   const events = [];
@@ -1550,6 +1559,8 @@ test("Active sync Speech Controls disable preserves the complete saved configura
     "the saved configuration is untouched before confirmation");
 
   const disabled = { ...speech, enabled: false };
+  assert.deepEqual(disabled.presets, { enabled: true, animal: "fox", intensity: "strong" },
+    "the disable fixture keeps the saved preset selection");
   env.fake.setRecord("speech-controls", {
     controlId: "speech-controls", enabled: false, payload: disabled, status: "confirmed",
     revision: 2, operationId: "req-1"

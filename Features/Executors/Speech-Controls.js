@@ -159,7 +159,7 @@
               engine.restoreCounters(counterSnapshot);
             }
           };
-          const outcome = engine.evaluate(draft);
+          const outcome = engine.evaluate(draft, { maxLength: chatLimit() });
           if (!outcome.ok) {
             // Keep the unsent message in the chat input. Returning true
             // consumes the send attempt so the game does not clear or send it.
@@ -272,7 +272,8 @@
             respond("ok", { ...prior.result, duplicate: true }, null);
             return;
           }
-          const validated = RULES.validateForcedMessage(payload.message, chatLimit());
+          const limit = chatLimit();
+          const validated = RULES.validateForcedMessage(payload.message, limit);
           if (!validated.ok) {
             respond("error", null, { code: validated.code, message: validated.error });
             return;
@@ -316,7 +317,7 @@
           };
           // The operation ID is the deterministic seed: a retried transport
           // delivery gets the same chance/every-N transformation.
-          const outcome = engine.evaluate(validated.text, { seed: operationId });
+          const outcome = engine.evaluate(validated.text, { seed: operationId, maxLength: limit });
           if (!outcome.ok) {
             // Forced Speech is rejected back to the Puppeteer without a
             // room-visible rejection message.
@@ -324,6 +325,16 @@
               code: "SPEECH_REJECTED",
               reason: outcome.reason,
               message: RULES.feedbackFor(outcome.reason, playerName(), outcome.value)
+            });
+            return;
+          }
+          // Hard platform invariant: the final sent text (after replacements
+          // and presets) must never exceed the chat length limit.
+          if (outcome.output.length > limit) {
+            restoreCounters();
+            respond("error", null, {
+              code: "MESSAGE_TOO_LONG",
+              message: "The message cannot exceed " + limit + " characters."
             });
             return;
           }

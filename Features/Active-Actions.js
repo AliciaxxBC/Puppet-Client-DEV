@@ -18,7 +18,7 @@
     "position-controller": "positionController",
     "puppet-size": "puppetSize"
   });
-  const SPEECH_KEYS = Object.freeze(["blockedWords", "replacements", "shouting", "maxWords", "minWords", "maxCharsPerWord"]);
+  const SPEECH_KEYS = Object.freeze(["blockedWords", "replacements", "shouting", "maxWords", "minWords", "maxCharsPerWord", "presets"]);
   const ORGASM_KEYS = Object.freeze(["lockEnabled", "permissionMode", "timer"]);
   const POSITION_KEYS = Object.freeze([
     "upperPose", "lowerPose", "fullPose", "lockEnabled", "locked",
@@ -175,6 +175,11 @@
       enabled: isObject(source[key]) && source[key].enabled === true,
       [field]: clampInt(isObject(source[key]) ? source[key][field] : null, min, max, fallback)
     });
+    const preset = isObject(source.presets) ? source.presets : {};
+    const presetAnimal = ["cow", "cat", "dog", "wolf", "fox", "mouse"].includes(preset.animal)
+      ? preset.animal : "cow";
+    const presetIntensity = ["light", "medium", "strong", "extreme"].includes(preset.intensity)
+      ? preset.intensity : "medium";
     return {
       enabled: false,
       blockedWords: Array.isArray(source.blockedWords) ? clone(source.blockedWords) : [],
@@ -182,7 +187,12 @@
       shouting: group("shouting", "threshold", 50, 100, 60),
       maxWords: group("maxWords", "value", 0, 10000, 10),
       minWords: group("minWords", "value", 0, 10000, 1),
-      maxCharsPerWord: group("maxCharsPerWord", "value", 1, 200, 12)
+      maxCharsPerWord: group("maxCharsPerWord", "value", 1, 200, 12),
+      presets: {
+        enabled: preset.enabled === true,
+        animal: presetAnimal,
+        intensity: presetIntensity
+      }
     };
   }
 
