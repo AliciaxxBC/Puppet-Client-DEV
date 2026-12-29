@@ -176,8 +176,11 @@
       [field]: clampInt(isObject(source[key]) ? source[key][field] : null, min, max, fallback)
     });
     const preset = isObject(source.presets) ? source.presets : {};
-    const presetAnimal = ["cow", "cat", "dog", "wolf", "fox", "mouse"].includes(preset.animal)
-      ? preset.animal : "cow";
+    const rules = ROOT.PuppetClientSpeechRules;
+    const presetAnimal = rules && typeof rules.isPresetAnimal === "function"
+      ? (rules.isPresetAnimal(preset.animal) ? preset.animal : "cow")
+      : (["baby", "cat", "dog", "cow", "wolf", "fox", "mouse"].includes(preset.animal)
+        ? preset.animal : "cow");
     const presetIntensity = ["light", "medium", "strong", "extreme"].includes(preset.intensity)
       ? preset.intensity : "medium";
     return {

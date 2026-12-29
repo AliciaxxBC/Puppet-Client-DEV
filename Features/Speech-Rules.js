@@ -253,7 +253,7 @@
         }
         if (raw.animal !== undefined) {
           if (!isPresetAnimal(raw.animal)) {
-            errors.push("Animal preset must be cow, cat, dog, wolf, fox or mouse.");
+            errors.push("Speech preset must be baby, cat, dog, cow, wolf, fox or mouse.");
           } else {
             config.presets.animal = raw.animal;
           }
@@ -1079,148 +1079,82 @@
   }
 
   // ---- Speech presets ------------------------------------------------------
+  // Deterministic linguistic presets: tokenise, protect non-speech tokens,
+  // apply phrase/word dictionaries, then preset-specific phonetics, then
+  // context-aware expressions. Every rule set is static and compiled once.
 
-  const PRESET_ANIMAL_IDS = Object.freeze(["cow", "cat", "dog", "wolf", "fox", "mouse"]);
   const PRESET_INTENSITY_IDS = Object.freeze(["light", "medium", "strong", "extreme"]);
   const DEFAULT_PRESET_ANIMAL = "cow";
   const DEFAULT_PRESET_INTENSITY = "medium";
+  const PRESET_LEVEL_INDEX = Object.freeze({ light: 0, medium: 1, strong: 2, extreme: 3 });
+  const PRESET_RULE_LEVEL = Object.freeze({ l: 0, m: 1, s: 2, x: 3 });
 
   const PRESET_ANIMALS = Object.freeze([
-    Object.freeze({ id: "cow", label: "Cow", tagline: "Gentle and relaxed", sample: "Moo~" }),
+    Object.freeze({ id: "baby", label: "Baby", tagline: "Soft and little", sample: "Hewwo~" }),
     Object.freeze({ id: "cat", label: "Cat", tagline: "Playful and curious", sample: "Nya~" }),
     Object.freeze({ id: "dog", label: "Dog", tagline: "Enthusiastic and friendly", sample: "Woof!" }),
+    Object.freeze({ id: "cow", label: "Cow", tagline: "Gentle and relaxed", sample: "Moo~" }),
     Object.freeze({ id: "wolf", label: "Wolf", tagline: "Wild and confident", sample: "Awoo~" }),
     Object.freeze({ id: "fox", label: "Fox", tagline: "Mischievous and clever", sample: "Yip~" }),
     Object.freeze({ id: "mouse", label: "Mouse", tagline: "Tiny and shy", sample: "Squeak~" })
   ]);
 
+  const PRESET_ANIMAL_IDS = Object.freeze(PRESET_ANIMALS.map(entry => entry.id));
+
   const PRESET_INTENSITIES = Object.freeze([
-    Object.freeze({ id: "light", label: "Light", description: "Adds an occasional gentle sound. The message stays almost unchanged." }),
-    Object.freeze({ id: "medium", label: "Medium", description: "Adds clear animal sounds at sentence starts and ends." }),
-    Object.freeze({ id: "strong", label: "Strong", description: "Adds frequent sounds, expressive wording and occasional drawn-out words." }),
-    Object.freeze({ id: "extreme", label: "Extreme", description: "Adds the fullest animal voice with repeated sounds and playful punctuation." })
+    Object.freeze({ id: "light", label: "Light", description: "Subtle word and sound changes. Most of the original wording stays easy to read." }),
+    Object.freeze({ id: "medium", label: "Medium", description: "Clear speech-style word changes and expressions at natural points." }),
+    Object.freeze({ id: "strong", label: "Strong", description: "Widespread pronunciation and vocabulary changes with frequent expressions." }),
+    Object.freeze({ id: "extreme", label: "Extreme", description: "The fullest speech style with strong pronunciation changes, repeated expressions and playful wording." })
   ]);
 
-  const PRESET_DATA = Object.freeze({
-    cow: Object.freeze({
-      open: ["Moo~", "Mooo~", "Mmm~", "Moo"],
-      strongOpen: ["Mmmmoo~", "Moooo~", "Mmmoo~"],
-      extremeOpen: ["Moooo~", "Mmmmmoo~", "Mmmoo moo~"],
-      end: ["Moo~", "Mmm~", "Mooo~", "Moo"],
-      strongEnd: ["Moo~", "Mmm~", "Mooo~"],
-      extremeEnd: ["Mmm~ moo moo~", "Moo moo~", "Mmmm~ moo~"],
-      excited: ["Moo!", "Moo moo!", "Mooo!"],
-      question: ["Moo?", "Mmm?", "Moo~?"],
-      soft: ["mmm~", "moo~"],
-      light: ["Moo~", "Mmm~", "Mooo~"],
-      // Match generated vocalisations, not ordinary words like "mm" or "moo".
-      detect: /\b(?:[Mm]{2,}[Oo]*|[Mm][Oo]{2,})\s*[~!?]|\bM+o{2,}(?=$|[\s,.!?;:])/,
-      energetic: false,
-      inlineQuestion: false
-    }),
-    cat: Object.freeze({
-      open: ["Nya~", "Nyan~", "Mew~", "Mrrp~"],
-      strongOpen: ["Nyaaa~", "Nyaa~", "Nyan~", "Mrrp~"],
-      extremeOpen: ["Nya nya~", "Nyan nyan~", "Nyaaa~ mew~", "Mrrp~ nya~"],
-      end: ["Nya~", "Mew~", "Mrrp~", "Prr~", "Nyan~"],
-      strongEnd: ["Nya~", "Mew~", "Nyan~", "Mrrp~"],
-      extremeEnd: ["Mew~ mrrp~ nyan!", "Nya nya~ mew~", "Mrrp~ mew~ nyan~", "Nyaaa~ prr~ mew~"],
-      excited: ["Nya!", "Mew!", "Nyan nyan!", "Meow!"],
-      question: ["Nyan?", "Mew?", "Mrrp?", "Nya?"],
-      soft: ["mew~", "mrrp~", "meow~", "prr~"],
-      light: ["Nya~", "Mew~", "Nyan~"],
-      detect: /(?:\b(?:N(?:y+a+n*|y+a+)|M(?:e+w+|e+ow+|rr+p+)|P+r+)\s*[~!?]|\b(?:n(?:y+a+n*|y+a+)|m(?:e+w+|e+ow+|rr+p+)|p+r+)~|\bnyan!)/u,
-      energetic: false,
-      inlineQuestion: true
-    }),
-    dog: Object.freeze({
-      open: ["Woof!", "Wuff!", "Arf!", "Ruff!"],
-      strongOpen: ["Ruff!", "Woof!", "Arf!", "Wuff!"],
-      extremeOpen: ["WOOF!", "RUFF!", "ARF ARF!", "WOOF WOOF!"],
-      end: ["Woof!", "Wuff!", "Arf!", "Bark!"],
-      strongEnd: ["Woof woof!", "Ruff ruff!", "Arf arf!", "Bark bark!"],
-      extremeEnd: ["Arf arf!", "Woof woof woof!", "Ruff ruff!", "Bark bark woof!"],
-      excited: ["Woof woof!", "Bark bark!", "Arf arf!", "Woof!"],
-      question: ["Woof?", "Wuff?", "Ruff?", "Arf?"],
-      soft: ["woof~", "wuff~"],
-      light: ["Woof!", "Wuff!", "Arf!"],
-      detect: /(?:\b(?:Woof|Wuff|Ruff|Arf|Bark)(?:\s+(?:woof|wuff|ruff|arf|bark))*\s*[!?]|\b(?:WOOF|RUFF|ARF)(?:\s+(?:WOOF|RUFF|ARF|woof))?[!?]|\b(?:woof|wuff)~)/,
-      energetic: true,
-      inlineQuestion: false
-    }),
-    wolf: Object.freeze({
-      open: ["Awoo~", "Awooo~", "Rrr~", "Grr~"],
-      strongOpen: ["Awooo~", "Awoo~", "Rrrr~", "Grrr~"],
-      extremeOpen: ["AWOOOO~", "Awooo~ awoo~", "Rrrr~ awoo~"],
-      end: ["Awoo~", "Rrr~", "Grr~", "Howl~"],
-      strongEnd: ["Awoo~", "Rrr~", "Grr~", "Howl~"],
-      extremeEnd: ["Rrrr~ awoo awoo~", "Awoo awoo~", "Grr~ awooo~", "Howl~ awoo~"],
-      excited: ["Awoo!", "Howl!", "Grr!", "Rrrr!"],
-      question: ["Awoo?", "Rrr?", "Grr?", "Howl?"],
-      soft: ["rrr~", "grr~", "awoo~"],
-      light: ["Awoo~", "Rrr~", "Howl~"],
-      detect: /(?:\b(?:A(?:wo+o*|WO+O*)|How+l+|Rr+|Gr+r*)\s*[~!?]|\b(?:a(?:wo+o*)|how+l+|r{2,}|gr+r*)\s*~)/,
-      energetic: true,
-      inlineQuestion: false
-    }),
-    fox: Object.freeze({
-      open: ["Yip~", "Hehe~", "Kya~", "Yip-yip~"],
-      strongOpen: ["Hehe~", "Yip~", "Yip-yip~", "Kya~"],
-      extremeOpen: ["Yip yip~", "Hehe~ yip~", "Kya kya~", "Yip-yip yip~"],
-      end: ["Yip~", "Yip-yip!", "Hehe~", "Kya~"],
-      strongEnd: ["Yip-yip!", "Hehe~", "Yip yip!", "Kya~"],
-      extremeEnd: ["Eep~ hehe~ yip!", "Yip yip~ eep!", "Hehe~ yip yip!", "Kya~ eep~ yip!"],
-      excited: ["Yip-yip!", "Yip yip!", "Hehe!", "Kya!"],
-      question: ["Yip?", "Yip-yip?", "Kya?", "Hehe?"],
-      soft: ["yip~", "hehe~", "kya~"],
-      light: ["Yip~", "Hehe~", "Kya~"],
-      detect: /(?:\b(?:Y(?:i+p+|i+p+-i+p+)|K(?:y+a+)|E+e+p+)\s*[~!?]|\bH(?:e+he+)\s*[~?]|\b(?:y(?:i+p+|i+p+-i+p+)|k(?:y+a+)|e+e+p+)\s*[~!?]|\bhehe~)/,
-      energetic: true,
-      inlineQuestion: true
-    }),
-    mouse: Object.freeze({
-      open: ["Squeak~", "Squeee~", "Eek!", "Squeak!"],
-      strongOpen: ["Squeak~", "Squeee~", "Squeeeak~", "Squeak!"],
-      extremeOpen: ["Squeeeak~", "Squeak squeak~", "Squeak~ eep~", "Eeep~ squeak~"],
-      end: ["Squeak~", "Eep~", "Eek!", "Squeak!"],
-      strongEnd: ["Eek!", "Squeak~", "Eep eep!", "Squee~"],
-      extremeEnd: ["Squeak eep!", "Squeak squeak!", "Eek eep!", "Squeeeak~ eek!"],
-      excited: ["Eek!", "Squeak!", "Eep eep!", "Squeeeak!"],
-      question: ["Squeak?", "Eek?", "Squee?", "Squeak!?"],
-      soft: ["squeak~", "eep~", "eek~"],
-      light: ["Squeak~", "Eek!", "Squeee~"],
-      detect: /\b(?:squ+e+a*k+|ee+k+|ee+p+|squ+e+)\s*[~!?]/i,
-      energetic: true,
-      inlineQuestion: false
-    })
-  });
+  // Shared primitives ---------------------------------------------------------
 
-  const PRESET_LEVELS = Object.freeze({
-    light: Object.freeze({ budget: 1 }),
-    medium: Object.freeze({ budget: 6 }),
-    strong: Object.freeze({ budget: 10 }),
-    extreme: Object.freeze({ budget: 16 })
-  });
+  const PRESET_ABBREVIATIONS = /^(?:mr|mrs|ms|dr|prof|sr|jr|st|mt|vs|etc|inc|ltd|dept|fig|vol|approx)$/i;
+  const PRESET_SCAN_RE = /(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+\.\w+|`[^`]*`|[@#][A-Za-z0-9_]+|\d[\d:.,/-]*\d|\d|[A-Za-z]+(?:['\u2019][A-Za-z]+)*|[^\x00-\x7F]+/g;
+  const PRESET_ADJACENT = /[A-Za-z0-9_\p{L}]/u;
+  const PRESET_LOWER_WORD = /^[a-z]+(?:['\u2019][a-z]+)*$/;
+  const PRESET_TITLE_WORD = /^[A-Z][a-z]+(?:['\u2019][a-z]+)*$/;
+  const PRESET_I_WORD = /^I(?:['\u2019][a-z]+)?$/;
+  const PRESET_ACRONYM = /^[A-Z]{2,}$/;
+  const PRESET_ASCII_WORD = /^[A-Za-z]+(?:['\u2019][A-Za-z]+)*$/;
+  const PRESET_SOUND_WORDS = new Set([
+    "woof", "wuff", "ruff", "arf", "bark", "nya", "nyan", "mew", "meow",
+    "mrrp", "prr", "moo", "mmm", "awoo", "howl", "grr", "rrr", "yip",
+    "yip-yip", "kya", "eep", "eek", "squeak", "sque"
+  ]);
+  const PRESET_ROOM_CONTENT = "PuppetClient";
 
-  function isPresetAnimal(value) {
-    return typeof value === "string" && PRESET_ANIMAL_IDS.includes(value);
+  function isOrdinarySpeechChat(text) {
+    const value = String(text == null ? "" : text).trim();
+    if (!value) return false;
+    if (value === PRESET_ROOM_CONTENT) return false;
+    // Slash commands, whispers, emotes, dot commands, exclamation commands,
+    // OOC and bracket syntax are not ordinary room chat.
+    if (/^[\/.!\*$\(\[]/u.test(value)) return false;
+    return true;
   }
 
-  function isPresetIntensity(value) {
-    return typeof value === "string" && PRESET_INTENSITY_IDS.includes(value);
+  function presetHash(value) {
+    return hashSeed(String(value));
   }
 
-  function defaultPresets() {
-    return { enabled: false, animal: DEFAULT_PRESET_ANIMAL, intensity: DEFAULT_PRESET_INTENSITY };
+  function presetRoll(seed, salt, mod) {
+    return ((presetHash(seed + "|" + salt) >>> 8) % mod);
   }
 
-  function sanitisePresets(value) {
-    const base = defaultPresets();
-    if (!isObject(value)) return base;
-    if (typeof value.enabled === "boolean") base.enabled = value.enabled;
-    if (isPresetAnimal(value.animal)) base.animal = value.animal;
-    if (isPresetIntensity(value.intensity)) base.intensity = value.intensity;
-    return base;
+  function pickPresetSound(list, seed, salt, used) {
+    if (!list || !list.length) return "";
+    if (list.length === 1) return list[0];
+    const start = presetHash(seed + "|" + salt) % list.length;
+    for (let offset = 0; offset < list.length; offset += 1) {
+      const candidate = list[(start + offset) % list.length];
+      if (!used.has(candidate)) {
+        used.add(candidate);
+        return candidate;
+      }
+    }
+    return list[start];
   }
 
   function presetUrlEndAt(text, index) {
@@ -1235,8 +1169,6 @@
     while (cursor < text.length && !/\s/.test(text.charAt(cursor))) cursor += 1;
     return cursor;
   }
-
-  const PRESET_ABBREVIATIONS = /^(?:mr|mrs|ms|dr|prof|sr|jr|st|mt|vs|etc|inc|ltd|co|no|dept|fig|vol|approx|e\.g|i\.e|a\.m|p\.m)$/i;
 
   function presetIsAbbreviation(source, dotIndex) {
     const match = /([A-Za-z][A-Za-z.]*)$/.exec(source.slice(0, dotIndex));
@@ -1260,10 +1192,7 @@
       if (urlEnd > index) { index = urlEnd; continue; }
       const ch = source.charAt(index);
       if (ch === "\n" || ch === "\r") {
-        if (index > start) {
-          segments.push(source.slice(start, index));
-          start = index;
-        }
+        if (index > start) { segments.push(source.slice(start, index)); start = index; }
         index += 1;
         continue;
       }
@@ -1327,239 +1256,787 @@
     return { words, question, exclaim, greeting, ack, uncertain };
   }
 
-  function presetUrlRanges(text) {
-    const ranges = [];
-    const pattern = /(?:https?:\/\/|www\.)\S+/gi;
-    let match;
-    while ((match = pattern.exec(text))) ranges.push([match.index, match.index + match[0].length]);
-    return ranges;
+  function presetAdaptCase(replacement, token) {
+    let text = String(replacement || "");
+    if (!text) return text;
+    if (token.raw.includes("\u2019") && text.includes("'")) {
+      text = text.replace(/'/g, "\u2019");
+    }
+    if (token.style === "upper") return text.toUpperCase();
+    if (token.style === "title" || token.style === "i") {
+      return text.charAt(0).toUpperCase() + text.slice(1);
+    }
+    return text;
   }
 
-  function elongatePresetWord(word) {
-    const match = /[aeiou]+/.exec(word);
-    if (!match) return word;
-    const vowel = match[0];
-    // Keep digraphs and diphthongs intact: "friend" -> "frieend", not "frieind".
-    const last = vowel.charAt(vowel.length - 1);
-    const stretched = vowel.length === 1 ? vowel + vowel + vowel : vowel + last + last;
-    return word.slice(0, match.index) + stretched + word.slice(match.index + vowel.length);
-  }
-
-  const PRESET_WORD_NEIGHBOUR = /[\p{L}\p{N}\p{M}_'\u2019@:.\/-]/u;
-
-  function elongatePresetBody(body, seed, salt, maxCount) {
-    if (!(maxCount > 0)) return body;
-    const ranges = presetUrlRanges(body);
-    const candidates = [];
-    const pattern = /[A-Za-z]+/g;
+  function tokenizePresetBody(body) {
+    const tokens = [];
+    PRESET_SCAN_RE.lastIndex = 0;
     let match;
-    while ((match = pattern.exec(body))) {
+    while ((match = PRESET_SCAN_RE.exec(body))) {
+      const raw = match[0];
       const start = match.index;
-      const end = start + match[0].length;
-      const word = match[0];
-      if (!/^[a-z]{4,}$/.test(word)) continue;
-      if (!/[aeiou]/.test(word) || /(.)\1\1/.test(word)) continue;
-      if (!body.slice(0, start).trim()) continue;
-      if (ranges.some(range => start < range[1] && end > range[0])) continue;
+      const end = start + raw.length;
       const before = start > 0 ? body.charAt(start - 1) : "";
       const after = end < body.length ? body.charAt(end) : "";
-      // Unicode-aware boundaries: never stretch a word next to "café" or CJK text.
-      if (before && PRESET_WORD_NEIGHBOUR.test(before)) continue;
-      if (after && PRESET_WORD_NEIGHBOUR.test(after)) continue;
-      candidates.push({ start, end, word });
-    }
-    if (!candidates.length) return body;
-    const count = Math.min(maxCount, candidates.length);
-    const chosen = new Set();
-    for (let slot = 0; slot < count; slot += 1) {
-      let index = hashSeed(seed + "|" + salt + "|" + slot) % candidates.length;
-      let tries = 0;
-      while (chosen.has(index) && tries < candidates.length) {
-        index = (index + 1) % candidates.length;
-        tries += 1;
+      const adjacent = (before && PRESET_ADJACENT.test(before)) ||
+        (after && PRESET_ADJACENT.test(after));
+      let style = "other";
+      let protectedToken = false;
+      let isWord = false;
+      const first = raw.charAt(0);
+      if (/^(?:https?:|www\.|[@#`]|[\w.+-]+@)/.test(raw)) {
+        protectedToken = true;
+      } else if (/^\d/.test(raw)) {
+        protectedToken = true;
+      } else if (!PRESET_ASCII_WORD.test(raw) && /[^\x00-\x7F]/.test(raw)) {
+        protectedToken = true;
+      } else if (/^[A-Za-z]/.test(raw)) {
+        isWord = true;
+        if (adjacent || /[\d_]/.test(raw)) {
+          protectedToken = true;
+        } else if (PRESET_I_WORD.test(raw)) {
+          style = "i";
+        } else if (PRESET_ACRONYM.test(raw)) {
+          style = "upper";
+        } else if (PRESET_LOWER_WORD.test(raw)) {
+          style = "lower";
+        } else if (PRESET_TITLE_WORD.test(raw)) {
+          style = "title";
+        } else {
+          protectedToken = true;
+          style = "mixed";
+        }
+        if (!protectedToken && style !== "i" && after === "." &&
+            PRESET_ABBREVIATIONS.test(raw)) {
+          protectedToken = true;
+        }
+      } else {
+        protectedToken = true;
       }
-      if (!chosen.has(index)) chosen.add(index);
+      tokens.push({
+        raw, start, end, isWord, protected: protectedToken, style,
+        lower: raw.replace(/\u2019/g, "'").toLowerCase(),
+        render: raw, skip: false
+      });
     }
-    let out = body;
-    const items = [...chosen].map(index => candidates[index]).sort((a, b) => b.start - a.start);
-    for (const item of items) {
-      out = out.slice(0, item.start) + elongatePresetWord(item.word) + out.slice(item.end);
+    return tokens;
+  }
+
+  // Preset-specific phonetic stages -------------------------------------------
+
+  const RE_BABY_R = /r/g;
+  const RE_BABY_L = /l/g;
+  const RE_BABY_TH_END = /th$/;
+  const RE_BABY_TH = /th/g;
+  const RE_BABY_S_START = /^s(?!h)/;
+  const RE_BABY_ING = /ing$/;
+
+  function babyPhonetic(word, level) {
+    let out = word.replace(RE_BABY_R, "w").replace(RE_BABY_L, "w");
+    if (level >= 1) {
+      out = out.replace(RE_BABY_TH_END, "f").replace(RE_BABY_TH, "d").replace(RE_BABY_S_START, "sh");
+    }
+    if (level >= 2) out = out.replace(RE_BABY_ING, "in");
+    return out;
+  }
+
+  const RE_CAT_MA = /ma/g;
+  const RE_CAT_NA = /na/g;
+  const RE_CAT_VOWEL_START = /^[aeiou]/;
+  const RE_CAT_NY = /^ny/;
+  const RE_CAT_I = /^i(?:'|$)/;
+
+  function catPhonetic(word, level) {
+    if (!word.includes("'") && level >= 1 && RE_CAT_VOWEL_START.test(word) &&
+        !RE_CAT_I.test(word) && !RE_CAT_NY.test(word)) {
+      // Lingojam-style ny- prefix on vowel-initial words, growing in coverage:
+      // Medium: 4+ letters, Strong: 2+ letters, Extreme: even single "a".
+      const minLength = level >= 3 ? 1 : level === 2 ? 2 : 4;
+      if (word.length >= minLength) return "ny" + word;
+    }
+    return word.replace(RE_CAT_MA, "mya").replace(RE_CAT_NA, "nya");
+  }
+
+  const RE_DOG_ING = /ing$/;
+  const RE_DOG_FOR = /^for$/;
+  const RE_DOG_ER_END = /er$/;
+  const RE_DOG_OUGH = /ough/g;
+
+  function dogPhonetic(word, level) {
+    let out = word.replace(RE_DOG_ING, "in").replace(RE_DOG_FOR, "fur");
+    if (level >= 1) out = out.replace(RE_DOG_ER_END, "ah");
+    if (level >= 2) out = out.replace(RE_DOG_OUGH, "uff");
+    return out;
+  }
+
+  const RE_COW_VOWEL = /[aeiou]/;
+  const COW_STRETCH_LIMIT = [1, 2, 4, 8];
+
+  function cowPhonetic(word, level, context) {
+    const limit = COW_STRETCH_LIMIT[level];
+    if (context.cowStretched >= limit) return word;
+    if (!/^[a-z]+$/.test(word) || word.length < 4) return word;
+    const match = RE_COW_VOWEL.exec(word);
+    if (!match) return word;
+    const vowel = match[0];
+    if (word.includes(vowel + vowel + vowel)) return word;
+    context.cowStretched += 1;
+    return word.slice(0, match.index) + vowel + vowel + vowel + word.slice(match.index + 1);
+  }
+
+  const RE_WOLF_START_R = /^r/;
+  const RE_WOLF_GR = /gr(?!r)/g;
+  const RE_WOLF_OO = /oo/g;
+  const RE_WOLF_END_R = /r$/;
+
+  function wolfPhonetic(word, level) {
+    let out = word;
+    if (level >= 3) out = out.replace(RE_WOLF_START_R, "rrrr");
+    else if (level >= 2) out = out.replace(RE_WOLF_START_R, "rrr");
+    else if (level >= 0) out = out.replace(RE_WOLF_START_R, "rr");
+    if (level >= 2) out = out.replace(RE_WOLF_GR, level >= 3 ? "grrr" : "grr");
+    if (level >= 3) out = out.replace(RE_WOLF_OO, "ooooo").replace(RE_WOLF_END_R, "rrr");
+    else if (level >= 2) out = out.replace(RE_WOLF_OO, "oooo").replace(RE_WOLF_END_R, "rrr");
+    else if (level >= 1) out = out.replace(RE_WOLF_OO, "ooo").replace(RE_WOLF_END_R, "rr");
+    return out;
+  }
+
+  const RE_FOX_ING = /ing$/;
+  const RE_FOX_FOR = /^for$/;
+  const RE_FOX_TO = /^to$/;
+  const RE_FOX_IS = /^is$/;
+  const RE_FOX_WAS = /^was$/;
+  const RE_FOX_THIS = /^this$/;
+  const RE_FOX_BECAUSE = /^because$/;
+  const RE_FOX_S_END = /s$/;
+
+  function foxPhonetic(word, level) {
+    let out = word.replace(RE_FOX_ING, "in");
+    if (level >= 1) {
+      out = out.replace(RE_FOX_FOR, "fer").replace(RE_FOX_TO, "ta");
+    }
+    if (level >= 2) {
+      out = out.replace(RE_FOX_IS, "iz").replace(RE_FOX_WAS, "waz")
+        .replace(RE_FOX_THIS, "thiz").replace(RE_FOX_BECAUSE, "cuz");
+    }
+    if (level >= 3 && out.length >= 3 && !/ss$/.test(out) && !out.includes("'") &&
+        RE_FOX_S_END.test(out) && !/^is$/.test(word) && !/^was$/.test(word) &&
+        !/^this$/.test(word)) {
+      out = out.slice(0, -1) + "z";
     }
     return out;
   }
 
-  function presetCommaIndex(body) {
-    const ranges = presetUrlRanges(body);
-    const pattern = /,\s+/g;
-    let match;
-    while ((match = pattern.exec(body))) {
-      if (!body.slice(match.index + match[0].length).trim()) continue;
-      if (ranges.some(range => match.index >= range[0] && match.index < range[1])) continue;
-      return match.index;
+  const RE_MOUSE_R = /r/g;
+  const RE_MOUSE_ING = /ing$/;
+  const RE_MOUSE_TH_END = /th$/;
+  const RE_MOUSE_L = /l/g;
+
+  function mousePhonetic(word, level) {
+    let out = word.replace(RE_MOUSE_R, "w");
+    if (level >= 1) out = out.replace(RE_MOUSE_ING, "in");
+    if (level >= 2) out = out.replace(RE_MOUSE_TH_END, "f");
+    if (level >= 3) out = out.replace(RE_MOUSE_L, "w");
+    return out;
+  }
+
+  // Preset rule definitions ---------------------------------------------------
+
+  const PRESET_DEFS = Object.freeze({
+    baby: Object.freeze({
+      phrases: [
+        "l|thank you|tank yoo", "l|i love you|i wuv yoo", "l|good night|night-night",
+        "m|going to|gonna", "m|want to|wanna", "m|don't know|dunno",
+        "s|good morning|gud mowning", "m|good morning|gud morning"
+      ],
+      words: [
+        "l|hello|hewwo", "l|hi|hii", "l|hey|hii", "l|sorry|sowwy", "l|thanks|tanks",
+        "l|this|dis", "l|the|da", "l|you|yoo", "l|little|wittle", "l|love|wuv",
+        "l|good|gud", "l|sleep|seep", "l|please|pwease", "l|yes|yesh", "l|is|ith",
+        "l|are|aw", "l|am|amm", "l|don't|dun't", "l|do|doo",
+        "m|that|dat", "m|with|wif", "m|what|wut", "m|when|wen", "m|where|wewe",
+        "m|why|wy", "m|for|fow", "m|from|fwom", "m|friend|fwiend", "m|because|becuz",
+        "m|okay|okie", "m|ok|okie", "m|mom|mama", "m|mommy|mama", "m|dad|dada",
+        "m|daddy|dada", "m|milk|milkie", "m|play|pway", "m|pretty|pwetty", "m|want|wan",
+        "s|tired|sweepy", "s|sleepy|sweepy", "s|hungry|hungy", "s|happy|happee",
+        "s|sad|saddy", "s|scared|scawed", "s|baby|babby", "s|bed|beddy", "s|dog|doggy",
+        "s|cat|kitty", "s|toy|toy-toy", "s|hug|huggie", "s|kiss|kissie", "s|cute|kyoot",
+        "s|small|teeny", "s|eat|num-num",
+        "x|hello|hewwo hewwo", "x|good|gud-gud", "x|love|wuv-wuv", "x|sleep|seep-seep",
+        "x|okay|okie-dokie", "x|no|no-no", "x|dog|doggie", "x|please|pwease pwease",
+        "x|yes|yesh yesh", "x|thanks|tanks tanks"
+      ],
+      phonetic: babyPhonetic,
+      detect: /\b(?:hewwo|hii|sowwy|tanks?|tank yoo|dis|da|yoo|wittle|wuv|gud|seep|pwease|yesh|ith|aw|amm|dat|wif|wut|wen|wewe|fow|fwom|fwiend|becuz|okie|mama|dada|milkie|pway|pwetty|wan|wy|sweepy|hungy|happee|saddy|scawed|babby|beddy|doggy|doggie|kitty|toy-toy|huggie|kissie|kyoot|teeny|num-num|gonna|wanna|dunno|dun't|doo|no-no|night-night|okie-dokie|ba-ba|da-da|ma-ma|goo-goo|ga-ga|agu|guga|wee|ooh)\b/i,
+      babble: ["ba-ba", "da-da", "ma-ma", "goo-goo", "ga-ga", "agu", "guga", "wee", "ooh"],
+      babbleBudgets: [1, 2, 4, 8],
+      sounds: null
+    }),
+    cat: Object.freeze({
+      phrases: [
+        "l|thank you|tank nyu", "l|good night|nyaight nyaight",
+        "m|good morning|meowning", "m|goodbye|meowbye", "m|good bye|meowbye"
+      ],
+      words: [
+        "l|hello|nyanayn", "l|hi|nyanayn", "l|hey|nyanayn", "l|you|nyu", "l|no|nyo",
+        "l|the|nye", "l|what|meowhat", "l|how|meow", "l|now|maow", "l|night|nyight",
+        "l|sorry|sowwy", "l|please|pwease", "l|okay|oki-doki", "l|ok|oki-doki",
+        "l|happy|purr", "l|angry|hiss", "l|cute|kyute", "l|cat|nekyon", "l|can|nyan",
+        "l|can't|nyan't", "l|me|mewn", "l|love|lurv",
+        "m|not|mewot", "m|good|gud", "m|girl|gurl", "m|kid|kittyen", "m|kids|kittyens",
+        "m|small|tinyi", "m|master|meowster", "m|mistress|meowstress", "m|mother|meowther",
+        "m|hungry|wrrrao", "m|day|nayn", "m|month|meownth", "m|year|nyear",
+        "m|perfect|puuurrfect", "m|stupid|snyupid", "m|enough|enyagh", "m|y'all|ny'all",
+        "m|dying|nying", "m|died|nyied",
+        "s|catgirl|nekyongurl", "s|catboy|nekyonboi", "s|child|kittyen", "s|children|kittyens",
+        "s|fight|battle of the nyaa", "s|die|nyie", "s|pain|ouchy-nyaouchy",
+        "x|hello|nyanayn nyanayn", "x|hi|nyanayn nyanayn", "x|you|nyu nyu", "x|love|lurv lurv"
+      ],
+      phonetic: catPhonetic,
+      detect: /(?:\b(?:N(?:y+a+n*|y+a+)|M(?:e+w+|e+ow+|rr+p+)|P+r+)\s*[~!?]|\b(?:n(?:y+a+n*|y+a+)|m(?:e+w+|e+ow+|rr+p+)|p+r+)~|\bnyan!)/u,
+      sounds: {
+        open: ["Nya~", "Nyan~", "Mew~", "Mrrp~"],
+        openStrong: ["Nyaaa~", "Nyaa~", "Mrrp~", "Nyan~"],
+        openExtreme: ["Nya nya~", "Nyan nyan~", "Nyaaa~ mew~", "Mrrp~ nya~"],
+        end: ["Nya~", "Mew~", "Mrrp~", "Nyan~", "Prr~"],
+        endStrong: ["Nyan~", "Mew~", "Mrrp~", "Nya~"],
+        endExtreme: ["Mew~ mrrp~ nyan~", "Nya nya~ mew~", "Nyaaa~ prr~ mew~", "Mrrp~ mew~ nyan~"],
+        question: ["Nyan?", "Mew?", "Mrrp?", "Nya?"],
+        excited: ["Nyan nyan!", "Nyaaa!", "Mew!", "Nyan~!"],
+        soft: ["mew~", "mrrp~", "prr~"],
+        light: ["Nya~", "Mew~", "Nyan~"]
+      },
+      budgets: [1, 4, 8, 14]
+    }),
+    dog: Object.freeze({
+      phrases: [
+        "l|thank you|thank ya", "m|going to|gonna", "m|want to|wanna",
+        "m|don't know|dunno", "m|good morning|gud mornin", "m|good night|nighty night"
+      ],
+      words: [
+        "l|hello|henlo", "l|hi|henlo", "l|hey|henlo", "l|you|ya", "l|your|yur",
+        "l|you're|yur", "l|please|plez", "l|no|nope", "l|yes|yep", "l|what|wut",
+        "l|sleep|snooze", "l|cute|pawsome", "l|thanks|thank ya",
+        "m|friend|pup", "m|friends|pups", "m|dog|pup", "m|puppy|pup", "m|good|gud",
+        "m|very|heckin", "m|really|heckin", "m|okay|okey", "m|ok|okey",
+        "m|food|noms", "m|eat|nom", "m|because|cuz", "m|human|hooman", "m|walk|walkies",
+        "m|ball|ballie", "m|doing|doin", "m|going|goin",
+        "s|play|playtime", "s|tired|pooped", "s|small|smol", "s|big|big ol'",
+        "s|doggo|pup", "s|doggy|pup", "s|something|somethin", "s|nothing|nothin",
+        "x|hello|henlo pup", "x|hi|henlo pup", "x|friend|best pup", "x|yes|yep yep",
+        "x|no|nope nope", "x|very|heckin", "x|really|heckin"
+      ],
+      phonetic: dogPhonetic,
+      detect: /(?:\b(?:Woof|Wuff|Ruff|Arf|Bark)(?:\s+(?:woof|wuff|ruff|arf|bark))*\s*[!?]|\b(?:WOOF|RUFF|ARF)(?:\s+(?:WOOF|RUFF|ARF|woof))?[!?]|\b(?:woof|wuff)~)/,
+      sounds: {
+        open: ["Woof!", "Wuff!", "Arf!", "Ruff!"],
+        openStrong: ["Ruff!", "Woof!", "Arf!", "Wuff!"],
+        openExtreme: ["WOOF!", "RUFF!", "ARF ARF!", "WOOF WOOF!"],
+        end: ["Woof!", "Wuff!", "Arf!", "Bark!"],
+        endStrong: ["Woof woof!", "Ruff ruff!", "Arf arf!", "Bark bark!"],
+        endExtreme: ["Arf arf!", "Woof woof woof!", "Ruff ruff!", "Bark bark woof!"],
+        question: ["Woof?", "Wuff?", "Ruff?", "Arf?"],
+        excited: ["Woof woof!", "Bark bark!", "Arf arf!", "Ruff!"],
+        soft: ["woof~", "wuff~"],
+        light: ["Woof!", "Wuff!", "Arf!"]
+      },
+      budgets: [1, 4, 8, 14]
+    }),
+    cow: Object.freeze({
+      phrases: [
+        "l|thank you|thank moo", "m|good morning|moo morning", "m|good night|sweet moo-night",
+        "m|going to|gonna", "m|want to|wanna", "m|don't know|dunno"
+      ],
+      words: [
+        "l|hello|mooo", "l|hi|moo", "l|hey|moo", "l|yes|mhmm", "l|no|mm-mm",
+        "l|okay|mmkay", "l|ok|mmkay", "l|thanks|thank moo",
+        "m|eat|graze", "m|food|grass", "m|friend|herdmate", "m|friends|herdmates",
+        "m|morning|moo morning", "m|tired|weary", "m|walk|wander", "m|home|pasture",
+        "s|happy|content", "s|meal|grazing", "s|field|pasture", "s|rest|laze",
+        "s|slow|easygoing", "s|drink|sip", "s|love|adore",
+        "x|hello|mooo mooo", "x|hi|mooo mooo", "x|thanks|thank moo moo",
+        "x|yes|mhmm mhmm", "x|no|mm-mm mm-mm", "x|okay|mmkay mmkay"
+      ],
+      phonetic: cowPhonetic,
+      detect: /\b(?:[Mm]{2,}[Oo]*|[Mm][Oo]{2,})\s*[~!?]|\bM+o{2,}(?=$|[\s,.!?;:])|\b(?:mmkay|mhmm|mm-mm|thank moo)\b/,
+      sounds: {
+        open: ["Moo~", "Mmm~", "Mooo~", "Mmmmoo~"],
+        openStrong: ["Mmmmoo~", "Moooo~", "Mmmoo~"],
+        openExtreme: ["Moooo~", "Mmmmmoo~", "Mmmoo moo~"],
+        end: ["Moo~", "Mmm~", "Mooo~"],
+        endStrong: ["Moo~", "Mmm~", "Mooo~"],
+        endExtreme: ["Mmm~ moo moo~", "Moo moo~", "Mmmm~ moo~"],
+        question: ["Moo?", "Mmm?", "Moo~?"],
+        excited: ["Moo!", "Moo moo!", "Mooo!"],
+        soft: ["mmm~", "moo~"],
+        light: ["Moo~", "Mmm~", "Mooo~"]
+      },
+      budgets: [1, 4, 8, 12]
+    }),
+    wolf: Object.freeze({
+      phrases: [
+        "l|thank you|thank ye", "m|good night|good moon-night", "m|good morning|first light",
+        "m|going to|bound to", "m|want to|seek to"
+      ],
+      words: [
+        "l|hello|awoo", "l|hi|awoo", "l|hey|awoo", "l|you|ye", "l|your|yer",
+        "l|know|ken", "l|no|nay", "l|wait|bide", "l|really|truly", "l|sleep|slumber",
+        "l|thanks|thank ye",
+        "m|friend|packmate", "m|friends|pack", "m|human|twolegs", "m|okay|fine",
+        "m|yes|aye", "m|want|seek", "m|going|bound", "m|night|moon-night",
+        "m|love|cherish", "m|group|pack", "m|home|den", "m|house|den",
+        "s|leader|alpha", "s|hungry|famished", "s|tired|weary", "s|family|pack",
+        "x|hello|awoo awoo", "x|hi|awoo awoo", "x|love|cherish", "x|friends|pack"
+      ],
+      phonetic: wolfPhonetic,
+      detect: /(?:\b(?:A(?:wo+o*|WO+O*)|How+l+|Rr+|Gr+r*)\s*[~!?]|\b(?:a(?:wo+o*)|how+l+|r{2,}|gr+r*)\s*~)/,
+      sounds: {
+        open: ["Awoo~", "Awooo~", "Rrr~", "Grr~"],
+        openStrong: ["Awooo~", "Rrrr~", "Grrr~", "Howl~"],
+        openExtreme: ["AWOOOO~", "Awooo~ awoo~", "Rrrr~ awoo~", "Howl~ awoo~"],
+        end: ["Awoo~", "Rrr~", "Grr~", "Howl~"],
+        endStrong: ["Awoo~", "Rrr~", "Grr~", "Howl~"],
+        endExtreme: ["Rrrr~ awoo awoo~", "Awoo awoo~", "Grr~ awooo~", "Howl~ awoo~"],
+        question: ["Awoo?", "Rrr?", "Grr?", "Howl?"],
+        excited: ["Awooo!", "Howl!", "Grr!", "Rrrr!"],
+        soft: ["rrr~", "grr~", "awoo~"],
+        light: ["Awoo~", "Rrr~", "Howl~"]
+      },
+      budgets: [1, 4, 8, 14]
+    }),
+    fox: Object.freeze({
+      phrases: [
+        "l|don't know|dunno", "l|thank you|thank ya", "m|good night|good night, hehe",
+        "m|going to|gonna", "m|want to|wanna"
+      ],
+      words: [
+        "l|hello|yip yip", "l|hi|yip", "l|hey|yip", "l|you|ya", "l|your|yer",
+        "l|no|nah", "l|yes|yip", "l|please|pretty please", "l|cute|foxy",
+        "l|really|awfully", "l|clever|sly", "l|smart|sly", "l|curious|snoopy",
+        "l|okay|righto", "l|ok|righto", "l|thanks|thanks, hehe",
+        "m|love|fancy", "m|come|scamper", "m|eat|snack",
+        "m|food|snacks", "m|happy|delighted", "m|friend|accomplice",
+        "s|plan|caper", "s|think|suss", "s|run|dash", "s|small|tiny",
+        "x|hello|yip yip~", "x|hi|yip yip~", "x|yes|yip yip", "x|no|nah nah"
+      ],
+      phonetic: foxPhonetic,
+      detect: /(?:\b(?:Y(?:i+p+|i+p+-i+p+)|K(?:y+a+)|E+e+p+)\s*[~!?]|\bH(?:e+he+)\s*[~?]|\b(?:y(?:i+p+|i+p+-i+p+)|k(?:y+a+)|e+e+p+)\s*[~!?]|\bhehe~)/,
+      sounds: {
+        open: ["Yip~", "Hehe~", "Kya~", "Yip-yip~"],
+        openStrong: ["Hehe~", "Yip~", "Yip-yip~", "Kya~"],
+        openExtreme: ["Yip yip~", "Hehe~ yip~", "Kya kya~", "Yip-yip yip~"],
+        end: ["Yip~", "Yip-yip!", "Hehe~", "Kya~"],
+        endStrong: ["Yip-yip!", "Hehe~", "Yip yip!", "Kya~"],
+        endExtreme: ["Eep~ hehe~ yip!", "Yip yip~ eep!", "Hehe~ yip yip!", "Kya~ eep~ yip!"],
+        question: ["Yip?", "Yip-yip?", "Kya?", "Hehe?"],
+        excited: ["Yip-yip!", "Yip yip!", "Kya!", "Hehe~"],
+        soft: ["yip~", "hehe~", "kya~"],
+        light: ["Yip~", "Hehe~", "Kya~"]
+      },
+      budgets: [1, 4, 8, 14]
+    }),
+    mouse: Object.freeze({
+      phrases: [
+        "l|thank you|thankies ya", "m|good night|nighty night", "m|going to|gonna",
+        "m|want to|wanna", "m|don't know|dunno"
+      ],
+      words: [
+        "l|hello|eep hi", "l|hi|eep", "l|hey|eep", "l|you|y-you", "l|no|n-no",
+        "l|please|p-please", "l|don't|d-don't", "l|what|w-what", "l|love|like-like",
+        "l|thank|thankies", "l|thanks|thankies", "l|sleep|nap", "l|little|tiny",
+        "l|small|tiny", "l|cute|cutesy", "l|eat|nibble", "l|food|nibbles",
+        "l|snack|nibbles", "l|run|scurry", "l|say|squeak", "l|saying|squeaking",
+        "l|said|squeaked", "l|scared|eepy", "l|afraid|eepy", "l|sorry|s-sorry",
+        "m|want|w-want", "m|can|c-can", "m|could|c-could", "m|would|w-would",
+        "m|okay|o-okay", "m|ok|o-okay", "m|yes|y-yes", "m|tiny|teeny",
+        "m|friend|nestmate", "m|friends|nestmates", "m|tired|sleepy", "m|talk|squeak",
+        "m|look|peek", "m|house|mouse hole",
+        "s|sleep|nap", "s|hungry|peckish", "s|drink|sip", "s|hide|skitter",
+        "s|come|skitter",
+        "x|hello|eep eep", "x|hi|eep eep", "x|yes|y-yes", "x|no|n-no",
+        "x|sleep|nap-nap", "x|want|w-want", "x|tiny|teeny-weeny"
+      ],
+      phonetic: mousePhonetic,
+      detect: /\b(?:squ+e+a*k+|ee+k+|ee+p+|squ+e+)\s*[~!?]/i,
+      sounds: {
+        open: ["Squeak~", "Squeee~", "Eep~", "Squeak!"],
+        openStrong: ["Squeak~", "Squeee~", "Squeeeak~", "Eep eep~"],
+        openExtreme: ["Squeeeak~", "Squeak squeak~", "Squeak~ eep~", "Eeep~ squeak~"],
+        end: ["Squeak~", "Eep~", "Eek!", "Squeak!"],
+        endStrong: ["Eek!", "Squeak~", "Eep eep!", "Squee~"],
+        endExtreme: ["Squeak eep!", "Squeak squeak!", "Eek eep!", "Squeeeak~ eek!"],
+        question: ["Squeak?", "Eep?", "Eek?", "Squeak!?"],
+        excited: ["Eek eep!", "Squeak squeak!", "Eeep!", "Eek!"],
+        soft: ["squeak~", "eep~", "eek~"],
+        light: ["Squeak~", "Eep~", "Squeee~"]
+      },
+      budgets: [1, 3, 7, 13]
+    })
+  });
+
+  // Compile dictionaries and phrases once, cumulatively by intensity.
+  const PRESET_RUNTIME = (() => {
+    const runtime = {};
+    const levels = ["light", "medium", "strong", "extreme"];
+    for (const id of PRESET_ANIMAL_IDS) {
+      const def = PRESET_DEFS[id];
+      const words = levels.map(() => new Map());
+      const phrases = levels.map(() => new Map());
+      const parse = entry => {
+        const parts = entry.split("|");
+        return { min: PRESET_RULE_LEVEL[parts[0]], from: parts[1], to: parts[2] };
+      };
+      const wordRules = def.words.map(parse);
+      const phraseRules = def.phrases.map(parse);
+      for (let level = 0; level < levels.length; level += 1) {
+        for (const rule of wordRules) {
+          if (rule.min <= level) words[level].set(rule.from.replace(/\u2019/g, "'").toLowerCase(), rule.to);
+        }
+        for (const rule of phraseRules) {
+          if (rule.min <= level) {
+            phrases[level].set(rule.from.replace(/\s+/g, " ").toLowerCase(), rule.to);
+          }
+        }
+      }
+      const soundWords = new Set();
+      if (def.sounds) {
+        for (const list of Object.values(def.sounds)) {
+          for (const sound of list) {
+            const parts = String(sound).toLowerCase().replace(/[^a-z-]+/g, " ").split(/\s+/);
+            for (const part of parts) if (part) soundWords.add(part);
+          }
+        }
+      }
+      runtime[id] = Object.freeze({ words, phrases, soundWords });
     }
-    return -1;
+    return Object.freeze(runtime);
+  })();
+
+  function presetSoundOnly(text, runtime) {
+    const words = String(text).toLowerCase().replace(/[~!?.,]/g, " ").split(/\s+/).filter(Boolean);
+    if (!words.length) return false;
+    return words.every(word => runtime.soundWords.has(word) || PRESET_SOUND_WORDS.has(word) ||
+      PRESET_SOUND_WORDS.has(word.replace(/([a-z])\1+/g, "$1")));
   }
 
-  function insertPresetCommaSound(body, sound) {
-    const index = presetCommaIndex(body);
-    if (index < 0) return body;
-    const match = /^,\s+/.exec(body.slice(index));
-    if (!match) return body;
-    return body.slice(0, index) + ", " + sound + " " + body.slice(index + match[0].length);
+  function presetAlreadyTransformed(text, animalKey, def) {
+    if (!def.detect.test(text)) return false;
+    if (animalKey === "baby") return true;
+    // A natural leading exclamation ("Woof! I missed you.") is not generated
+    // output. Generated multi-marker output has another marker later; Light
+    // output only closes sentences at the end.
+    const leading = /^(\s*)([^.!?]+[!?])\s+([\s\S]+)$/.exec(text);
+    if (leading && presetSoundOnly(leading[2], PRESET_RUNTIME[animalKey]) &&
+        !def.detect.test(leading[3])) {
+      return false;
+    }
+    return true;
   }
 
-  function pickPresetSound(list, seed, salt, used) {
-    if (!list || !list.length) return "";
-    if (list.length === 1) return list[0];
-    const start = hashSeed(seed + "|" + salt) % list.length;
-    for (let offset = 0; offset < list.length; offset += 1) {
-      const candidate = list[(start + offset) % list.length];
-      if (!used.has(candidate)) {
-        used.add(candidate);
-        return candidate;
+  function isPresetAnimal(value) {
+    return typeof value === "string" && PRESET_ANIMAL_IDS.includes(value);
+  }
+
+  function isPresetIntensity(value) {
+    return typeof value === "string" && PRESET_INTENSITY_IDS.includes(value);
+  }
+
+  function defaultPresets() {
+    return { enabled: false, animal: DEFAULT_PRESET_ANIMAL, intensity: DEFAULT_PRESET_INTENSITY };
+  }
+
+  function sanitisePresets(value) {
+    const base = defaultPresets();
+    if (!isObject(value)) return base;
+    if (typeof value.enabled === "boolean") base.enabled = value.enabled;
+    if (isPresetAnimal(value.animal)) base.animal = value.animal;
+    if (isPresetIntensity(value.intensity)) base.intensity = value.intensity;
+    return base;
+  }
+
+  // Translate one sentence body (no terminal punctuation) through the
+  // protected-token tokenizer, phrase/word dictionaries, then phonetics.
+  function translatePresetBody(body, animalId, level, context) {
+    const tokens = tokenizePresetBody(body);
+    let hasWord = false;
+    for (const token of tokens) if (token.isWord) { hasWord = true; break; }
+    if (!hasWord) return { text: body, changed: false, hasWord: false };
+    const runtime = PRESET_RUNTIME[animalId];
+    const words = runtime.words[level];
+    const phrases = runtime.phrases[level];
+    const def = PRESET_DEFS[animalId];
+    let changed = false;
+
+    // Phrase pass: adjacent non-protected word tokens separated by whitespace.
+    for (let i = 0; i < tokens.length; i += 1) {
+      const first = tokens[i];
+      if (!first.isWord || first.protected || first.skip) continue;
+      for (let count = 3; count >= 2; count -= 1) {
+        if (i + count > tokens.length) continue;
+        let valid = true;
+        let gapOk = true;
+        let last = first;
+        const parts = [];
+        for (let j = 0; j < count; j += 1) {
+          const token = tokens[i + j];
+          if (!token.isWord || token.protected || token.skip) { valid = false; break; }
+          if (j > 0 && !/^\s+$/.test(body.slice(last.end, token.start))) { gapOk = false; break; }
+          parts.push(token.lower);
+          last = token;
+        }
+        if (!valid || !gapOk) continue;
+        const phrase = phrases.get(parts.join(" "));
+        if (phrase === undefined) continue;
+        first.render = presetAdaptCase(phrase, first);
+        first.end = last.end;
+        first.fixed = true;
+        for (let j = 1; j < count; j += 1) tokens[i + j].skip = true;
+        changed = true;
+        break;
       }
     }
-    return list[start];
+
+    // Word and phonetic pass.
+    for (const token of tokens) {
+      if (!token.isWord || token.skip || token.fixed) continue;
+      if (token.protected) continue;
+      const replacement = words.get(token.lower);
+      if (replacement !== undefined) {
+        token.render = presetAdaptCase(replacement, token);
+        if (token.render !== token.raw) changed = true;
+        continue;
+      }
+      if (token.style !== "lower") continue; // protect Title-case names and I-forms
+      const phonetic = def.phonetic(token.lower, level, context);
+      if (phonetic && phonetic !== token.lower) {
+        token.render = phonetic;
+        changed = true;
+      }
+    }
+
+    let out = "";
+    let last = 0;
+    for (const token of tokens) {
+      if (token.skip) continue;
+      out += body.slice(last, token.start) + token.render;
+      last = token.end;
+    }
+    out += body.slice(last);
+    return { text: out, changed, hasWord: true };
+  }
+
+  function presetCloseSentence(text, close) {
+    if (!close) return text;
+    if (/[.!?\u2026][)"'\]\u201d\u2019]*$/u.test(text)) return text + " " + close;
+    if (/[,;:]$/.test(text)) return text + " " + close;
+    return text + ", " + close;
+  }
+
+  function styleAnimalSentence(items, def, level, seed) {
+    const sounds = def.sounds;
+    const budgets = def.budgets;
+    let budget = budgets[level];
+    const used = new Set();
+    let soundsAdded = 0;
+    const total = items.filter(item => item.hasWord).length;
+    let index = 0;
+
+    for (const item of items) {
+      if (!item.hasWord) continue;
+      const kind = item.kind;
+      const last = index === total - 1;
+      let open = "";
+      let close = "";
+      if (level === 0) {
+        if (index === 0 && budget > 0) {
+          close = pickPresetSound(sounds.light, seed, "light", used);
+          if (close) { budget -= 1; soundsAdded += 1; }
+        }
+      } else {
+        if (budget > 0 && (level >= 2 || index === 0)) {
+          const openList = level >= 3 ? (sounds.openExtreme || sounds.openStrong || sounds.open)
+            : level === 2 ? (sounds.openStrong || sounds.open) : sounds.open;
+          open = pickPresetSound(openList, seed, "s" + index + ":open", used);
+          if (open) { budget -= 1; soundsAdded += 1; }
+        }
+        const wantsClose = kind.question || kind.exclaim || kind.greeting || kind.ack ||
+          kind.uncertain || last || index > 0 || level >= 2;
+        if (wantsClose && budget > 0) {
+          let list;
+          if (kind.question) list = sounds.question;
+          else if (kind.exclaim || kind.greeting) list = sounds.excited;
+          else if (kind.uncertain && !kind.ack) list = sounds.soft;
+          else if (level >= 3) list = sounds.endExtreme || sounds.endStrong || sounds.end;
+          else if (level === 2) list = sounds.endStrong || sounds.end;
+          else list = sounds.end;
+          close = pickPresetSound(list, seed, "s" + index + ":close", used);
+          if (close) { budget -= 1; soundsAdded += 1; }
+        }
+      }
+      item.open = open;
+      item.close = close;
+      index += 1;
+    }
+
+    // Extreme upgrades a single sentence with one extra expressive sound.
+    if (level >= 3 && total === 1 && budget > 0) {
+      const only = items.find(item => item.hasWord);
+      if (only) {
+        const extra = pickPresetSound(sounds.endExtreme || sounds.end, seed, "extra", used);
+        if (extra) {
+          only.close = only.close ? only.close + " " + extra : extra;
+          budget -= 1;
+          soundsAdded += 1;
+        }
+      }
+    }
+
+    // Never leave a transformable message without its vocal signature.
+    if (soundsAdded === 0) {
+      const first = items.find(item => item.hasWord);
+      if (first) {
+        const fallback = pickPresetSound(sounds.light, seed, "fallback", used);
+        first.close = fallback;
+        soundsAdded = 1;
+      }
+    }
+    return soundsAdded;
+  }
+
+  function styleBabySentence(items, def, level, seed, lexicalChanged) {
+    const total = items.filter(item => item.hasWord).length;
+    if (!total) return 0;
+    const budgets = def.babbleBudgets;
+    let budget = budgets[level];
+    const used = new Set();
+    let added = 0;
+    let index = 0;
+
+    const addClose = (item, salt) => {
+      if (budget <= 0) return;
+      const babble = pickPresetSound(def.babble, seed, salt, used);
+      if (!babble) return;
+      const styled = (level >= 2 && presetHash(seed + "|" + salt + "|p") % 3 === 0)
+        ? babble + "!" : babble + "~";
+      item.close = item.close ? item.close + " " + styled : styled;
+      budget -= 1;
+      added += 1;
+    };
+    const addOpen = (item, salt) => {
+      if (budget <= 0) return;
+      const babble = pickPresetSound(def.babble, seed, salt, used);
+      if (!babble) return;
+      item.open = babble + "~";
+      budget -= 1;
+      added += 1;
+    };
+
+    for (const item of items) {
+      if (!item.hasWord) continue;
+      const kind = item.kind;
+      const salt = "s" + index;
+      if (level === 0) {
+        // Very occasional at Light; always add one when nothing else changed.
+        if (index === 0 && (lexicalChanged === 0 || presetRoll(seed, "l0", 5) === 0)) {
+          addClose(item, salt + ":l");
+        }
+      } else if (level === 1) {
+        if (budget > 0 && (kind.greeting || kind.question || kind.exclaim || kind.ack ||
+            kind.uncertain)) {
+          addClose(item, salt + ":m");
+        } else if (budget > 0 && kind.words >= 4 && presetRoll(seed, salt + ":m", 2) === 0) {
+          addClose(item, salt + ":m");
+        }
+      } else if (level === 2) {
+        if (index === 0) addOpen(item, salt + ":so");
+        if (budget > 0 && (kind.greeting || kind.question || kind.exclaim || kind.ack ||
+            kind.uncertain || kind.words >= 3) && presetRoll(seed, salt + ":s", 3) !== 0) {
+          addClose(item, salt + ":s");
+        }
+      } else {
+        // Extreme gives every sentence an opening and closing babble while
+        // the budget lasts, then extra babble on longer sentences.
+        addOpen(item, salt + ":xo");
+        addClose(item, salt + ":xc");
+        if (budget > 0 && (kind.words >= 5 || kind.greeting || kind.exclaim ||
+            kind.question || total === 1)) {
+          addClose(item, salt + ":xe");
+        }
+      }
+      index += 1;
+    }
+    // Only a message with no lexical change gets a mandatory gentle babble;
+    // otherwise Light and Medium stay occasional.
+    if (added === 0 && lexicalChanged === 0) {
+      const first = items.find(item => item.hasWord);
+      if (first) addClose(first, "fallback");
+      if (added === 0) first.close = def.babble[0] + "~";
+    }
+    return added;
   }
 
   function applyPresetTransform(source, animalId, intensityId, options) {
     const text = String(source == null ? "" : source);
     if (!text || !text.trim()) return text;
+    if (!isOrdinarySpeechChat(text)) return text;
     const animalKey = isPresetAnimal(animalId) ? animalId : DEFAULT_PRESET_ANIMAL;
     const levelKey = isPresetIntensity(intensityId) ? intensityId : DEFAULT_PRESET_INTENSITY;
-    const animal = PRESET_DATA[animalKey];
-    if (animal.detect.test(text)) return text;
+    const level = PRESET_LEVEL_INDEX[levelKey];
+    const def = PRESET_DEFS[animalKey];
+    if (presetAlreadyTransformed(text, animalKey, def)) return text;
     const segments = splitPresetSegments(text);
     const items = segments.map(raw => {
       const parts = splitPresetSentence(raw);
-      if (!parts.core || !hasWordContent(parts.core)) return { raw, transformable: false };
+      if (!parts.core || !hasWordContent(parts.core)) return { raw, hasWord: false };
       return {
         raw,
-        transformable: true,
-        ...parts,
+        hasWord: true,
+        lead: parts.lead,
+        body: parts.body,
+        terminal: parts.terminal,
+        trail: parts.trail,
         kind: classifyPresetSentence(parts.body, parts.terminal)
       };
     });
     let sentenceCount = 0;
-    for (const item of items) if (item.transformable) sentenceCount += 1;
+    for (const item of items) if (item.hasWord) sentenceCount += 1;
     if (!sentenceCount) return text;
     const explicitSeed = typeof options === "string" && options
       ? options
       : isObject(options) && typeof options.seed === "string" && options.seed
         ? options.seed : null;
     const seed = explicitSeed || ("text:" + text);
-    const level = PRESET_LEVELS[levelKey];
-    let budget = level.budget;
-    let sentenceIndex = 0;
-    let changed = false;
-    const used = new Set();
-    const output = [];
+    const context = { cowStretched: 0 };
+    let lexicalChanged = 0;
     for (const item of items) {
-      if (!item.transformable) { output.push(item.raw); continue; }
-      const ti = sentenceIndex;
-      sentenceIndex += 1;
-      const last = ti === sentenceCount - 1;
-      const kind = item.kind;
-      const salt = "s" + ti;
-      let body = item.body;
-      let terminal = item.terminal;
-      let open = "";
-      let close = "";
-      let inlineQuestion = "";
-      let commaSound = "";
-      let terminalOverride = null;
-      let elongCount = 0;
-
-      if (levelKey === "light") {
-        if (ti === 0 && budget > 0) {
-          close = pickPresetSound(animal.light, seed, salt + ":light", used);
-          if (close) budget -= 1;
-        }
-      } else if (levelKey === "medium") {
-        if (ti === 0 && budget > 0) {
-          open = pickPresetSound(animal.open, seed, salt + ":open", used);
-          if (open) budget -= 1;
-        }
-        const wantsClose = kind.question || kind.exclaim || kind.greeting || kind.ack ||
-          last || ti > 0;
-        if (wantsClose && budget > 0) {
-          const list = kind.exclaim || kind.greeting
-            ? animal.excited
-            : kind.question ? animal.question
-              : kind.uncertain ? animal.soft : animal.end;
-          close = pickPresetSound(list, seed, salt + ":close", used);
-          if (close) budget -= 1;
-        }
-      } else if (levelKey === "strong") {
-        if (kind.words >= 4) elongCount = 1;
-        if (budget > 0 && (ti === 0 || budget >= 2)) {
-          open = pickPresetSound(animal.strongOpen, seed, salt + ":sopen", used);
-          if (open) budget -= 1;
-        }
-        if (budget > 0) {
-          if ((kind.exclaim || kind.greeting) && !kind.question) {
-            close = pickPresetSound(animal.excited, seed, salt + ":sclose", used);
-          } else if (kind.question) {
-            if (animal.inlineQuestion) {
-              inlineQuestion = pickPresetSound(animal.soft, seed, salt + ":sq", used).replace(/~+$/u, "");
-            } else {
-              close = pickPresetSound(animal.question, seed, salt + ":sclose", used);
-            }
-          } else if (kind.uncertain && !kind.ack) {
-            close = pickPresetSound(animal.soft, seed, salt + ":sclose", used);
-          } else {
-            close = pickPresetSound(animal.strongEnd, seed, salt + ":sclose", used);
-          }
-          if (close || inlineQuestion) budget -= 1;
-        }
-      } else {
-        if (kind.words >= 7) elongCount = 2;
-        else if (kind.words >= 3) elongCount = 1;
-        if (budget > 0) {
-          open = pickPresetSound(animal.extremeOpen, seed, salt + ":eopen", used);
-          if (open) budget -= 1;
-        }
-        if (kind.question) {
-          if (animal.energetic) {
-            terminalOverride = terminal.startsWith("?")
-              ? "?!" + terminal.slice(1)
-              : (terminal ? terminal : "?!");
-          }
-        } else if (!terminal && animal.energetic) {
-          terminalOverride = "!";
-        }
-        if (kind.words >= 4 && budget > 2 && presetCommaIndex(body) >= 0) {
-          commaSound = pickPresetSound(animal.soft, seed, salt + ":ecomma", used);
-          if (commaSound) budget -= 1;
-        }
-        if (budget > 0) {
-          // Short acknowledgements get a lighter close than full sentences.
-          const endList = kind.ack && kind.words <= 2 ? animal.end : animal.extremeEnd;
-          close = pickPresetSound(endList, seed, salt + ":eclose", used);
-          if (close) budget -= 1;
-        }
-      }
-
-      if (elongCount > 0) body = elongatePresetBody(body, seed, salt + ":elong", elongCount);
-      if (terminalOverride !== null) terminal = terminalOverride;
-      if (commaSound) body = insertPresetCommaSound(body, commaSound);
-      if (open || close || inlineQuestion || commaSound || elongCount > 0) changed = true;
-
-      let rendered = body;
-      if (inlineQuestion) {
-        const trimmed = rendered.replace(/\s+$/u, "");
-        const separator = /[,;:]$/u.test(trimmed) ? " " : ", ";
-        rendered = trimmed + separator + inlineQuestion;
-      }
-      let sentence = (open ? open + " " : "") + rendered + terminal;
-      if (close) {
-        if (terminal) sentence += " " + close;
-        else sentence += ", " + close;
-      }
-      output.push(item.lead + sentence + item.trail);
+      if (!item.hasWord) continue;
+      const result = translatePresetBody(item.body, animalKey, level, context);
+      item.body = result.text;
+      item.hasWord = result.hasWord;
+      if (result.changed) lexicalChanged += 1;
     }
-    if (!changed) return text;
-    return output.join("");
+    const translated = items.filter(item => item.hasWord).length;
+    if (!translated) return text;
+    if (animalKey === "baby") {
+      styleBabySentence(items, def, level, seed, lexicalChanged);
+    } else {
+      styleAnimalSentence(items, def, level, seed);
+    }
+    const output = items.map(item => {
+      if (!item.hasWord) return item.raw;
+      let sentence = item.body + item.terminal;
+      if (item.close) sentence = presetCloseSentence(sentence, item.close);
+      if (item.open) sentence = item.open + " " + sentence;
+      return item.lead + sentence + item.trail;
+    });
+    let result = output.join("");
+    // Baby outputs that only changed through phonetics still need a detected
+    // baby marker so repeated processing can never add more babble.
+    if (animalKey === "baby" && result !== text && !def.detect.test(result)) {
+      result = presetCloseSentence(result, def.babble[0] + "~");
+    }
+    return result;
   }
 
   function applySpeechPreset(text, presets, options) {
@@ -1750,6 +2227,7 @@
     validateForcedMessage,
     PRESET_ANIMALS,
     PRESET_INTENSITIES,
+    isOrdinarySpeechChat,
     isPresetAnimal,
     isPresetIntensity,
     defaultPresets,

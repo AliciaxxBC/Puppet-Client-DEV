@@ -758,10 +758,16 @@ test("speech presets integrate with replacements, blocked words, shouting and li
 
   const sent = env.submitChat("I hate this room");
   assert.equal(sent.blocked, false);
-  assert.ok(sent.submitted.includes("I like this room"),
+  assert.match(sent.submitted, /I l+i+k+e th+i+s room/,
     "word replacement runs before the preset: " + sent.submitted);
-  assert.notEqual(sent.submitted, "I like this room", "preset sounds are added");
+  assert.notEqual(sent.submitted, "I like this room", "cow translation changes the words");
   assert.match(sent.submitted, /moo|mmm/i);
+
+  for (const excluded of ["/me waves", ".help", "!command", "*waves*", "(ooc hello)"]) {
+    const unchanged = env.submitChat(excluded);
+    assert.equal(unchanged.submitted, excluded,
+      "excluded chat types are not preset-transformed: " + excluded);
+  }
 
   const blocked = env.submitChat("this is forbidden");
   assert.equal(blocked.blocked, true, "blocked words still block with presets enabled");
@@ -908,8 +914,8 @@ test("forced speech applies presets once, is deterministic per operation and nev
   assert.equal(first.status, "ok", JSON.stringify(first.error));
   assert.equal(first.result.sent, true);
   assert.match(first.result.text, /nya|mew|mrrp|prr|meow/i);
-  assert.ok(first.result.text.includes("Can you") && first.result.text.includes("here"),
-    "forced speech keeps the original wording: " + first.result.text);
+  assert.ok(first.result.text.includes("nyu") && /nyhere|here/.test(first.result.text),
+    "forced speech keeps the original meaning in catgirl words: " + first.result.text);
   assert.deepEqual(env.window.sentChats, [first.result.text]);
 
   const retry = await sendSay("req-preset-say-2", "op-preset-say-1", "Can you come here?");
@@ -1135,7 +1141,13 @@ test("Speech Presets workspace panel previews locally, sends only on Apply and e
 
   const animalButtons = dom.find(presetsSection,
     node => node.classList && node.classList.contains("pc-speech-animal"));
-  assert.equal(animalButtons.length, 6, "all six animals are offered");
+  assert.equal(animalButtons.length, 7, "all seven speech styles are offered");
+  const babyButton = animalButtons.find(button => button.children[0].textContent === "Baby");
+  assert.ok(babyButton, "the Baby preset is offered");
+  babyButton.dispatch("click");
+  assert.equal(previewOut.textContent,
+    RULES.previewSpeechPreset("Can you come here?", "baby", "medium"));
+  assert.equal(babyButton.getAttribute("aria-pressed"), "true");
   const catButton = animalButtons.find(button => button.children[0].textContent === "Cat");
   assert.ok(catButton);
   catButton.dispatch("click");

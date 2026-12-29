@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "channel": "main",
   "version": "0.40.0",
-  "buildId": "545c628e36290c1e",
+  "buildId": "491356407a4715fc",
   "minLoaderVersion": "0.22.0",
   "runtimeContract": 1,
   "protocolVersion": "PUPPET/1",
@@ -22,8 +22,8 @@
     {
       "order": 3,
       "path": "dist/Puppet-Client.runtime-2.js",
-      "bytes": 675741,
-      "sha256": "7c994731b834be6ba16b85cc39042b910e26f2e9882756699d3e5a0e371f3f28"
+      "bytes": 688612,
+      "sha256": "f0815ac16e136a1c2e96c3df3b8328a5294d871025a774e633950c2aad31b08e"
     },
     {
       "order": 4,
@@ -34,8 +34,8 @@
     {
       "order": 5,
       "path": "dist/Puppet-Client.control-speech-controls.js",
-      "bytes": 52840,
-      "sha256": "fcdf5faf512c071eea095cd7441e47a9e911e93ea327e7d1160879b1d8fe4af9"
+      "bytes": 52904,
+      "sha256": "490d3d146bc1e8d73d46a623ea21c6f4af7da4c0a2548508a952972e7d29554c"
     },
     {
       "order": 6,

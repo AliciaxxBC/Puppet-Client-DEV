@@ -62,7 +62,7 @@ Each active row has one compact `.pc-toggle` checkbox reflecting ON. Because the
 
 | Feature | Disable command and behaviour |
 | --- | --- |
-| Speech Controls | `speech-controls.set` with the complete preserved config sanitised by `PuppetClientSpeechRules.sanitiseConfig` and top-level `enabled: false`. Blocked words, replacements, shouting threshold, all word limits and the Speech Presets animal/intensity selection are preserved; the runtime stops blocking, replacing, yelling checks, limits, preset animal sounds and Forced Speech. No clear command and no empty payload are sent. |
+| Speech Controls | `speech-controls.set` with the complete preserved config sanitised by `PuppetClientSpeechRules.sanitiseConfig` and top-level `enabled: false`. Blocked words, replacements, shouting threshold, all word limits and the Speech Presets style/intensity selection (including Baby) are preserved; the runtime stops blocking, replacing, yelling checks, limits, preset speech transformations and Forced Speech. No clear command and no empty payload are sent. |
 | Luck | `luck.set` with `enabled: false`, preserving and clamping `luck`. |
 | Sedate | `sedate.set` with all three restrictions `false`. |
 | Blindness | `blindness.set` with blur/blackout disabled, `timer: null`, preserving coverage, strength and opacity. |

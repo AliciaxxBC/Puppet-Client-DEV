@@ -2,7 +2,7 @@
 
 Concise verified snapshot. Source, `package.json` and `dist/manifest.json` win over this file. Update it after every substantial task; keep it short.
 
-Last verified: 2026-12-29 (Task 63, Speech Presets inside Speech Controls).
+Last verified: 2026-12-29 (Task 64, Speech Presets linguistic translation engine and Baby preset).
 
 ## Repository and versions
 
@@ -17,13 +17,13 @@ Last verified: 2026-12-29 (Task 63, Speech Presets inside Speech Controls).
 | Storage schema | `3` | `Core/Storage.js` |
 | Mod SDK identity | `PuppetClient` `1.31.0`; vendored SDK `1.2.0` | `Core/Mod-SDK.js`, `Core/Vendor-Mod-SDK.js` |
 | Bundles | 21 bundles: bootstrap, runtime-1, runtime-2 required; branding + 17 `control-*` optional | `dist/manifest.json`, `scripts/build-config.js` |
-| Bundle bytes | Required startup 928,365 (bootstrap 8,493; runtime-1 244,131; runtime-2 675,741); total bundles 1,416,737 | `dist/manifest.json` |
-| Build ID | `545c628e36290c1e` | `dist/manifest.json` |
-| Tests | 94 test files; 891 pass / 0 fail (Task 63 verification) | `package.json`, `PROGRESS.md` |
+| Bundle bytes | Required startup 941,236 (bootstrap 8,493; runtime-1 244,131; runtime-2 688,612); total bundles 1,429,672 | `dist/manifest.json` |
+| Build ID | `491356407a4715fc` | `dist/manifest.json` |
+| Tests | 94 test files; 897 pass / 0 fail (Task 64 verification) | `package.json`, `PROGRESS.md` |
 | Dependencies | zero runtime dependencies; `esbuild` dev dependency | `package.json` |
 | Node | `>= 20` | `package.json` |
 
-Task 63 added Speech Presets to the existing Speech Controls workspace and pure shared engine in `Features/Speech-Rules.js` (config `presets: { enabled, animal, intensity }`; six animal ids and four intensity ids; deterministic, idempotent, sentence-aware transformation). Pipeline order is replacements → blocked-word check → shouting check → word/character limit checks → preset transformation, so preset sounds never change existing rule outcomes; if preset sounds would exceed the platform chat-length limit, the preset stage is skipped for that message, and Forced Speech rejects any final text over the limit. Idempotency detects generated vocalisations with expressive markers, so natural sentences that contain words like "meow" or "bark" still transform. Workspace panel/preview/mini live in `Features/Controls/Speech-Controls.js`; `Features/Active-Model.js` and `Features/Active-Actions.js` treat enabled presets as active and preserve preset selection when Speech Controls is disabled. No new module, bundle, control id, dependency, storage schema, protocol message or loader change. Task 63 verification: `npm run build:bundles` produced build `545c628e36290c1e` (21 bundles; runtime-2 675,741 bytes, control-speech-controls 52,840 bytes, total 1,416,737 bytes), `npm test` passed 891 / 0 fail across 94 files, focused preset suites passed (92 / 0), `node scripts/check-ai-infra.js` passes, and live Bondage Club/browser checks are **NOT TESTED**. Independent `freebuff-auditor` review scored SPEC 7, DESIGN 6, CORRECTNESS 5, QUALITY 6; the lead fixed its reproduced issues with a hard chat-length guard, marker-based idempotency detection, cleaner digraph elongation with Unicode-safe boundaries, and corrected stale test counts. See the Task 63 entry in `PROGRESS.md`.
+Task 64 rebuilt Speech Presets in `Features/Speech-Rules.js` as seven dedicated deterministic linguistic translators (`baby`, `cat`, `dog`, `cow`, `wolf`, `fox`, `mouse`) with four intensities (`light`, `medium`, `strong`, `extreme`). Each preset owns phrase and word dictionaries, phonetic stages, expression/babble vocabulary, intensity budgets and idempotency markers; Baby is an independent implementation of the Littlish Club `alternativeBabyTalk` technique (no code copied; native `SpeechTransformBabyTalk()` is not called). A shared protected-token tokenizer preserves names, numbers, URLs, emails, identifiers, acronyms, Unicode, commands and punctuation; straight and curly-apostrophe contractions use the same word/phrase rules (curly apostrophes are kept in replacement output), all-caps dictionary words translate in upper case while unknown acronyms stay protected, and no replacement is applied recursively. Preview and outgoing chat share `isOrdinarySpeechChat`, so excluded chat types (commands, whispers, emotes, OOC, bracket syntax, hidden room content) are unchanged in both paths. Intensities increase dictionary coverage, phonetic transformation, expression frequency and repetition/elongation. Phrase results are marked fixed so later word/phonetic passes cannot overwrite them. Pipeline order is replacements → blocked-word check → shouting check → word/character limit checks → preset transformation, with the existing chat-length `maxLength` guard and Forced Speech rejection. Preview and outgoing chat call the same engine; preview sends nothing and mutates no settings. The existing Speech Controls workspace panel/mini uses dynamic `PRESET_ANIMALS` metadata (seven "Speech style" cards), and `Features/Active-Model.js` / `Features/Active-Actions.js` treat enabled presets as active and preserve the selection (including `baby`) when Speech Controls is disabled. No new module, bundle, control id, dependency, storage schema, protocol message or loader change. Task 64 verification: build `491356407a4715fc` (21 bundles; runtime-2 688,612 bytes, control-speech-controls 52,904 bytes, required startup 941,236 bytes, total 1,429,672 bytes); `npm test` 897 / 0 fail across 94 files; focused preset/rules/controls/active suites 80 / 0; `node scripts/check-ai-infra.js` passes; live Bondage Club/BCX/BC+/browser checks are **NOT TESTED**. Independent audit record and all audit fixes (natural leading exclamations, all-caps dictionary words, Cat vowel-only ny- phonetics, shared excluded-chat predicate, curly contractions) are in `PROGRESS.md`.
 
 ## Common commands
 
@@ -37,7 +37,7 @@ Task 63 added Speech Presets to the existing Speech Controls workspace and pure 
 
 ## Current task and next action
 
-Latest task: Task 63, Speech Presets inside Speech Controls (six animal personalities, four intensities, preview, persistence/sync and Active awareness).
+Latest task: Task 64, Speech Presets complete linguistic rebuild (Baby + six animal translators, four intensities, preview and integration).
 
 Active checkpoint: none (see `AI/TASK-HANDOFF.md`).
 
