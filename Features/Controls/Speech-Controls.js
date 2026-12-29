@@ -1,6 +1,6 @@
 /* Puppet Client Speech Controls workspace: blocked words, replacements,
- * message limits, shouting and forced speech. Uses the shared design tokens
- * and the existing shared control-state persistence path.
+ * message limits, speech presets, shouting and forced speech. Uses the shared
+ * design tokens and the existing shared control-state persistence path.
  */
 (() => {
   "use strict";
@@ -33,7 +33,8 @@
         try { record = api.getControlState?.(); } catch { record = null; }
         const payload = record && record.payload && typeof record.payload === "object" ? record.payload : null;
         if (payload && (Array.isArray(payload.blockedWords) || Array.isArray(payload.replacements) ||
-            (payload.shouting && typeof payload.shouting === "object"))) {
+            (payload.shouting && typeof payload.shouting === "object") ||
+            (payload.presets && typeof payload.presets === "object"))) {
           return RULES.sanitiseConfig(payload);
         }
         const saved = api.get("state", null);
@@ -58,7 +59,8 @@
         { type: "toggle", key: "shouting.enabled", label: "Shouting filter" },
         { type: "toggle", key: "maxWords.enabled", label: "Max words limit" },
         { type: "toggle", key: "minWords.enabled", label: "Min words limit" },
-        { type: "toggle", key: "maxCharsPerWord.enabled", label: "Word length limit" }
+        { type: "toggle", key: "maxCharsPerWord.enabled", label: "Word length limit" },
+        { type: "toggle", key: "presets.enabled", label: "Speech presets" }
       ]
     },
 
@@ -192,11 +194,44 @@
         .pc-speech-range-row{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;min-width:0}
         .pc-speech-range-row .pc-range{flex:1 1 140px;width:auto;min-width:100px}
         .pc-speech-range-value{font-size:12px;font-weight:600;flex:0 0 auto;font-variant-numeric:tabular-nums}
+        .pc-speech-preset-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--pc-border-soft)}
+        .pc-speech-preset-status{flex:0 0 auto;margin-top:2px}
+        .pc-speech-preset-toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 12px;border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);background:linear-gradient(180deg,var(--pc-surface-2),var(--pc-surface-1));box-shadow:inset 0 1px 0 var(--pc-highlight);cursor:pointer;min-width:0;transition:background var(--pc-ease),border-color var(--pc-ease),box-shadow var(--pc-ease)}
+        .pc-speech-preset-toggle:hover{border-color:var(--pc-border-strong);background:linear-gradient(180deg,var(--pc-surface-3),var(--pc-surface-2));box-shadow:inset 0 1px 0 var(--pc-highlight),var(--pc-shadow-card)}
+        .pc-speech-preset-toggle:focus-within{border-color:var(--pc-border-accent);box-shadow:var(--pc-ring)}
+        .pc-speech-preset-toggle:has(.pc-toggle:checked){border-color:var(--pc-border-accent);background:radial-gradient(120% 150% at 0% 0%,rgba(var(--pc-accent-rgb),.14),transparent 62%),linear-gradient(180deg,rgba(var(--pc-accent-rgb),.22),var(--pc-selected-to));box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight-strong),var(--pc-shadow-card)}
+        .pc-speech-preset-toggle-copy{display:grid;gap:2px;min-width:0}
+        .pc-speech-preset-toggle-title{font-size:12.5px;font-weight:600;color:var(--pc-text);line-height:1.35}
+        .pc-speech-preset-toggle-desc{font-size:11.5px;line-height:1.45;color:var(--pc-text-3)}
+        .pc-speech-preset-group{display:grid;gap:7px;min-width:0}
+        .pc-speech-preset-label{font-size:11px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--pc-text-3)}
+        .pc-speech-animal-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-width:0}
+        .pc-speech-animal{display:grid;gap:2px;align-content:start;text-align:left;min-height:62px;padding:9px 11px;margin:0;border:1px solid var(--pc-border);border-radius:var(--pc-radius-sm);background:linear-gradient(180deg,var(--pc-surface-2),var(--pc-surface-1));color:var(--pc-text);font:inherit;cursor:pointer;min-width:0;box-shadow:inset 0 1px 0 var(--pc-highlight);transition:color var(--pc-ease),border-color var(--pc-ease),background var(--pc-ease),box-shadow var(--pc-ease)}
+        .pc-speech-animal:hover{border-color:var(--pc-border-strong);background:linear-gradient(180deg,var(--pc-surface-3),var(--pc-surface-2));box-shadow:inset 0 1px 0 var(--pc-highlight),var(--pc-shadow-card)}
+        .pc-speech-animal[aria-pressed="true"]{border-color:var(--pc-border-accent);background:radial-gradient(120% 150% at 0% 0%,rgba(var(--pc-accent-rgb),.16),transparent 62%),linear-gradient(180deg,rgba(var(--pc-accent-rgb),.26),var(--pc-selected-to));box-shadow:inset 3px 0 0 var(--pc-accent),inset 0 1px 0 var(--pc-highlight-strong),var(--pc-shadow-card)}
+        .pc-speech-animal[aria-pressed="true"]:hover{border-color:var(--pc-accent-text);background:radial-gradient(120% 150% at 0% 0%,rgba(var(--pc-accent-rgb),.20),transparent 62%),linear-gradient(180deg,rgba(var(--pc-accent-rgb),.32),var(--pc-selected-to))}
+        .pc-speech-animal[aria-pressed="true"] .pc-speech-animal-name{color:var(--pc-accent-soft)}
+        .pc-speech-animal:focus-visible,.pc-speech-level:focus-visible{outline:none;box-shadow:var(--pc-ring)}
+        .pc-speech-animal-name{font-size:12.5px;font-weight:600;color:var(--pc-text);line-height:1.3;overflow-wrap:anywhere}
+        .pc-speech-animal-tag{font-size:11px;line-height:1.35;color:var(--pc-text-3);overflow-wrap:anywhere}
+        .pc-speech-animal-sound{font-size:11px;line-height:1.35;font-weight:600;color:var(--pc-text-2);overflow-wrap:anywhere}
+        .pc-speech-animal[aria-pressed="true"] .pc-speech-animal-sound{color:var(--pc-accent-soft)}
+        .pc-speech-levels{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:4px;border:1px solid var(--pc-border);border-radius:var(--pc-radius-md);background:var(--pc-well-bg);box-shadow:var(--pc-shadow-inset);min-width:0}
+        .pc-speech-level{min-height:32px;padding:0 8px;margin:0;border:1px solid transparent;border-radius:var(--pc-radius-sm);background:transparent;color:var(--pc-text-2);font:600 12px/1 var(--pc-font);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color var(--pc-ease),border-color var(--pc-ease),background var(--pc-ease),box-shadow var(--pc-ease)}
+        .pc-speech-level:hover{color:var(--pc-text);background:rgba(var(--pc-soft-rgb),.055);box-shadow:inset 0 1px 0 rgba(var(--pc-soft-rgb),.04)}
+        .pc-speech-level[aria-pressed="true"]{color:var(--pc-accent-soft);border-color:var(--pc-border-accent);background:radial-gradient(120% 150% at 0% 0%,rgba(var(--pc-accent-rgb),.18),transparent 62%),linear-gradient(180deg,rgba(var(--pc-accent-rgb),.30),rgba(var(--pc-accent-rgb),.11));box-shadow:inset 0 1px 0 var(--pc-highlight-strong),inset 0 -2px 0 var(--pc-accent),0 2px 8px -4px rgba(var(--pc-accent-rgb),.5)}
+        .pc-speech-level[aria-pressed="true"]:hover{color:var(--pc-accent-soft);border-color:var(--pc-accent-text);background:radial-gradient(120% 150% at 0% 0%,rgba(var(--pc-accent-rgb),.22),transparent 62%),linear-gradient(180deg,rgba(var(--pc-accent-rgb),.36),rgba(var(--pc-accent-rgb),.15))}
+        .pc-speech-level-desc{font-size:11.5px;line-height:1.5;color:var(--pc-text-3);margin:0;min-height:18px}
+        .pc-speech-preset-preview{gap:8px}
+        .pc-speech-preset-preview .pc-input{background:var(--pc-well-bg);box-shadow:var(--pc-shadow-inset)}
+        .pc-speech-preset-preview .pc-speech-preview{min-height:46px}
         @media(max-width:560px){
+          .pc-speech-animal-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
           .pc-speech-nav{flex-wrap:wrap;overflow-x:visible}
           .pc-speech-tab{padding:0 10px}
         }
         @media(max-width:480px){
+          .pc-speech-levels{grid-template-columns:repeat(2,minmax(0,1fr))}
           .pc-speech-savebar{align-items:stretch;border-left-width:1px}
           .pc-speech-savebar .pc-button{width:100%}
           .pc-speech-item{align-items:flex-start}
@@ -204,7 +239,7 @@
           .pc-speech-tool .pc-button{justify-self:stretch}
           .pc-speech .pc-speech-mode-select{flex:1 1 100%;width:100%}
         }
-        @media(prefers-reduced-motion:reduce){.pc-speech-tab,.pc-speech-enable,.pc-speech-item,.pc-speech-details summary{transition:none}}
+        @media(prefers-reduced-motion:reduce){.pc-speech-tab,.pc-speech-enable,.pc-speech-item,.pc-speech-details summary,.pc-speech-preset-toggle,.pc-speech-animal,.pc-speech-level{transition:none}}
       `;
 
       const shell = make("div", "pc-feature pc-speech");
@@ -214,6 +249,7 @@
         ["blocked", "Blocked Words"],
         ["replacements", "Word Replacement"],
         ["limits", "Message Limits"],
+        ["presets", "Speech Presets"],
         ["shouting", "Shouting"],
         ["forced", "Forced Speech"]
       ];
@@ -438,6 +474,100 @@
       );
       limitsSection.append(limitsError, countingDetails);
 
+      // ---- Speech Presets --------------------------------------------------
+      const presetAnimals = Array.isArray(RULES.PRESET_ANIMALS) ? RULES.PRESET_ANIMALS : [];
+      const presetIntensities = Array.isArray(RULES.PRESET_INTENSITIES) ? RULES.PRESET_INTENSITIES : [];
+      const presetsSection = make("section", "pc-feature-card pc-speech-card pc-speech-section");
+      const presetsHead = make("div", "pc-speech-preset-head");
+      const presetsHeading = make("div", "pc-speech-head");
+      presetsHeading.append(
+        make("h2", "pc-feature-title", "Speech Presets"),
+        make("p", "pc-feature-desc", "Give the Puppet an animal speech style on top of the other speech rules."),
+        make("p", "pc-speech-help", "Animal sounds are added around the message. Words, names, numbers, links and questions are kept.")
+      );
+      const presetStatus = make("span", "pc-pill pc-pill--muted pc-speech-preset-status", "Off");
+      presetStatus.setAttribute("aria-live", "polite");
+      presetsHead.append(presetsHeading, presetStatus);
+
+      const presetToggleRow = make("label", "pc-speech-preset-toggle");
+      const presetToggleCopy = make("span", "pc-speech-preset-toggle-copy");
+      presetToggleCopy.append(
+        make("span", "pc-speech-preset-toggle-title", "Speech Presets enabled"),
+        make("span", "pc-speech-preset-toggle-desc", "Use the selected animal style when outgoing messages are sent.")
+      );
+      const presetToggle = make("input", "pc-toggle");
+      presetToggle.type = "checkbox";
+      presetToggle.setAttribute("aria-label", "Enable Speech Presets");
+      presetToggleRow.append(presetToggleCopy, presetToggle);
+      presetToggle.addEventListener("change", () => {
+        config.presets.enabled = presetToggle.checked === true;
+        markChanged();
+      });
+
+      const presetAnimalBlock = make("div", "pc-speech-preset-group");
+      presetAnimalBlock.append(make("span", "pc-speech-preset-label", "Animal preset"));
+      const presetAnimalGrid = make("div", "pc-speech-animal-grid");
+      presetAnimalGrid.setAttribute("role", "group");
+      presetAnimalGrid.setAttribute("aria-label", "Animal preset");
+      const presetAnimalButtons = new Map();
+      for (const animal of presetAnimals) {
+        const button = make("button", "pc-speech-animal");
+        button.type = "button";
+        button.setAttribute("aria-pressed", "false");
+        button.append(
+          make("span", "pc-speech-animal-name", animal.label || animal.id),
+          make("span", "pc-speech-animal-tag", animal.tagline || ""),
+          make("span", "pc-speech-animal-sound", animal.sample || "")
+        );
+        button.addEventListener("click", () => {
+          config.presets.animal = animal.id;
+          markChanged();
+        });
+        presetAnimalButtons.set(animal.id, button);
+        presetAnimalGrid.appendChild(button);
+      }
+      presetAnimalBlock.append(presetAnimalGrid);
+
+      const presetLevelBlock = make("div", "pc-speech-preset-group");
+      presetLevelBlock.append(make("span", "pc-speech-preset-label", "Intensity"));
+      const presetLevelBar = make("div", "pc-speech-levels");
+      presetLevelBar.setAttribute("role", "group");
+      presetLevelBar.setAttribute("aria-label", "Intensity");
+      const presetLevelButtons = new Map();
+      const presetLevelDesc = make("p", "pc-speech-level-desc", "");
+      for (const level of presetIntensities) {
+        const button = make("button", "pc-speech-level", level.label || level.id);
+        button.type = "button";
+        button.setAttribute("aria-pressed", "false");
+        button.addEventListener("click", () => {
+          config.presets.intensity = level.id;
+          markChanged();
+        });
+        presetLevelButtons.set(level.id, button);
+        presetLevelBar.appendChild(button);
+      }
+      presetLevelBlock.append(presetLevelBar, presetLevelDesc);
+
+      const presetPreviewBlock = make("div", "pc-speech-tool pc-speech-preset-preview");
+      const presetPreviewHead = make("div", "pc-speech-preview-head");
+      presetPreviewHead.append(
+        make("span", "pc-speech-label", "Live preview"),
+        make("span", "pc-speech-meta", "Nothing is sent")
+      );
+      const presetPreviewInput = make("input", "pc-input");
+      presetPreviewInput.type = "text";
+      presetPreviewInput.value = "Can you come here?";
+      presetPreviewInput.maxLength = 200;
+      presetPreviewInput.placeholder = "Type a message to preview";
+      presetPreviewInput.setAttribute("aria-label", "Preview message");
+      const presetPreviewMeta = make("p", "pc-speech-meta", "");
+      const presetPreviewOut = make("div", "pc-speech-preview", "");
+      presetPreviewOut.setAttribute("aria-live", "polite");
+      presetPreviewInput.addEventListener("input", () => updatePresetPreview());
+      presetPreviewBlock.append(presetPreviewHead, presetPreviewInput, presetPreviewMeta, presetPreviewOut);
+
+      presetsSection.append(presetsHead, presetToggleRow, presetAnimalBlock, presetLevelBlock, presetPreviewBlock);
+
       // ---- Shouting --------------------------------------------------------
       const shoutingSection = make("section", "pc-feature-card pc-speech-card pc-speech-section");
       const shoutingHeadRow = make("div", "pc-speech-head-row");
@@ -505,10 +635,11 @@
       forcedStatus.setAttribute("aria-live", "polite");
       forcedSection.append(forcedHead, forcedPillRow, forcedInput, forcedPreviewHead, forcedPreview, forcedActions, forcedStatus);
 
-      sectionsHost.append(blockedSection, replacementSection, limitsSection, shoutingSection, forcedSection);
+      sectionsHost.append(blockedSection, replacementSection, limitsSection, presetsSection, shoutingSection, forcedSection);
       sectionRefs.set("blocked", blockedSection);
       sectionRefs.set("replacements", replacementSection);
       sectionRefs.set("limits", limitsSection);
+      sectionRefs.set("presets", presetsSection);
       sectionRefs.set("shouting", shoutingSection);
       sectionRefs.set("forced", forcedSection);
       for (const [id, node] of sectionRefs) {
@@ -583,6 +714,7 @@
         updateLimitsError();
         updateBlockedTestHint();
         refreshShouting();
+        refreshPresets();
       }
 
       function updateLimitsError() {
@@ -610,6 +742,77 @@
           limits[key].input.value = Number.isFinite(value) ? String(value) : "";
         }
         updateLimitsError();
+      }
+
+      let presetPreviewKey = "";
+
+      function refreshPresets() {
+        if (!config.presets || typeof config.presets !== "object" || Array.isArray(config.presets)) {
+          const defaults = RULES.defaultConfig();
+          config.presets = defaults.presets || { enabled: false, animal: "cow", intensity: "medium" };
+        }
+        const presets = config.presets;
+        const animals = presetAnimals.length ? presetAnimals : (RULES.PRESET_ANIMALS || []);
+        const intensities = presetIntensities.length ? presetIntensities : (RULES.PRESET_INTENSITIES || []);
+        const animal = animals.find(item => item.id === presets.animal) || animals[0] ||
+          { id: "cow", label: "Cow" };
+        const level = intensities.find(item => item.id === presets.intensity) || intensities[1] ||
+          intensities[0] || { id: "medium", label: "Medium", description: "" };
+        if (presetToggle.checked !== (presets.enabled === true)) {
+          presetToggle.checked = presets.enabled === true;
+        }
+        for (const [id, button] of presetAnimalButtons) {
+          const on = animal.id === id;
+          button.classList.toggle("active", on);
+          button.setAttribute("aria-pressed", on ? "true" : "false");
+        }
+        for (const [id, button] of presetLevelButtons) {
+          const on = level.id === id;
+          button.classList.toggle("active", on);
+          button.setAttribute("aria-pressed", on ? "true" : "false");
+        }
+        presetLevelDesc.textContent = level.description || "";
+        const globalEnabled = config.enabled !== false;
+        if (presets.enabled !== true) {
+          presetStatus.textContent = "Off";
+          presetStatus.className = "pc-pill pc-pill--muted pc-speech-preset-status";
+        } else if (!globalEnabled) {
+          presetStatus.textContent = "Paused · Speech Controls off";
+          presetStatus.className = "pc-pill pc-pill--muted pc-speech-preset-status";
+        } else {
+          presetStatus.textContent = "Active · " + (animal.label || "Cow") + " · " + (level.label || "Medium");
+          presetStatus.className = "pc-pill pc-pill--ok pc-speech-preset-status";
+        }
+        updatePresetPreview(animal, level);
+      }
+
+      function updatePresetPreview(animal, level) {
+        const presets = config.presets && typeof config.presets === "object"
+          ? config.presets : { enabled: false, animal: "cow", intensity: "medium" };
+        const animals = presetAnimals.length ? presetAnimals : (RULES.PRESET_ANIMALS || []);
+        const intensities = presetIntensities.length ? presetIntensities : (RULES.PRESET_INTENSITIES || []);
+        const selectedAnimal = animal || animals.find(item => item.id === presets.animal) ||
+          animals[0] || { label: "Cow" };
+        const selectedLevel = level || intensities.find(item => item.id === presets.intensity) ||
+          intensities[1] || intensities[0] || { label: "Medium" };
+        const sample = String(presetPreviewInput.value || "").trim();
+        const label = (selectedAnimal.label || "Cow") + " · " + (selectedLevel.label || "Medium");
+        const key = label + "|" + (presets.enabled === true ? "on" : "off") + "|" +
+          String(presets.animal) + "|" + String(presets.intensity) + "|" + sample;
+        if (key === presetPreviewKey) return;
+        presetPreviewKey = key;
+        presetPreviewMeta.textContent = label +
+          (presets.enabled === true ? "" : " · preview only (presets are off)");
+        if (!sample) {
+          presetPreviewOut.textContent = "Type a message to preview.";
+          return;
+        }
+        try {
+          presetPreviewOut.textContent = RULES.previewSpeechPreset(
+            sample, presets.animal, presets.intensity);
+        } catch (error) {
+          presetPreviewOut.textContent = "Preview is unavailable.";
+        }
       }
 
       function refreshSections() {
@@ -960,6 +1163,7 @@
         replaceTestResult.textContent = "The transformed message and rule checks appear here.";
         refreshLimits();
         refreshShouting();
+        refreshPresets();
         rebuildBlockedList();
         rebuildReplacementList();
         refreshSections();
@@ -1184,6 +1388,7 @@
         replaceError.textContent = "";
         refreshLimits();
         refreshShouting();
+        refreshPresets();
         rebuildBlockedList();
         rebuildReplacementList();
         refreshSections();

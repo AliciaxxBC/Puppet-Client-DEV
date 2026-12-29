@@ -31,7 +31,7 @@ The 16 catalogue controls are: Speech Controls, Luck, Sedate, Blindness, Distort
 
 | Feature | Active when |
 | --- | --- |
-| Speech Controls | Top-level `enabled !== false` and the effective config has at least one non-empty blocked word, valid replacement, or an enabled shouting / max-words / min-words / word-length rule. Preserved rules with `enabled: false` are inactive; an empty default config is inactive. |
+| Speech Controls | Top-level `enabled !== false` and the effective config has at least one non-empty blocked word, valid replacement, enabled shouting / max-words / min-words / word-length rule, or `presets.enabled === true`. Preserved rules with `enabled: false` are inactive; an empty default config is inactive. |
 | Luck | `enabled === true`. |
 | Sedate | Any of `blockSelfEscape`, `blockTyingOthers`, `blockCommunication` is `true`. |
 | Blindness | `blurEnabled === true` or `blackoutEnabled === true`. Timer settings alone are not an active visual layer. |
@@ -62,7 +62,7 @@ Each active row has one compact `.pc-toggle` checkbox reflecting ON. Because the
 
 | Feature | Disable command and behaviour |
 | --- | --- |
-| Speech Controls | `speech-controls.set` with the complete preserved config sanitised by `PuppetClientSpeechRules.sanitiseConfig` and top-level `enabled: false`. Blocked words, replacements, shouting threshold and all word limits are preserved; the runtime stops blocking, replacing, yelling checks, limits and Forced Speech. No clear command and no empty payload are sent. |
+| Speech Controls | `speech-controls.set` with the complete preserved config sanitised by `PuppetClientSpeechRules.sanitiseConfig` and top-level `enabled: false`. Blocked words, replacements, shouting threshold, all word limits and the Speech Presets animal/intensity selection are preserved; the runtime stops blocking, replacing, yelling checks, limits, preset animal sounds and Forced Speech. No clear command and no empty payload are sent. |
 | Luck | `luck.set` with `enabled: false`, preserving and clamping `luck`. |
 | Sedate | `sedate.set` with all three restrictions `false`. |
 | Blindness | `blindness.set` with blur/blackout disabled, `timer: null`, preserving coverage, strength and opacity. |

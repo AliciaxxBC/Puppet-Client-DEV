@@ -25,7 +25,7 @@ Rule: never move a module across bundles or change order without editing `../scr
 | Module | Depends on | Notes |
 |---|---|---|
 | `Features/Executors/Words.js` | `sedate` module (declared `dependencies: ["sedate"]`) | `Puppet-Features` installs Sedate first; if Sedate fails, Words fails with a reason and is not installed. |
-| `Features/Executors/Speech-Controls.js` | `Features/Speech-Rules.js`, `PuppetClientSedateIntegration` (optional communication-block check), Mod SDK `ChatRoomSendChat`, `ServerSend` | Rules apply to ordinary room chat only; Forced Speech uses active tether authority. |
+| `Features/Executors/Speech-Controls.js` | `Features/Speech-Rules.js`, `PuppetClientSedateIntegration` (optional communication-block check), Mod SDK `ChatRoomSendChat`, `ServerSend` | Rules apply to ordinary room chat only; Forced Speech uses active tether authority. Speech Presets are pure functions in `Features/Speech-Rules.js` applied after replacements and existing checks; no extra module or bundle. |
 | `Features/Executors/Blindness.js` | `Features/Blindness-Timer.js`, `Core/Control-State.js`, Storage/Control context | Timer is Puppet-authoritative; expiry tombstones advance control revision. |
 | `Features/Executors/Distortion.js`, `Tunnel-Vision.js` | `Features/Visual-Effects-Shared.js`, `Core/Layers.js` | Shared plans produce the exact preview/executor settings. |
 | `Features/Executors/Input-Scrambler.js`, `Chat-Scrambler.js`, `Text-Pulses.js` | Their `Features/*-Shared.js`, `Core/Layers.js` (Text Pulses) | Local effects only; no per-event network traffic. |

@@ -11,7 +11,7 @@
   const ROOT = typeof window !== "undefined" ? window : globalThis;
   const VERSION = 1;
   const VALID_ID = /^[a-z0-9][a-z0-9._-]*$/i;
-  const SPEECH_GROUPS = Object.freeze(["shouting", "maxWords", "minWords", "maxCharsPerWord"]);
+  const SPEECH_GROUPS = Object.freeze(["shouting", "maxWords", "minWords", "maxCharsPerWord", "presets"]);
   const SPEECH_KEYS = Object.freeze(["blockedWords", "replacements", ...SPEECH_GROUPS]);
   const ORGASM_KEYS = Object.freeze(["lockEnabled", "permissionMode", "timer"]);
   const PUPPET_SIZE_KEYS = Object.freeze(["adjustmentCm", "lockEnabled"]);

@@ -49,7 +49,8 @@
       shouting: { enabled: false, threshold: DEFAULT_SHOUTING_THRESHOLD },
       maxWords: { enabled: false, value: 10 },
       minWords: { enabled: false, value: 1 },
-      maxCharsPerWord: { enabled: false, value: 12 }
+      maxCharsPerWord: { enabled: false, value: 12 },
+      presets: defaultPresets()
     };
   }
 
@@ -238,6 +239,34 @@
         }
       }
     }
+    if (input.presets !== undefined) {
+      if (!isObject(input.presets)) {
+        errors.push("Speech presets settings must be an object.");
+      } else {
+        const raw = input.presets;
+        if (raw.enabled !== undefined) {
+          if (typeof raw.enabled !== "boolean") {
+            errors.push("Speech presets enabled must be true or false.");
+          } else {
+            config.presets.enabled = raw.enabled;
+          }
+        }
+        if (raw.animal !== undefined) {
+          if (!isPresetAnimal(raw.animal)) {
+            errors.push("Animal preset must be cow, cat, dog, wolf, fox or mouse.");
+          } else {
+            config.presets.animal = raw.animal;
+          }
+        }
+        if (raw.intensity !== undefined) {
+          if (!isPresetIntensity(raw.intensity)) {
+            errors.push("Speech preset intensity must be light, medium, strong or extreme.");
+          } else {
+            config.presets.intensity = raw.intensity;
+          }
+        }
+      }
+    }
     if (config.minWords.enabled && config.maxWords.enabled &&
         config.minWords.value > config.maxWords.value) {
       errors.push("Minimum words cannot be greater than maximum words.");
@@ -320,6 +349,7 @@
         base[group][field] = Math.max(min, Math.min(max, raw[field]));
       }
     }
+    base.presets = sanitisePresets(input.presets);
     if (base.minWords.enabled && base.maxWords.enabled &&
         base.minWords.value > base.maxWords.value) {
       base.minWords.enabled = false;
@@ -1048,6 +1078,506 @@
     return { ok: true, text };
   }
 
+  // ---- Speech presets ------------------------------------------------------
+
+  const PRESET_ANIMAL_IDS = Object.freeze(["cow", "cat", "dog", "wolf", "fox", "mouse"]);
+  const PRESET_INTENSITY_IDS = Object.freeze(["light", "medium", "strong", "extreme"]);
+  const DEFAULT_PRESET_ANIMAL = "cow";
+  const DEFAULT_PRESET_INTENSITY = "medium";
+
+  const PRESET_ANIMALS = Object.freeze([
+    Object.freeze({ id: "cow", label: "Cow", tagline: "Gentle and relaxed", sample: "Moo~" }),
+    Object.freeze({ id: "cat", label: "Cat", tagline: "Playful and curious", sample: "Nya~" }),
+    Object.freeze({ id: "dog", label: "Dog", tagline: "Enthusiastic and friendly", sample: "Woof!" }),
+    Object.freeze({ id: "wolf", label: "Wolf", tagline: "Wild and confident", sample: "Awoo~" }),
+    Object.freeze({ id: "fox", label: "Fox", tagline: "Mischievous and clever", sample: "Yip~" }),
+    Object.freeze({ id: "mouse", label: "Mouse", tagline: "Tiny and shy", sample: "Squeak~" })
+  ]);
+
+  const PRESET_INTENSITIES = Object.freeze([
+    Object.freeze({ id: "light", label: "Light", description: "Adds an occasional gentle sound. The message stays almost unchanged." }),
+    Object.freeze({ id: "medium", label: "Medium", description: "Adds clear animal sounds at sentence starts and ends." }),
+    Object.freeze({ id: "strong", label: "Strong", description: "Adds frequent sounds, expressive wording and occasional drawn-out words." }),
+    Object.freeze({ id: "extreme", label: "Extreme", description: "Adds the fullest animal voice with repeated sounds and playful punctuation." })
+  ]);
+
+  const PRESET_DATA = Object.freeze({
+    cow: Object.freeze({
+      open: ["Moo~", "Mooo~", "Mmm~", "Moo"],
+      strongOpen: ["Mmmmoo~", "Moooo~", "Mmmoo~"],
+      extremeOpen: ["Moooo~", "Mmmmmoo~", "Mmmoo moo~"],
+      end: ["Moo~", "Mmm~", "Mooo~", "Moo"],
+      strongEnd: ["Moo~", "Mmm~", "Mooo~"],
+      extremeEnd: ["Mmm~ moo moo~", "Moo moo~", "Mmmm~ moo~"],
+      excited: ["Moo!", "Moo moo!", "Mooo!"],
+      question: ["Moo?", "Mmm?", "Moo~?"],
+      soft: ["mmm~", "moo~"],
+      light: ["Moo~", "Mmm~", "Mooo~"],
+      // Match generated vocalisations, not ordinary words like "mm" or "moo".
+      detect: /\b(?:[Mm]{2,}[Oo]*|[Mm][Oo]{2,})\s*[~!?]|\bM+o{2,}(?=$|[\s,.!?;:])/,
+      energetic: false,
+      inlineQuestion: false
+    }),
+    cat: Object.freeze({
+      open: ["Nya~", "Nyan~", "Mew~", "Mrrp~"],
+      strongOpen: ["Nyaaa~", "Nyaa~", "Nyan~", "Mrrp~"],
+      extremeOpen: ["Nya nya~", "Nyan nyan~", "Nyaaa~ mew~", "Mrrp~ nya~"],
+      end: ["Nya~", "Mew~", "Mrrp~", "Prr~", "Nyan~"],
+      strongEnd: ["Nya~", "Mew~", "Nyan~", "Mrrp~"],
+      extremeEnd: ["Mew~ mrrp~ nyan!", "Nya nya~ mew~", "Mrrp~ mew~ nyan~", "Nyaaa~ prr~ mew~"],
+      excited: ["Nya!", "Mew!", "Nyan nyan!", "Meow!"],
+      question: ["Nyan?", "Mew?", "Mrrp?", "Nya?"],
+      soft: ["mew~", "mrrp~", "meow~", "prr~"],
+      light: ["Nya~", "Mew~", "Nyan~"],
+      detect: /(?:\b(?:N(?:y+a+n*|y+a+)|M(?:e+w+|e+ow+|rr+p+)|P+r+)\s*[~!?]|\b(?:n(?:y+a+n*|y+a+)|m(?:e+w+|e+ow+|rr+p+)|p+r+)~|\bnyan!)/u,
+      energetic: false,
+      inlineQuestion: true
+    }),
+    dog: Object.freeze({
+      open: ["Woof!", "Wuff!", "Arf!", "Ruff!"],
+      strongOpen: ["Ruff!", "Woof!", "Arf!", "Wuff!"],
+      extremeOpen: ["WOOF!", "RUFF!", "ARF ARF!", "WOOF WOOF!"],
+      end: ["Woof!", "Wuff!", "Arf!", "Bark!"],
+      strongEnd: ["Woof woof!", "Ruff ruff!", "Arf arf!", "Bark bark!"],
+      extremeEnd: ["Arf arf!", "Woof woof woof!", "Ruff ruff!", "Bark bark woof!"],
+      excited: ["Woof woof!", "Bark bark!", "Arf arf!", "Woof!"],
+      question: ["Woof?", "Wuff?", "Ruff?", "Arf?"],
+      soft: ["woof~", "wuff~"],
+      light: ["Woof!", "Wuff!", "Arf!"],
+      detect: /(?:\b(?:Woof|Wuff|Ruff|Arf|Bark)(?:\s+(?:woof|wuff|ruff|arf|bark))*\s*[!?]|\b(?:WOOF|RUFF|ARF)(?:\s+(?:WOOF|RUFF|ARF|woof))?[!?]|\b(?:woof|wuff)~)/,
+      energetic: true,
+      inlineQuestion: false
+    }),
+    wolf: Object.freeze({
+      open: ["Awoo~", "Awooo~", "Rrr~", "Grr~"],
+      strongOpen: ["Awooo~", "Awoo~", "Rrrr~", "Grrr~"],
+      extremeOpen: ["AWOOOO~", "Awooo~ awoo~", "Rrrr~ awoo~"],
+      end: ["Awoo~", "Rrr~", "Grr~", "Howl~"],
+      strongEnd: ["Awoo~", "Rrr~", "Grr~", "Howl~"],
+      extremeEnd: ["Rrrr~ awoo awoo~", "Awoo awoo~", "Grr~ awooo~", "Howl~ awoo~"],
+      excited: ["Awoo!", "Howl!", "Grr!", "Rrrr!"],
+      question: ["Awoo?", "Rrr?", "Grr?", "Howl?"],
+      soft: ["rrr~", "grr~", "awoo~"],
+      light: ["Awoo~", "Rrr~", "Howl~"],
+      detect: /(?:\b(?:A(?:wo+o*|WO+O*)|How+l+|Rr+|Gr+r*)\s*[~!?]|\b(?:a(?:wo+o*)|how+l+|r{2,}|gr+r*)\s*~)/,
+      energetic: true,
+      inlineQuestion: false
+    }),
+    fox: Object.freeze({
+      open: ["Yip~", "Hehe~", "Kya~", "Yip-yip~"],
+      strongOpen: ["Hehe~", "Yip~", "Yip-yip~", "Kya~"],
+      extremeOpen: ["Yip yip~", "Hehe~ yip~", "Kya kya~", "Yip-yip yip~"],
+      end: ["Yip~", "Yip-yip!", "Hehe~", "Kya~"],
+      strongEnd: ["Yip-yip!", "Hehe~", "Yip yip!", "Kya~"],
+      extremeEnd: ["Eep~ hehe~ yip!", "Yip yip~ eep!", "Hehe~ yip yip!", "Kya~ eep~ yip!"],
+      excited: ["Yip-yip!", "Yip yip!", "Hehe!", "Kya!"],
+      question: ["Yip?", "Yip-yip?", "Kya?", "Hehe?"],
+      soft: ["yip~", "hehe~", "kya~"],
+      light: ["Yip~", "Hehe~", "Kya~"],
+      detect: /(?:\b(?:Y(?:i+p+|i+p+-i+p+)|K(?:y+a+)|E+e+p+)\s*[~!?]|\bH(?:e+he+)\s*[~?]|\b(?:y(?:i+p+|i+p+-i+p+)|k(?:y+a+)|e+e+p+)\s*[~!?]|\bhehe~)/,
+      energetic: true,
+      inlineQuestion: true
+    }),
+    mouse: Object.freeze({
+      open: ["Squeak~", "Squeee~", "Eek!", "Squeak!"],
+      strongOpen: ["Squeak~", "Squeee~", "Squeeeak~", "Squeak!"],
+      extremeOpen: ["Squeeeak~", "Squeak squeak~", "Squeak~ eep~", "Eeep~ squeak~"],
+      end: ["Squeak~", "Eep~", "Eek!", "Squeak!"],
+      strongEnd: ["Eek!", "Squeak~", "Eep eep!", "Squee~"],
+      extremeEnd: ["Squeak eep!", "Squeak squeak!", "Eek eep!", "Squeeeak~ eek!"],
+      excited: ["Eek!", "Squeak!", "Eep eep!", "Squeeeak!"],
+      question: ["Squeak?", "Eek?", "Squee?", "Squeak!?"],
+      soft: ["squeak~", "eep~", "eek~"],
+      light: ["Squeak~", "Eek!", "Squeee~"],
+      detect: /\b(?:squ+e+a*k+|ee+k+|ee+p+|squ+e+)\s*[~!?]/i,
+      energetic: true,
+      inlineQuestion: false
+    })
+  });
+
+  const PRESET_LEVELS = Object.freeze({
+    light: Object.freeze({ budget: 1 }),
+    medium: Object.freeze({ budget: 6 }),
+    strong: Object.freeze({ budget: 10 }),
+    extreme: Object.freeze({ budget: 16 })
+  });
+
+  function isPresetAnimal(value) {
+    return typeof value === "string" && PRESET_ANIMAL_IDS.includes(value);
+  }
+
+  function isPresetIntensity(value) {
+    return typeof value === "string" && PRESET_INTENSITY_IDS.includes(value);
+  }
+
+  function defaultPresets() {
+    return { enabled: false, animal: DEFAULT_PRESET_ANIMAL, intensity: DEFAULT_PRESET_INTENSITY };
+  }
+
+  function sanitisePresets(value) {
+    const base = defaultPresets();
+    if (!isObject(value)) return base;
+    if (typeof value.enabled === "boolean") base.enabled = value.enabled;
+    if (isPresetAnimal(value.animal)) base.animal = value.animal;
+    if (isPresetIntensity(value.intensity)) base.intensity = value.intensity;
+    return base;
+  }
+
+  function presetUrlEndAt(text, index) {
+    const window = text.slice(index, index + 8).toLowerCase();
+    let prefix = 0;
+    if (window.startsWith("https://")) prefix = 8;
+    else if (window.startsWith("http://")) prefix = 7;
+    else if (window.startsWith("www.")) prefix = 4;
+    if (!prefix) return index;
+    if (index > 0 && /[A-Za-z0-9@._/-]/.test(text.charAt(index - 1))) return index;
+    let cursor = index + prefix;
+    while (cursor < text.length && !/\s/.test(text.charAt(cursor))) cursor += 1;
+    return cursor;
+  }
+
+  const PRESET_ABBREVIATIONS = /^(?:mr|mrs|ms|dr|prof|sr|jr|st|mt|vs|etc|inc|ltd|co|no|dept|fig|vol|approx|e\.g|i\.e|a\.m|p\.m)$/i;
+
+  function presetIsAbbreviation(source, dotIndex) {
+    const match = /([A-Za-z][A-Za-z.]*)$/.exec(source.slice(0, dotIndex));
+    if (!match) return false;
+    const word = match[1];
+    if (PRESET_ABBREVIATIONS.test(word)) return true;
+    return /^[A-Z]$/.test(word);
+  }
+
+  function splitPresetSegments(source) {
+    const segments = [];
+    const length = source.length;
+    let start = 0;
+    let index = 0;
+    const push = end => {
+      if (end > start) segments.push(source.slice(start, end));
+      start = end;
+    };
+    while (index < length) {
+      const urlEnd = presetUrlEndAt(source, index);
+      if (urlEnd > index) { index = urlEnd; continue; }
+      const ch = source.charAt(index);
+      if (ch === "\n" || ch === "\r") {
+        if (index > start) {
+          segments.push(source.slice(start, index));
+          start = index;
+        }
+        index += 1;
+        continue;
+      }
+      if (ch === "." || ch === "!" || ch === "?") {
+        let end = index + 1;
+        while (end < length && /[.!?]/.test(source.charAt(end))) end += 1;
+        while (end < length && /[)"'\]\u201d\u2019]/.test(source.charAt(end))) end += 1;
+        if (end >= length || /\s/.test(source.charAt(end))) {
+          if (ch === "." && !/\.{2,}/.test(source.slice(index, end)) &&
+              presetIsAbbreviation(source, index)) {
+            index = end;
+            continue;
+          }
+          push(end);
+          index = end;
+          continue;
+        }
+        index = end;
+        continue;
+      }
+      index += 1;
+    }
+    if (start < length) push(length);
+    return segments;
+  }
+
+  function splitPresetSentence(raw) {
+    let lead = "";
+    let rest = raw;
+    const leadMatch = /^\s+/.exec(rest);
+    if (leadMatch) { lead = leadMatch[0]; rest = rest.slice(lead.length); }
+    let trail = "";
+    const trailMatch = /\s+$/.exec(rest);
+    if (trailMatch) { trail = trailMatch[0]; rest = rest.slice(0, rest.length - trail.length); }
+    const core = rest;
+    let body = core;
+    let terminal = "";
+    if (core) {
+      const terminalMatch = /[.!?\u2026]+[)"'\]\u201d\u2019]*$/u.exec(core);
+      if (terminalMatch) {
+        body = core.slice(0, terminalMatch.index);
+        terminal = core.slice(terminalMatch.index);
+      }
+    }
+    return { lead, core, trail, body, terminal };
+  }
+
+  function classifyPresetSentence(body, terminal) {
+    const text = body.trim();
+    const lower = text.toLowerCase();
+    let words = 0;
+    for (const piece of text.split(/\s+/u)) {
+      if (piece && /[\p{L}\p{N}]/u.test(piece)) words += 1;
+    }
+    const startsQuestion = /^(?:who|what|where|when|why|how|do|does|did|can|could|will|would|should|is|are|was|were|am|have|has|may|might|shall)\b/i.test(text);
+    const question = /^\?/u.test(terminal) || (startsQuestion && !/^!/u.test(terminal));
+    const exclaim = /^!/u.test(terminal);
+    const greeting = /^(?:hi|hiya|hello|hey|heya|greetings|good\s+(?:morning|afternoon|evening|night))\b/i.test(lower);
+    const ack = words <= 3 && /^(?:yes|yeah|yep|yup|no|nope|nah|ok|okay|sure|thanks|thank\s+you|thx|mhm+|mm+|fine|alright|sorry|please|maybe|right|got\s+it)\b/i.test(lower);
+    const uncertain = /\b(?:maybe|perhaps|i think|i guess|not sure|probably|um+|uh+|hmm+)\b/i.test(lower);
+    return { words, question, exclaim, greeting, ack, uncertain };
+  }
+
+  function presetUrlRanges(text) {
+    const ranges = [];
+    const pattern = /(?:https?:\/\/|www\.)\S+/gi;
+    let match;
+    while ((match = pattern.exec(text))) ranges.push([match.index, match.index + match[0].length]);
+    return ranges;
+  }
+
+  function elongatePresetWord(word) {
+    const match = /[aeiou]+/.exec(word);
+    if (!match) return word;
+    const vowel = match[0];
+    // Keep digraphs and diphthongs intact: "friend" -> "frieend", not "frieind".
+    const last = vowel.charAt(vowel.length - 1);
+    const stretched = vowel.length === 1 ? vowel + vowel + vowel : vowel + last + last;
+    return word.slice(0, match.index) + stretched + word.slice(match.index + vowel.length);
+  }
+
+  const PRESET_WORD_NEIGHBOUR = /[\p{L}\p{N}\p{M}_'\u2019@:.\/-]/u;
+
+  function elongatePresetBody(body, seed, salt, maxCount) {
+    if (!(maxCount > 0)) return body;
+    const ranges = presetUrlRanges(body);
+    const candidates = [];
+    const pattern = /[A-Za-z]+/g;
+    let match;
+    while ((match = pattern.exec(body))) {
+      const start = match.index;
+      const end = start + match[0].length;
+      const word = match[0];
+      if (!/^[a-z]{4,}$/.test(word)) continue;
+      if (!/[aeiou]/.test(word) || /(.)\1\1/.test(word)) continue;
+      if (!body.slice(0, start).trim()) continue;
+      if (ranges.some(range => start < range[1] && end > range[0])) continue;
+      const before = start > 0 ? body.charAt(start - 1) : "";
+      const after = end < body.length ? body.charAt(end) : "";
+      // Unicode-aware boundaries: never stretch a word next to "café" or CJK text.
+      if (before && PRESET_WORD_NEIGHBOUR.test(before)) continue;
+      if (after && PRESET_WORD_NEIGHBOUR.test(after)) continue;
+      candidates.push({ start, end, word });
+    }
+    if (!candidates.length) return body;
+    const count = Math.min(maxCount, candidates.length);
+    const chosen = new Set();
+    for (let slot = 0; slot < count; slot += 1) {
+      let index = hashSeed(seed + "|" + salt + "|" + slot) % candidates.length;
+      let tries = 0;
+      while (chosen.has(index) && tries < candidates.length) {
+        index = (index + 1) % candidates.length;
+        tries += 1;
+      }
+      if (!chosen.has(index)) chosen.add(index);
+    }
+    let out = body;
+    const items = [...chosen].map(index => candidates[index]).sort((a, b) => b.start - a.start);
+    for (const item of items) {
+      out = out.slice(0, item.start) + elongatePresetWord(item.word) + out.slice(item.end);
+    }
+    return out;
+  }
+
+  function presetCommaIndex(body) {
+    const ranges = presetUrlRanges(body);
+    const pattern = /,\s+/g;
+    let match;
+    while ((match = pattern.exec(body))) {
+      if (!body.slice(match.index + match[0].length).trim()) continue;
+      if (ranges.some(range => match.index >= range[0] && match.index < range[1])) continue;
+      return match.index;
+    }
+    return -1;
+  }
+
+  function insertPresetCommaSound(body, sound) {
+    const index = presetCommaIndex(body);
+    if (index < 0) return body;
+    const match = /^,\s+/.exec(body.slice(index));
+    if (!match) return body;
+    return body.slice(0, index) + ", " + sound + " " + body.slice(index + match[0].length);
+  }
+
+  function pickPresetSound(list, seed, salt, used) {
+    if (!list || !list.length) return "";
+    if (list.length === 1) return list[0];
+    const start = hashSeed(seed + "|" + salt) % list.length;
+    for (let offset = 0; offset < list.length; offset += 1) {
+      const candidate = list[(start + offset) % list.length];
+      if (!used.has(candidate)) {
+        used.add(candidate);
+        return candidate;
+      }
+    }
+    return list[start];
+  }
+
+  function applyPresetTransform(source, animalId, intensityId, options) {
+    const text = String(source == null ? "" : source);
+    if (!text || !text.trim()) return text;
+    const animalKey = isPresetAnimal(animalId) ? animalId : DEFAULT_PRESET_ANIMAL;
+    const levelKey = isPresetIntensity(intensityId) ? intensityId : DEFAULT_PRESET_INTENSITY;
+    const animal = PRESET_DATA[animalKey];
+    if (animal.detect.test(text)) return text;
+    const segments = splitPresetSegments(text);
+    const items = segments.map(raw => {
+      const parts = splitPresetSentence(raw);
+      if (!parts.core || !hasWordContent(parts.core)) return { raw, transformable: false };
+      return {
+        raw,
+        transformable: true,
+        ...parts,
+        kind: classifyPresetSentence(parts.body, parts.terminal)
+      };
+    });
+    let sentenceCount = 0;
+    for (const item of items) if (item.transformable) sentenceCount += 1;
+    if (!sentenceCount) return text;
+    const explicitSeed = typeof options === "string" && options
+      ? options
+      : isObject(options) && typeof options.seed === "string" && options.seed
+        ? options.seed : null;
+    const seed = explicitSeed || ("text:" + text);
+    const level = PRESET_LEVELS[levelKey];
+    let budget = level.budget;
+    let sentenceIndex = 0;
+    let changed = false;
+    const used = new Set();
+    const output = [];
+    for (const item of items) {
+      if (!item.transformable) { output.push(item.raw); continue; }
+      const ti = sentenceIndex;
+      sentenceIndex += 1;
+      const last = ti === sentenceCount - 1;
+      const kind = item.kind;
+      const salt = "s" + ti;
+      let body = item.body;
+      let terminal = item.terminal;
+      let open = "";
+      let close = "";
+      let inlineQuestion = "";
+      let commaSound = "";
+      let terminalOverride = null;
+      let elongCount = 0;
+
+      if (levelKey === "light") {
+        if (ti === 0 && budget > 0) {
+          close = pickPresetSound(animal.light, seed, salt + ":light", used);
+          if (close) budget -= 1;
+        }
+      } else if (levelKey === "medium") {
+        if (ti === 0 && budget > 0) {
+          open = pickPresetSound(animal.open, seed, salt + ":open", used);
+          if (open) budget -= 1;
+        }
+        const wantsClose = kind.question || kind.exclaim || kind.greeting || kind.ack ||
+          last || ti > 0;
+        if (wantsClose && budget > 0) {
+          const list = kind.exclaim || kind.greeting
+            ? animal.excited
+            : kind.question ? animal.question
+              : kind.uncertain ? animal.soft : animal.end;
+          close = pickPresetSound(list, seed, salt + ":close", used);
+          if (close) budget -= 1;
+        }
+      } else if (levelKey === "strong") {
+        if (kind.words >= 4) elongCount = 1;
+        if (budget > 0 && (ti === 0 || budget >= 2)) {
+          open = pickPresetSound(animal.strongOpen, seed, salt + ":sopen", used);
+          if (open) budget -= 1;
+        }
+        if (budget > 0) {
+          if ((kind.exclaim || kind.greeting) && !kind.question) {
+            close = pickPresetSound(animal.excited, seed, salt + ":sclose", used);
+          } else if (kind.question) {
+            if (animal.inlineQuestion) {
+              inlineQuestion = pickPresetSound(animal.soft, seed, salt + ":sq", used).replace(/~+$/u, "");
+            } else {
+              close = pickPresetSound(animal.question, seed, salt + ":sclose", used);
+            }
+          } else if (kind.uncertain && !kind.ack) {
+            close = pickPresetSound(animal.soft, seed, salt + ":sclose", used);
+          } else {
+            close = pickPresetSound(animal.strongEnd, seed, salt + ":sclose", used);
+          }
+          if (close || inlineQuestion) budget -= 1;
+        }
+      } else {
+        if (kind.words >= 7) elongCount = 2;
+        else if (kind.words >= 3) elongCount = 1;
+        if (budget > 0) {
+          open = pickPresetSound(animal.extremeOpen, seed, salt + ":eopen", used);
+          if (open) budget -= 1;
+        }
+        if (kind.question) {
+          if (animal.energetic) {
+            terminalOverride = terminal.startsWith("?")
+              ? "?!" + terminal.slice(1)
+              : (terminal ? terminal : "?!");
+          }
+        } else if (!terminal && animal.energetic) {
+          terminalOverride = "!";
+        }
+        if (kind.words >= 4 && budget > 2 && presetCommaIndex(body) >= 0) {
+          commaSound = pickPresetSound(animal.soft, seed, salt + ":ecomma", used);
+          if (commaSound) budget -= 1;
+        }
+        if (budget > 0) {
+          // Short acknowledgements get a lighter close than full sentences.
+          const endList = kind.ack && kind.words <= 2 ? animal.end : animal.extremeEnd;
+          close = pickPresetSound(endList, seed, salt + ":eclose", used);
+          if (close) budget -= 1;
+        }
+      }
+
+      if (elongCount > 0) body = elongatePresetBody(body, seed, salt + ":elong", elongCount);
+      if (terminalOverride !== null) terminal = terminalOverride;
+      if (commaSound) body = insertPresetCommaSound(body, commaSound);
+      if (open || close || inlineQuestion || commaSound || elongCount > 0) changed = true;
+
+      let rendered = body;
+      if (inlineQuestion) {
+        const trimmed = rendered.replace(/\s+$/u, "");
+        const separator = /[,;:]$/u.test(trimmed) ? " " : ", ";
+        rendered = trimmed + separator + inlineQuestion;
+      }
+      let sentence = (open ? open + " " : "") + rendered + terminal;
+      if (close) {
+        if (terminal) sentence += " " + close;
+        else sentence += ", " + close;
+      }
+      output.push(item.lead + sentence + item.trail);
+    }
+    if (!changed) return text;
+    return output.join("");
+  }
+
+  function applySpeechPreset(text, presets, options) {
+    const source = String(text == null ? "" : text);
+    const preset = sanitisePresets(presets);
+    if (!preset.enabled) return source;
+    return applyPresetTransform(source, preset.animal, preset.intensity, options);
+  }
+
+  function previewSpeechPreset(text, animal, intensity) {
+    return applyPresetTransform(
+      String(text == null ? "" : text),
+      isPresetAnimal(animal) ? animal : DEFAULT_PRESET_ANIMAL,
+      isPresetIntensity(intensity) ? intensity : DEFAULT_PRESET_INTENSITY,
+      null
+    );
+  }
+
   // ---- Compiled engine -----------------------------------------------------
 
   function createEngine(rawConfig) {
@@ -1055,6 +1585,7 @@
     // Disabling Speech Controls stops enforcement but preserves every saved
     // rule in config; re-enabling recompiles the unchanged config.
     const active = config.enabled !== false;
+    const presetsActive = active && config.presets.enabled === true;
     const blocked = active ? compileRules(config.blockedWords) : [];
     const replacements = active ? compileReplacements(config.replacements) : [];
     // Every-N counters are only touched when at least one replacement uses
@@ -1159,6 +1690,23 @@
         restoreCounters();
         return { ...base, ok: false, reason: "maxCharsPerWord", value: config.maxCharsPerWord.value };
       }
+      if (presetsActive) {
+        // config.presets is already sanitised and enabled here, so call the
+        // internal transform directly to avoid a second sanitise per message.
+        const presetSeed = typeof options === "string" && options
+          ? options
+          : isObject(options) && typeof options.seed === "string" && options.seed
+            ? options.seed : null;
+        const maxLength = isObject(options) &&
+          Number.isSafeInteger(options.maxLength) && options.maxLength > 0
+          ? options.maxLength : 0;
+        let output = applyPresetTransform(
+          transformed, config.presets.animal, config.presets.intensity, presetSeed);
+        // Preset sounds are optional styling: never let them push the final
+        // message past the platform chat limit. Keep the replaced text instead.
+        if (maxLength && output.length > maxLength) output = transformed;
+        return { ...base, output, ok: true, reason: null, value: null };
+      }
       return { ...base, ok: true, reason: null, value: null };
     }
 
@@ -1200,6 +1748,14 @@
     isShouting,
     feedbackFor,
     validateForcedMessage,
+    PRESET_ANIMALS,
+    PRESET_INTENSITIES,
+    isPresetAnimal,
+    isPresetIntensity,
+    defaultPresets,
+    sanitisePresets,
+    applySpeechPreset,
+    previewSpeechPreset,
     createEngine
   });
 
