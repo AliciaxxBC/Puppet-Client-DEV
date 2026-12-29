@@ -482,8 +482,8 @@
       const presetsHeading = make("div", "pc-speech-head");
       presetsHeading.append(
         make("h2", "pc-feature-title", "Speech Presets"),
-        make("p", "pc-feature-desc", "Give the Puppet an animal speech style on top of the other speech rules."),
-        make("p", "pc-speech-help", "Animal sounds are added around the message. Words, names, numbers, links and questions are kept.")
+        make("p", "pc-feature-desc", "Give the Puppet a baby or animal speech style on top of the other speech rules."),
+        make("p", "pc-speech-help", "The preset translates words and pronunciation and adds matching expressions at higher intensity. Names, numbers, links, questions and punctuation are kept.")
       );
       const presetStatus = make("span", "pc-pill pc-pill--muted pc-speech-preset-status", "Off");
       presetStatus.setAttribute("aria-live", "polite");
@@ -493,7 +493,7 @@
       const presetToggleCopy = make("span", "pc-speech-preset-toggle-copy");
       presetToggleCopy.append(
         make("span", "pc-speech-preset-toggle-title", "Speech Presets enabled"),
-        make("span", "pc-speech-preset-toggle-desc", "Use the selected animal style when outgoing messages are sent.")
+        make("span", "pc-speech-preset-toggle-desc", "Use the selected speech style when outgoing messages are sent.")
       );
       const presetToggle = make("input", "pc-toggle");
       presetToggle.type = "checkbox";
@@ -505,10 +505,10 @@
       });
 
       const presetAnimalBlock = make("div", "pc-speech-preset-group");
-      presetAnimalBlock.append(make("span", "pc-speech-preset-label", "Animal preset"));
+      presetAnimalBlock.append(make("span", "pc-speech-preset-label", "Speech style"));
       const presetAnimalGrid = make("div", "pc-speech-animal-grid");
       presetAnimalGrid.setAttribute("role", "group");
-      presetAnimalGrid.setAttribute("aria-label", "Animal preset");
+      presetAnimalGrid.setAttribute("aria-label", "Speech style");
       const presetAnimalButtons = new Map();
       for (const animal of presetAnimals) {
         const button = make("button", "pc-speech-animal");

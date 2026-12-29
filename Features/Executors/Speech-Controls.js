@@ -16,7 +16,6 @@
     return;
   }
 
-  const ROOM_CONTENT = "PuppetClient";
   const HOOK_PRIORITY = 100;
   const MAX_OPERATIONS = 100;
   const FEEDBACK_WINDOW_MS = 250;
@@ -67,13 +66,7 @@
       }
 
       function isOrdinaryChat(text) {
-        const value = String(text || "").trim();
-        if (!value) return false;
-        if (value === ROOM_CONTENT) return false;
-        // Slash commands, whispers, emotes, dot commands, exclamation
-        // commands, OOC and bracket syntax are not ordinary room chat.
-        if (/^[\/.!\*$\(\[]/u.test(value)) return false;
-        return true;
+        return RULES.isOrdinarySpeechChat(text);
       }
 
       function notify(message, dedupDetail) {
