@@ -573,6 +573,38 @@ test("workspace config UI validates ranges, previews selections, sends the exact
   const env = createWorkspaceEnvironment({ peer: null, mount: false });
   env.mount();
   const sendButton = () => byClass(env.workspaceEl, "pc-tarot-send")[0];
+  const configDetails = () => byClass(env.workspaceEl, "tarot-config-details")[0];
+  const configToggle = () => byClass(env.workspaceEl, "tarot-config-toggle")[0];
+  const configSummary = () => byClass(env.workspaceEl, "tarot-config-summary")[0];
+  const defaultSummary = "3 cards · Medium · " + env.shared.formatRange(5, 120);
+  assert.ok(configDetails() && configToggle() && configSummary());
+  assert.equal(configDetails().hidden, false, "idle configuration is expanded first");
+  assert.equal(configDetails().id, "pc-tarot-config-details");
+  assert.equal(configToggle().textContent, "Hide draw settings");
+  assert.equal(configToggle().getAttribute("aria-expanded"), "true");
+  assert.equal(configToggle().getAttribute("aria-controls"), "pc-tarot-config-details");
+  assert.equal(configSummary().textContent, defaultSummary);
+  assert.deepEqual(
+    all(env.workspaceEl, node => node.getAttribute("role") === "group")
+      .map(node => node.getAttribute("aria-labelledby")),
+    ["pc-tarot-count-label", "pc-tarot-difficulty-label", "pc-tarot-duration-label"],
+    "related draw options are grouped and labelled"
+  );
+  assert.equal(buttonByText(env.workspaceEl, "Three Cards").getAttribute("aria-pressed"), "true");
+  assert.equal(buttonByText(env.workspaceEl, "Two Cards").getAttribute("aria-pressed"), "false");
+  assert.equal(byClass(env.workspaceEl, "tarot-diff").find(button => button.dataset.difficulty === "medium")
+    .getAttribute("aria-pressed"), "true");
+  const minInputNode = byClass(env.workspaceEl, "pc-input").find(node => node.id === "pc-tarot-min-minutes");
+  configToggle().click();
+  assert.equal(configDetails().hidden, true, "settings can be collapsed to a compact summary");
+  assert.equal(configToggle().textContent, "Edit draw settings");
+  assert.equal(configToggle().getAttribute("aria-expanded"), "false");
+  assert.equal(configSummary().textContent, defaultSummary, "summary stays visible while settings are collapsed");
+  configToggle().click();
+  assert.equal(configDetails().hidden, false);
+  assert.equal(configToggle().textContent, "Hide draw settings");
+  assert.equal(byClass(env.workspaceEl, "pc-input").find(node => node.id === "pc-tarot-min-minutes"), minInputNode,
+    "disclosure keeps the same controls instead of rebuilding them");
   assert.equal(sendButton().textContent, "SEND TAROT CARDS");
   assert.equal(sendButton().disabled, true);
   assert.match(statusTextOf(env), /Choose a Puppet/);
@@ -608,7 +640,14 @@ test("workspace config UI validates ranges, previews selections, sends the exact
   maxInput.dispatch("input");
   const error = byClass(env.workspaceEl, "tarot-error")[0];
   assert.equal(error.hidden, false);
+  assert.equal(error.id, "pc-tarot-duration-error");
+  assert.equal(error.getAttribute("aria-live"), "polite");
   assert.match(error.textContent, /Minimum duration cannot be longer than maximum duration/);
+  assert.equal(minInput.getAttribute("aria-describedby"), "pc-tarot-duration-hint pc-tarot-duration-error");
+  assert.equal(maxInput.getAttribute("aria-describedby"), "pc-tarot-duration-hint pc-tarot-duration-error");
+  assert.equal(minInput.getAttribute("aria-invalid"), "true");
+  assert.equal(maxInput.getAttribute("aria-invalid"), "true");
+  assert.equal(configSummary().textContent, "2 cards · Hard · Invalid duration");
   assert.equal(previewValues(env)["Duration Range"], "—");
   assert.equal(sendButton().disabled, true);
 
@@ -616,6 +655,9 @@ test("workspace config UI validates ranges, previews selections, sends the exact
   maxInput.value = "90";
   maxInput.dispatch("input");
   assert.equal(error.hidden, true);
+  assert.equal(minInput.getAttribute("aria-invalid"), "false");
+  assert.equal(maxInput.getAttribute("aria-invalid"), "false");
+  assert.equal(configSummary().textContent, "2 cards · Hard · " + env.shared.formatRange(30, 90));
   preview = previewValues(env);
   assert.equal(preview.Cards, "Two Cards (2)");
   assert.equal(preview.Difficulty, "Hard");
@@ -682,6 +724,21 @@ test("workspace awaiting view lists sent cards and sends cancel through the end 
   assert.equal(byClass(session, "pc-feature-title")[0].textContent, "Awaiting Selection");
   assert.equal(byClass(session, "pc-pill")[0].textContent, "Waiting");
   assert.equal(statusTextOf(env), "Tarot Cards sent — waiting for the Puppet to choose a card.");
+  const awaitingShell = byClass(env.workspaceEl, "pc-tarot")[0];
+  const awaitingDetails = byClass(env.workspaceEl, "tarot-config-details")[0];
+  const awaitingConfigCard = awaitingDetails.parentNode;
+  const awaitingToggle = byClass(env.workspaceEl, "tarot-config-toggle")[0];
+  assert.ok(awaitingShell.children.indexOf(session) < awaitingShell.children.indexOf(awaitingConfigCard),
+    "a live session leads the workspace");
+  assert.equal(awaitingDetails.hidden, true, "live session collapses draw settings");
+  assert.equal(awaitingToggle.textContent, "Edit draw settings");
+  assert.equal(awaitingToggle.getAttribute("aria-expanded"), "false");
+  awaitingToggle.click();
+  assert.equal(awaitingDetails.hidden, false, "settings can be reopened during a session");
+  assert.ok(awaitingShell.children.indexOf(session) < awaitingShell.children.indexOf(awaitingConfigCard),
+    "reopening settings keeps the session first");
+  awaitingToggle.click();
+  assert.equal(awaitingDetails.hidden, true);
   const sentItems = byClass(session, "tarot-sent-item");
   assert.equal(sentItems.length, 2);
   for (let index = 0; index < 2; index += 1) {
@@ -730,6 +787,12 @@ test("terminal summaries render ended, expired and failed outcomes with restore 
     assert.equal(byClass(session, "pc-feature-title")[0].textContent, title);
     assert.equal(byClass(session, "pc-pill")[0].textContent, pill);
     assert.equal(statusTextOf(env), status);
+    const terminalDetails = byClass(env.workspaceEl, "tarot-config-details")[0];
+    const terminalShell = byClass(env.workspaceEl, "pc-tarot")[0];
+    assert.ok(terminalShell.children.indexOf(session) < terminalShell.children.indexOf(terminalDetails.parentNode),
+      "terminal outcome leads the workspace");
+    assert.equal(terminalDetails.hidden, false, "terminal outcome leaves settings open for a new draw");
+    assert.equal(byClass(env.workspaceEl, "tarot-config-toggle")[0].textContent, "Hide draw settings");
     const text = session.textContent;
     assert.ok(text.includes("Selected card: The Devil"));
     assert.ok(text.includes("Card duration: 27 minutes"));
@@ -960,27 +1023,45 @@ test("overlay mounts centrally with full card content for two and three cards an
   assert.equal(styles.length, 1);
   assert.equal(styles[0].id, "pc-tarot-overlay-style");
   const css = styles[0].textContent;
-  assert.match(css, /\.pc-tarot-overlay\{position:fixed;inset:0;z-index:2147483000/);
+  assert.match(css, /\.pc-tarot-overlay\{position:fixed;inset:0;z-index:2147483000;display:flex;[^}]*width:100%;height:100vh;height:100dvh;max-height:100dvh;[^}]*overflow:hidden/);
+  assert.match(css, /env\(safe-area-inset-top\)/);
+  assert.match(css, /\.pc-tarot-overlay\{[^}]*background:radial-gradient\(ellipse at 50% 46%,rgba\(8,3,16,\.38\) 0%/,
+    "backdrop scrim keeps the header readable over the game screen");
   assert.match(css, /\.pc-tarot-vignette\{position:absolute;inset:0;pointer-events:none;background:radial-gradient/);
-  assert.match(css, /\.pc-tarot-overlay__cards\[data-count="2"\]\{grid-template-columns:repeat\(2,minmax\(280px,394px\)\)\}/);
-  assert.match(css, /\.pc-tarot-overlay__cards\[data-count="3"\]\{grid-template-columns:repeat\(3,minmax\(238px,338px\)\)\}/);
-  assert.match(css, /\.pc-tarot-overlay__stage\{position:relative;[^}]*overflow-y:auto/);
-  assert.match(css, /\.pc-tarot-overlay__stage\{[^}]*pointer-events:auto/);
-  assert.match(css, /@media\(max-width:1060px\)/);
-  assert.match(css, /@media\(max-width:880px\)/);
+  assert.match(css, /\.pc-tarot-overlay__stage\{position:relative;display:grid;grid-template-columns:minmax\(0,1fr\);grid-template-rows:auto minmax\(0,1fr\);[^}]*height:100%;max-height:920px;[^}]*overflow:hidden;pointer-events:auto/);
+  assert.match(css, /\.pc-tarot-overlay__cards\[data-layout="row"\]\{display:flex;flex-direction:row;align-items:stretch;justify-content:center;align-self:center;height:auto;max-height:100%\}/);
+  assert.match(css, /\.pc-tarot-overlay__cards\[data-layout="row"\] \.pc-tarot-card\{flex:1 1 0;width:auto;min-width:0;max-width:430px;max-height:100%\}/);
+  assert.match(css, /\.pc-tarot-overlay__cards\[data-layout="two-one"\]\{grid-template-columns:repeat\(2,minmax\(0,420px\)\);grid-template-rows:repeat\(2,minmax\(210px,1fr\)\)/);
+  assert.match(css, /\.pc-tarot-overlay__cards\[data-layout="stack"\]\{display:flex;flex-direction:column;align-items:center;justify-content:flex-start[^}]*overflow-y:auto/);
+  assert.match(css, /\.pc-tarot-overlay\[data-compact="true"\] \.pc-tarot-overlay__stage\{gap:8px;padding:8px 10px\}/);
+  assert.match(css, /\.pc-tarot-card\{[^}]*max-height:100%;min-height:0/);
+  assert.match(css, /\.pc-tarot-card__settings\{[^}]*flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto/);
+  assert.match(css, /\.pc-tarot-card__footer\{[^}]*flex:0 0 auto/);
+  assert.match(css, /\.pc-tarot-card:focus-visible\{outline:2px solid #ff77b8;outline-offset:-4px\}/);
+  assert.doesNotMatch(css, /@media\(max-width:(?:1060|880)px\)/, "fixed desktop breakpoints are replaced by viewport-driven layouts");
   assert.match(css, /@media\(max-width:420px\)/);
   assert.match(css, /@media\(prefers-reduced-motion:reduce\)/);
+  assert.doesNotMatch(css, /animation:[^;}]*infinite/);
 
   const root = byClass(env.doc.body, "pc-tarot-overlay")[0];
   assert.ok(root, "overlay mounts directly under the document body");
   assert.equal(root.parentNode, env.doc.body);
+  assert.equal(root.getAttribute("role"), "dialog");
+  assert.equal(root.getAttribute("aria-modal"), "true");
+  assert.equal(root.getAttribute("aria-label"), "Tarot Cards — choose one of 2 cards");
   assert.equal(root.getAttribute("data-difficulty"), "hard");
   assert.equal(root.dataset.count, "2");
   assert.equal(root.getAttribute("data-state"), "open");
+  assert.equal(root.getAttribute("data-layout"), "row");
+  assert.equal(root.getAttribute("data-compact"), "false");
   const vignette = byClass(root, "pc-tarot-vignette")[0];
   assert.ok(vignette);
   assert.equal(vignette.getAttribute("aria-hidden"), "true");
   assert.equal(byClass(root, "pc-tarot-overlay__stage").length, 1);
+  const stage = byClass(root, "pc-tarot-overlay__stage")[0];
+  const header = byClass(root, "pc-tarot-overlay__header")[0];
+  assert.ok(stage && header);
+  assert.equal(stage.children.includes(header), true);
   const rootText = root.textContent;
   for (const expected of ["TAROT CARDS", "Choose your fate", "Hard", "Choose one card. Your choice is final."]) {
     assert.ok(rootText.includes(expected), "header shows " + expected);
@@ -989,10 +1070,14 @@ test("overlay mounts centrally with full card content for two and three cards an
   const grid = byClass(root, "pc-tarot-overlay__cards")[0];
   assert.ok(grid);
   assert.equal(grid.getAttribute("data-count"), "2");
+  assert.equal(grid.getAttribute("data-layout"), "row");
+  assert.equal(grid.getAttribute("data-compact"), "false");
   assert.equal(grid.getAttribute("role"), "group");
   assert.equal(grid.getAttribute("aria-label"), "2 Tarot Cards");
+  assert.ok(stage.children.indexOf(grid) > stage.children.indexOf(header), "card stage follows the header");
   const cards = byClass(root, "pc-tarot-card");
   assert.equal(cards.length, 2);
+  assert.equal(env.doc.activeElement, cards[0], "mounting moves focus to the first card");
   for (let index = 0; index < cards.length; index += 1) {
     const card = offer.cards[index];
     const button = cards[index];
@@ -1005,6 +1090,23 @@ test("overlay mounts centrally with full card content for two and three cards an
     assert.equal(button.getAttribute("title"), null, "important content must not be tooltip-only");
     assert.equal(button.getAttribute("aria-label"),
       card.title + " — Hard, " + durationText + ". Choose this card.");
+    assert.equal(button.getAttribute("data-state"), "idle");
+    const settingsId = button.getAttribute("aria-describedby");
+    assert.equal(settingsId, "pc-tarot-card-details-" + (index + 1));
+    const settingsPane = byClass(button, "pc-tarot-card__settings")[0];
+    const status = byClass(button, "pc-tarot-card__status")[0];
+    const footer = byClass(button, "pc-tarot-card__footer")[0];
+    assert.ok(settingsPane && status && footer);
+    assert.equal(settingsPane.id, settingsId, "aria-describedby points to the scrollable settings pane");
+    assert.equal(button.children.includes(settingsPane), true);
+    assert.equal(button.children.includes(status), true);
+    assert.equal(button.children.includes(footer), true);
+    assert.equal(settingsPane.children.includes(footer), false, "selection action sits outside the scroll area");
+    assert.equal(settingsPane.children.includes(status), false, "status sits outside the scroll area");
+    assert.ok(button.children.indexOf(footer) > button.children.indexOf(settingsPane));
+    assert.ok(button.children.indexOf(footer) > button.children.indexOf(status));
+    assert.equal(byClass(footer, "pc-tarot-card__footer-label")[0].textContent, "Choose this card");
+    assert.equal(byClass(footer, "pc-tarot-card__footer-icon")[0].textContent, "→");
     const buttonText = button.textContent;
     const expectedVisible = [
       card.title, durationText, "Duration",
@@ -1018,8 +1120,22 @@ test("overlay mounts centrally with full card content for two and three cards an
     }
     const settingTitles = byClass(button, "pc-tarot-card__setting-title").map(node => node.textContent);
     const lineNodes = byClass(button, "pc-tarot-card__line").map(node => node.textContent);
-    for (const control of card.controls) {
+    const settingNodes = byClass(button, "pc-tarot-card__setting");
+    assert.equal(settingNodes.length, card.controls.length, "card renders exactly the offered settings");
+    assert.deepEqual(byClass(button, "pc-tarot-card__meta-pill").map(node => node.textContent), [
+      "Hard difficulty",
+      card.controls.length + " setting" + (card.controls.length === 1 ? "" : "s"),
+      "Peak: " + env.shared.SEVERITY_LABELS[env.shared.cardSeverity(card)]
+    ]);
+    for (let controlIndex = 0; controlIndex < card.controls.length; controlIndex += 1) {
+      const control = card.controls[controlIndex];
       const info = env.shared.describeControl(control.controlId, control.payload);
+      const setting = settingNodes[controlIndex];
+      assert.deepEqual(byClass(setting, "pc-tarot-card__setting-title").map(node => node.textContent), [info.title]);
+      assert.deepEqual(byClass(setting, "pc-tarot-card__line").map(node => node.textContent), Array.from(info.lines));
+      assert.equal(byClass(setting, "pc-tarot-card__severity")[0].textContent,
+        env.shared.SEVERITY_LABELS[control.severity || 1]);
+      assert.equal(setting.getAttribute("data-severity"), String(control.severity || 1));
       assert.ok(settingTitles.includes(info.title), "visibly shows setting title " + info.title);
       for (const line of info.lines) {
         assert.ok(lineNodes.includes(line), "visibly shows setting line " + line);
@@ -1027,6 +1143,12 @@ test("overlay mounts centrally with full card content for two and three cards an
       }
     }
   }
+
+  const gameFocusAnchor = env.doc.createElement("button");
+  gameFocusAnchor.className = "game-focus-anchor";
+  env.doc.body.appendChild(gameFocusAnchor);
+  gameFocusAnchor.focus();
+  assert.equal(env.doc.activeElement, gameFocusAnchor);
 
   const offerThree = makeOffer(env.shared, "easy", 3, 3);
   let closedSecond = 0;
@@ -1040,20 +1162,37 @@ test("overlay mounts centrally with full card content for two and three cards an
   assert.equal(closedFirst, 1);
   assert.equal(root.parentNode, null);
   assert.equal(env.doc.head.children.filter(child => child.tagName === "STYLE").length, 1);
-  assert.equal(env.doc.body.children.length, 1);
+  assert.equal(env.doc.body.children.length, 2, "game focus anchor plus the replacement overlay");
   const rootTwo = byClass(env.doc.body, "pc-tarot-overlay")[0];
   assert.notEqual(rootTwo, root);
   assert.equal(rootTwo.getAttribute("data-difficulty"), "easy");
   assert.equal(rootTwo.dataset.count, "3");
+  assert.equal(rootTwo.getAttribute("data-layout"), "row");
+  assert.equal(rootTwo.getAttribute("data-compact"), "false");
   const gridTwo = byClass(rootTwo, "pc-tarot-overlay__cards")[0];
   assert.equal(gridTwo.getAttribute("aria-label"), "3 Tarot Cards");
+  assert.equal(gridTwo.getAttribute("data-layout"), "row");
   const buttonsThree = byClass(rootTwo, "pc-tarot-card");
   assert.equal(buttonsThree.length, 3);
   assert.ok(buttonsThree[2].textContent.includes("Arcana III of III"));
   assert.equal(second.cards.length, 3);
+  assert.equal(env.doc.activeElement, buttonsThree[0], "replacement overlay moves focus to its first card");
+
+  buttonsThree[2].focus();
+  const forwardTab = gridTwo.dispatch("keydown", { key: "Tab", target: buttonsThree[2] });
+  assert.equal(forwardTab.defaultPrevented, true);
+  assert.equal(env.doc.activeElement, buttonsThree[0], "Tab wraps from the last card to the first");
+  const backwardTab = gridTwo.dispatch("keydown", { key: "Tab", target: buttonsThree[0], shiftKey: true });
+  assert.equal(backwardTab.defaultPrevented, true);
+  assert.equal(env.doc.activeElement, buttonsThree[2], "Shift+Tab wraps from the first card to the last");
+
   second.close();
   assert.equal(closedSecond, 1);
   assert.equal(env.doc.head.children.length, 0);
+  assert.equal(env.doc.body.children.length, 1, "only the game focus anchor remains");
+  assert.equal(env.doc.activeElement, gameFocusAnchor, "closing restores the previous game focus");
+  assert.ok(buttonsThree.every(button => (button.listeners.click || []).length === 0));
+  gameFocusAnchor.remove();
   assert.equal(env.doc.body.children.length, 0);
   assert.equal(env.overlay.mount({ overlay: { difficulty: "easy", cards: [] } }), null);
   assert.equal(env.doc.body.children.length, 0);

@@ -23,16 +23,79 @@
     ? id => ROOT.clearTimeout(id)
     : (typeof clearTimeout === "function" ? id => clearTimeout(id) : null);
 
+  function positiveSize(value) {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? number : 0;
+  }
+
+  // Pure viewport classifier. Accepts either { width, height, cardCount } or
+  // (width, height, cardCount). Width and height are browser content viewport
+  // pixels, never physical screen pixels.
+  function computeLayout(input, height, cardCount) {
+    let width = 0;
+    let viewportHeight = 0;
+    let count = 2;
+    if (input && typeof input === "object") {
+      width = Number(input.width);
+      viewportHeight = Number(input.height);
+      count = Number(input.cardCount != null ? input.cardCount : input.count);
+    } else {
+      width = Number(input);
+      viewportHeight = Number(height);
+      count = Number(cardCount);
+    }
+    if (!Number.isFinite(width) || width < 0) width = 0;
+    if (!Number.isFinite(viewportHeight) || viewportHeight < 0) viewportHeight = 0;
+    const cards = count >= 3 ? 3 : (count === 2 ? 2 : 1);
+    let layout;
+    if (cards >= 3) {
+      if (width >= 960 || (viewportHeight > 0 && viewportHeight <= 560 && width >= 740)) layout = "row";
+      else if (width >= 640) layout = "two-one";
+      else layout = "stack";
+    } else if (cards === 2) {
+      layout = width >= 640 ? "row" : "stack";
+    } else {
+      layout = "stack";
+    }
+    return Object.freeze({
+      layout,
+      compact: viewportHeight > 0 && viewportHeight <= 640,
+      width,
+      height: viewportHeight,
+      cardCount: cards
+    });
+  }
+
+  function readViewport(rootNode, doc) {
+    const visual = ROOT.visualViewport && typeof ROOT.visualViewport === "object"
+      ? ROOT.visualViewport : null;
+    let width = positiveSize(visual && visual.width) || positiveSize(ROOT.innerWidth);
+    let height = positiveSize(visual && visual.height) || positiveSize(ROOT.innerHeight);
+    if ((!width || !height) && rootNode && typeof rootNode.getBoundingClientRect === "function") {
+      try {
+        const rect = rootNode.getBoundingClientRect();
+        if (rect) {
+          width = width || positiveSize(rect.width);
+          height = height || positiveSize(rect.height);
+        }
+      } catch {}
+    }
+    const documentElement = doc && doc.documentElement;
+    if (!width) width = positiveSize(documentElement && documentElement.clientWidth) || 1024;
+    if (!height) height = positiveSize(documentElement && documentElement.clientHeight) || 768;
+    return { width, height };
+  }
+
   const STYLE_TEXT = `
-.pc-tarot-overlay{position:fixed;inset:0;z-index:${Z_INDEX};display:flex;align-items:center;justify-content:center;color:#f8effc;font-family:inherit;pointer-events:auto;-webkit-font-smoothing:antialiased}
+.pc-tarot-overlay{position:fixed;inset:0;z-index:${Z_INDEX};display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;height:100vh;height:100dvh;max-height:100dvh;padding:clamp(6px,1.6vh,16px) clamp(8px,1.8vw,20px);padding:max(clamp(6px,1.6vh,16px),env(safe-area-inset-top)) max(clamp(8px,1.8vw,20px),env(safe-area-inset-right)) max(clamp(6px,1.6vh,16px),env(safe-area-inset-bottom)) max(clamp(8px,1.8vw,20px),env(safe-area-inset-left));overflow:hidden;color:#f8effc;font-family:inherit;pointer-events:auto;background:radial-gradient(ellipse at 50% 46%,rgba(8,3,16,.38) 0%,rgba(8,3,16,.44) 62%,rgba(6,2,12,.52) 100%);-webkit-font-smoothing:antialiased;overscroll-behavior:contain}
 .pc-tarot-overlay *,.pc-tarot-overlay *::before,.pc-tarot-overlay *::after{box-sizing:border-box}
 .pc-tarot-vignette{position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 46%,rgba(9,4,18,0) 28%,rgba(9,4,18,.26) 54%,rgba(4,1,10,.8) 100%)}
 .pc-tarot-overlay[data-difficulty="easy"] .pc-tarot-vignette{background:radial-gradient(ellipse at 50% 46%,rgba(9,4,18,0) 36%,rgba(9,4,18,.14) 60%,rgba(4,1,10,.58) 100%)}
 .pc-tarot-overlay[data-difficulty="medium"] .pc-tarot-vignette{background:radial-gradient(ellipse at 50% 46%,rgba(9,4,18,0) 30%,rgba(9,4,18,.24) 54%,rgba(4,1,10,.74) 100%)}
 .pc-tarot-overlay[data-difficulty="hard"] .pc-tarot-vignette{background:radial-gradient(ellipse at 50% 46%,rgba(9,4,18,.02) 24%,rgba(9,4,18,.36) 50%,rgba(3,0,8,.88) 100%)}
 .pc-tarot-overlay[data-difficulty="extreme"] .pc-tarot-vignette{background:radial-gradient(ellipse at 50% 46%,rgba(22,4,16,.06) 20%,rgba(12,2,10,.44) 46%,rgba(2,0,5,.95) 100%),radial-gradient(circle at 50% 104%,rgba(255,79,150,.13),transparent 56%)}
-.pc-tarot-overlay__stage{position:relative;display:flex;flex-direction:column;align-items:center;gap:14px;width:max-content;max-width:100vw;max-height:100vh;padding:22px 18px 20px;overflow-y:auto;overflow-x:hidden;pointer-events:auto;scrollbar-width:thin;scrollbar-color:rgba(255,95,168,.55) transparent}
-.pc-tarot-overlay__header{display:flex;flex-direction:column;align-items:center;gap:5px;text-align:center;pointer-events:none;max-width:780px}
+.pc-tarot-overlay__stage{position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);align-items:stretch;justify-items:stretch;gap:clamp(8px,1.8vh,14px);width:min(100%,1180px);max-width:100%;height:100%;max-height:920px;min-width:0;min-height:0;padding:clamp(8px,1.8vh,20px) clamp(8px,1.8vw,18px);overflow:hidden;pointer-events:auto;scrollbar-width:thin;scrollbar-color:rgba(255,95,168,.55) transparent}
+.pc-tarot-overlay__header{display:flex;flex-direction:column;align-items:center;justify-self:center;width:100%;gap:5px;text-align:center;pointer-events:none;max-width:780px}
 .pc-tarot-overlay__eyebrow{font-size:11px;font-weight:800;letter-spacing:.34em;text-transform:uppercase;color:#ff93c8;text-shadow:0 0 16px rgba(255,79,150,.5)}
 .pc-tarot-overlay__title-row{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap}
 .pc-tarot-overlay__title{font-size:24px;line-height:1.15;font-weight:800;letter-spacing:-.01em;color:#fdf6ff;text-shadow:0 2px 18px rgba(255,79,150,.24)}
@@ -42,19 +105,24 @@
 .pc-tarot-overlay__subtitle{font-size:12.5px;line-height:1.45;color:#cdb9db}
 .pc-tarot-overlay__note{display:none;font-size:12.5px;font-weight:700;line-height:1.45;color:#ffd6e9;padding:6px 12px;border-radius:999px;border:1px solid rgba(255,95,168,.45);background:rgba(44,12,38,.78)}
 .pc-tarot-overlay__note[data-visible="true"]{display:inline-flex}
-.pc-tarot-overlay__cards{display:grid;gap:16px;justify-content:center;align-items:stretch;width:max-content;max-width:100%;pointer-events:none}
-.pc-tarot-overlay__cards[data-count="2"]{grid-template-columns:repeat(2,minmax(280px,394px))}
-.pc-tarot-overlay__cards[data-count="3"]{grid-template-columns:repeat(3,minmax(238px,338px))}
-.pc-tarot-card{position:relative;display:flex;flex-direction:column;align-items:stretch;gap:10px;width:100%;min-width:0;padding:20px 18px 17px;margin:0;text-align:left;color:#f8effc;font:inherit;cursor:pointer;pointer-events:auto;appearance:none;-webkit-appearance:none;border-radius:22px;overflow:hidden;isolation:isolate;--tarot-accent:#ff6fb2;--tarot-accent-soft:rgba(255,111,178,.4);--tarot-glow:rgba(255,79,150,.42);--tarot-frame:rgba(255,111,178,.3);border:1px solid rgba(255,111,178,.48);background:radial-gradient(125% 90% at 50% 0%,rgba(112,52,148,.44),transparent 62%),linear-gradient(180deg,#241232 0%,#150a21 72%,#0e0616 100%);box-shadow:0 18px 44px -26px rgba(0,0,0,.9),inset 0 1px 0 rgba(255,255,255,.07);transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease,opacity .2s ease;animation:pc-tarot-rise .28s ease backwards}
+.pc-tarot-overlay__cards{display:grid;gap:clamp(8px,1.5vw,16px);justify-content:center;align-items:center;width:100%;height:100%;min-width:0;min-height:0;pointer-events:none;overflow:hidden}
+.pc-tarot-overlay__cards[data-layout="row"]{display:flex;flex-direction:row;align-items:stretch;justify-content:center;align-self:center;height:auto;max-height:100%}
+.pc-tarot-overlay__cards[data-layout="row"] .pc-tarot-card{flex:1 1 0;width:auto;min-width:0;max-width:430px;max-height:100%}
+.pc-tarot-overlay__cards[data-layout="two-one"]{grid-template-columns:repeat(2,minmax(0,420px));grid-template-rows:repeat(2,minmax(210px,1fr));align-items:stretch;align-content:start;justify-content:center;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:2px 4px 6px;scrollbar-width:thin;scrollbar-color:rgba(255,95,168,.55) transparent}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card:nth-child(3){grid-column:1 / -1;justify-self:center;width:min(100%,420px);max-width:420px}
+.pc-tarot-overlay__cards[data-layout="stack"]{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:clamp(10px,1.6vh,16px);overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:2px 4px 10px;scrollbar-width:thin;scrollbar-color:rgba(255,95,168,.55) transparent}
+.pc-tarot-overlay__cards[data-layout="stack"] .pc-tarot-card{flex:0 0 auto;width:100%;max-width:460px;max-height:min(72dvh,560px)}
+.pc-tarot-card{position:relative;display:flex;flex-direction:column;align-items:stretch;gap:10px;width:100%;min-width:0;max-height:100%;min-height:0;padding:20px 18px 15px;margin:0;text-align:left;color:#f8effc;font:inherit;cursor:pointer;pointer-events:auto;appearance:none;-webkit-appearance:none;border-radius:22px;overflow:hidden;isolation:isolate;--tarot-accent:#ff6fb2;--tarot-accent-soft:rgba(255,111,178,.4);--tarot-glow:rgba(255,79,150,.42);--tarot-frame:rgba(255,111,178,.3);border:1px solid rgba(255,111,178,.48);background:radial-gradient(125% 90% at 50% 0%,rgba(112,52,148,.44),transparent 62%),linear-gradient(180deg,#241232 0%,#150a21 72%,#0e0616 100%);box-shadow:0 18px 44px -26px rgba(0,0,0,.9),inset 0 1px 0 rgba(255,255,255,.07);transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease,opacity .2s ease;animation:pc-tarot-rise .28s ease backwards}
 .pc-tarot-overlay__cards[data-count="2"] .pc-tarot-card:nth-child(2){animation-delay:.05s}
 .pc-tarot-overlay__cards[data-count="3"] .pc-tarot-card:nth-child(2){animation-delay:.05s}
 .pc-tarot-overlay__cards[data-count="3"] .pc-tarot-card:nth-child(3){animation-delay:.1s}
 @keyframes pc-tarot-rise{from{opacity:0;transform:translateY(14px) scale(.985)}to{opacity:1;transform:none}}
 .pc-tarot-card>*{position:relative;z-index:1}
+.pc-tarot-card>:not(.pc-tarot-card__settings){flex:0 0 auto}
 .pc-tarot-card::before{content:"";position:absolute;inset:6px;border-radius:17px;border:1px solid var(--tarot-frame);pointer-events:none;z-index:0}
 .pc-tarot-card::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:0;background:linear-gradient(180deg,rgba(255,255,255,.08),transparent 22%,transparent 78%,rgba(0,0,0,.28))}
-.pc-tarot-card:hover:not(:disabled),.pc-tarot-card:focus-visible{border-color:var(--tarot-accent);transform:translateY(-4px) scale(1.008);box-shadow:0 28px 60px -26px rgba(0,0,0,.95),0 0 0 1px var(--tarot-accent-soft),0 0 42px -6px var(--tarot-glow),inset 0 1px 0 rgba(255,255,255,.1)}
-.pc-tarot-card:focus-visible{outline:2px solid #ff77b8;outline-offset:4px}
+.pc-tarot-card:hover:not(:disabled),.pc-tarot-card:focus-visible{border-color:var(--tarot-accent);transform:translateY(-2px) scale(1.004);box-shadow:0 24px 54px -26px rgba(0,0,0,.95),0 0 0 1px var(--tarot-accent-soft),0 0 38px -6px var(--tarot-glow),inset 0 1px 0 rgba(255,255,255,.1)}
+.pc-tarot-card:focus-visible{outline:2px solid #ff77b8;outline-offset:-4px}
 .pc-tarot-card:active:not(:disabled){transform:translateY(-1px) scale(1.002)}
 .pc-tarot-card:disabled{cursor:default}
 .pc-tarot-card.is-selected,.pc-tarot-card[data-state="applying"],.pc-tarot-card[data-state="applied"],.pc-tarot-card[data-state="expired"],.pc-tarot-card[data-state="failed"]{border-color:#ff6fb2;transform:translateY(-2px) scale(1.012);box-shadow:0 30px 66px -26px rgba(0,0,0,.96),0 0 0 1px rgba(255,123,183,.6),0 0 48px -8px rgba(255,79,150,.68),inset 0 1px 0 rgba(255,255,255,.12)}
@@ -97,8 +165,8 @@
 .pc-tarot-card__duration-label{display:block;font-size:9px;font-weight:800;letter-spacing:.22em;text-transform:uppercase;color:#d7b6d9}
 .pc-tarot-card__duration-value{display:block;font-size:19px;line-height:1.2;font-weight:800;letter-spacing:-.01em;color:#ffd1e8;font-variant-numeric:tabular-nums;text-shadow:0 0 16px rgba(255,79,150,.36);overflow-wrap:anywhere}
 .pc-tarot-card[data-difficulty="extreme"] .pc-tarot-card__duration-value{color:#ffe0f0;text-shadow:0 0 20px rgba(255,63,140,.6)}
-.pc-tarot-card__settings{display:flex;flex-direction:column;gap:7px}
-.pc-tarot-card__setting{display:flex;flex-direction:column;gap:3px;min-width:0;padding:7px 9px;border-radius:10px;border:1px solid rgba(255,255,255,.07);background:rgba(10,4,18,.42)}
+.pc-tarot-card__settings{display:flex;flex-direction:column;gap:7px;flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding-right:3px;scrollbar-width:thin;scrollbar-color:rgba(255,95,168,.55) transparent}
+.pc-tarot-card__setting{display:flex;flex:0 0 auto;flex-direction:column;gap:3px;min-width:0;padding:7px 9px;border-radius:10px;border:1px solid rgba(255,255,255,.07);background:rgba(10,4,18,.42)}
 .pc-tarot-card[data-difficulty="hard"] .pc-tarot-card__setting{border-color:rgba(255,95,168,.14);background:rgba(12,3,18,.5)}
 .pc-tarot-card[data-difficulty="extreme"] .pc-tarot-card__setting{border-color:rgba(255,79,150,.2);background:rgba(16,3,14,.56)}
 .pc-tarot-card__setting-head{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
@@ -109,7 +177,7 @@
 .pc-tarot-card__setting[data-severity="4"] .pc-tarot-card__severity{border-color:rgba(255,95,168,.86);background:rgba(255,79,150,.32);color:#fff3fa;box-shadow:0 0 12px -4px rgba(255,79,150,.72)}
 .pc-tarot-card__line{display:block;font-size:11.5px;line-height:1.42;color:#dcc7e6;overflow-wrap:anywhere}
 .pc-tarot-card[data-difficulty="extreme"] .pc-tarot-card__line{color:#ead2e4}
-.pc-tarot-card__status{display:none;flex-direction:column;align-items:flex-start;gap:4px;margin-top:2px;padding:9px 11px;border-radius:11px;border:1px solid rgba(255,95,168,.4);background:rgba(30,10,34,.84);color:#ffe8f3;font-size:12px;font-weight:700;line-height:1.4}
+.pc-tarot-card__status{display:none;flex-direction:column;align-items:flex-start;gap:4px;flex:0 0 auto;max-height:112px;overflow-y:auto;overscroll-behavior:contain;margin-top:1px;padding:8px 10px;border-radius:11px;border:1px solid rgba(255,95,168,.4);background:rgba(30,10,34,.84);color:#ffe8f3;font-size:12px;font-weight:700;line-height:1.4;scrollbar-width:thin;scrollbar-color:rgba(255,95,168,.55) transparent}
 .pc-tarot-card__status[data-visible="true"]{display:flex}
 .pc-tarot-card__status[data-tone="success"]{border-color:rgba(255,95,168,.8);background:linear-gradient(180deg,rgba(255,79,150,.26),rgba(78,22,74,.58));color:#fff5fb;box-shadow:0 0 24px -8px rgba(255,79,150,.8)}
 .pc-tarot-card__status[data-tone="failed"],.pc-tarot-card__status[data-tone="expired"]{border-color:rgba(255,176,214,.5);background:rgba(52,16,48,.82);color:#ffd9eb}
@@ -118,25 +186,76 @@
 .pc-tarot-card__issues{display:flex;flex-direction:column;gap:2px;font-weight:500;color:#ffc9e1}
 .pc-tarot-card__issues:empty{display:none}
 .pc-tarot-card__issue{display:block;font-size:11px;line-height:1.35;overflow-wrap:anywhere}
-@media(max-width:1060px){
-  .pc-tarot-overlay__stage{width:min(100vw,980px);padding:18px 12px 20px}
-  .pc-tarot-overlay__cards{width:100%}
-  .pc-tarot-overlay__cards[data-count="2"],.pc-tarot-overlay__cards[data-count="3"]{grid-template-columns:repeat(auto-fit,minmax(238px,1fr))}
-}
-@media(max-width:880px){
-  .pc-tarot-overlay__stage{width:100vw;align-items:stretch;justify-content:flex-start;padding:16px 12px 22px}
-  .pc-tarot-overlay__header{align-self:center}
-  .pc-tarot-overlay__cards[data-count="2"],.pc-tarot-overlay__cards[data-count="3"]{grid-template-columns:minmax(0,460px);justify-content:center}
-}
+.pc-tarot-card__footer{display:flex;align-items:center;justify-content:center;gap:8px;flex:0 0 auto;min-height:32px;margin-top:2px;padding:7px 10px;border-radius:11px;border:1px solid var(--tarot-frame);background:linear-gradient(180deg,rgba(255,79,150,.16),rgba(20,7,28,.62));color:#ffd7eb;font-size:10.5px;font-weight:800;letter-spacing:.13em;line-height:1.2;text-transform:uppercase;box-shadow:inset 0 1px 0 rgba(255,255,255,.06);transition:border-color .18s ease,background .18s ease,color .18s ease,box-shadow .18s ease}
+.pc-tarot-card:hover:not(:disabled) .pc-tarot-card__footer,.pc-tarot-card:focus-visible .pc-tarot-card__footer{border-color:var(--tarot-accent);background:linear-gradient(180deg,rgba(255,79,150,.3),rgba(46,11,42,.72));color:#fff4fb;box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 0 20px -8px var(--tarot-glow)}
+.pc-tarot-card__footer-icon{display:inline-block;font-size:13px;line-height:1;transition:transform .18s ease}
+.pc-tarot-card:hover:not(:disabled) .pc-tarot-card__footer-icon,.pc-tarot-card:focus-visible .pc-tarot-card__footer-icon{transform:translateX(2px)}
+.pc-tarot-card:disabled .pc-tarot-card__footer{opacity:.72}
+.pc-tarot-card[data-state="applied"] .pc-tarot-card__footer{border-color:rgba(255,95,168,.8);background:linear-gradient(180deg,rgba(255,79,150,.3),rgba(78,22,74,.66));color:#fff5fb}
+.pc-tarot-card[data-state="failed"] .pc-tarot-card__footer,.pc-tarot-card[data-state="expired"] .pc-tarot-card__footer{border-color:rgba(255,176,214,.42);color:#ffd9eb}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-overlay__stage{gap:8px;padding:8px 10px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-overlay__header{gap:2px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-overlay__eyebrow{font-size:9.5px;letter-spacing:.27em}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-overlay__title{font-size:20px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-overlay__subtitle{font-size:11.5px;line-height:1.35}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card{gap:7px;padding:12px 13px 11px;border-radius:18px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card::before{inset:4px;border-radius:14px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__crest{min-height:28px;margin-top:-2px;max-width:124px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__crest svg{width:auto;height:22px;max-width:100%}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card[data-difficulty="extreme"] .pc-tarot-card__crest svg{height:24px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card[data-difficulty="easy"] .pc-tarot-card__crest{max-width:100px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card[data-difficulty="medium"] .pc-tarot-card__crest{max-width:120px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card[data-difficulty="hard"] .pc-tarot-card__crest{max-width:136px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card[data-difficulty="extreme"] .pc-tarot-card__crest{max-width:146px;min-height:32px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__eyebrow{font-size:8.5px;letter-spacing:.2em}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__title{font-size:18px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card[data-difficulty="extreme"] .pc-tarot-card__title{font-size:19px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__meta{gap:4px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__meta-pill{padding:1px 6px;font-size:9.5px;letter-spacing:.07em}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__duration{gap:1px;padding:5px 8px;border-radius:10px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__duration-label{font-size:9px;letter-spacing:.18em}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__duration-value{font-size:16px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__settings{gap:5px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__setting{gap:2px;padding:5px 7px;border-radius:8px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__setting-title{font-size:12px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__severity{padding:1px 5px;font-size:9px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__line{font-size:11.5px;line-height:1.38}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__status{padding:6px 8px;font-size:11px}
+.pc-tarot-overlay[data-compact="true"] .pc-tarot-card__footer{min-height:28px;padding:5px 8px;font-size:10.5px;letter-spacing:.1em}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card{gap:4px;padding:10px 12px 9px;border-radius:18px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card::before{inset:4px;border-radius:14px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card .pc-tarot-card__crest{min-height:20px;max-width:96px;margin-top:-2px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card .pc-tarot-card__crest svg{width:auto;height:20px;max-width:100%}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card[data-difficulty="extreme"] .pc-tarot-card__crest{min-height:24px;max-width:110px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card[data-difficulty="extreme"] .pc-tarot-card__crest svg{height:24px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__eyebrow{font-size:8.5px;letter-spacing:.2em}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__title{font-size:17px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card[data-difficulty="extreme"] .pc-tarot-card__title{font-size:18px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__meta{gap:4px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__meta-pill{padding:1px 6px;font-size:9.5px;letter-spacing:.07em}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__duration{gap:1px;padding:4px 7px;border-radius:9px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__duration-label{font-size:9px;letter-spacing:.18em}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__duration-value{font-size:15px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__settings{gap:4px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__setting{gap:2px;padding:4px 6px;border-radius:8px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__setting-title{font-size:12px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__severity{padding:1px 5px;font-size:9px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__line{font-size:11.5px;line-height:1.38}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__status{max-height:64px;padding:5px 7px;font-size:10px}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__footer{min-height:24px;margin-top:0;padding:4px 7px;font-size:10px;letter-spacing:.09em}
+.pc-tarot-overlay__cards[data-layout="two-one"] .pc-tarot-card__footer-icon{font-size:11px}
 @media(max-width:420px){
-  .pc-tarot-overlay__stage{padding:12px 8px 18px}
-  .pc-tarot-card{padding:16px 14px 15px;border-radius:18px}
+  .pc-tarot-overlay{padding:6px 6px}
+  .pc-tarot-overlay__stage{padding:8px 6px}
+  .pc-tarot-card{padding:14px 12px 12px;border-radius:18px}
   .pc-tarot-card__title{font-size:20px}
   .pc-tarot-overlay__title{font-size:20px}
+  .pc-tarot-overlay__cards[data-layout="stack"] .pc-tarot-card{max-height:78dvh}
 }
 @media(prefers-reduced-motion:reduce){
-  .pc-tarot-card,.pc-tarot-card__status{animation:none!important;transition:none!important}
+  .pc-tarot-card,.pc-tarot-card__status,.pc-tarot-card__footer,.pc-tarot-card__footer-icon{animation:none!important;transition:none!important}
   .pc-tarot-card:hover:not(:disabled),.pc-tarot-card:focus-visible{transform:none}
+  .pc-tarot-card:hover:not(:disabled) .pc-tarot-card__footer-icon,.pc-tarot-card:focus-visible .pc-tarot-card__footer-icon{transform:none}
 }
 `;
 
@@ -286,6 +405,8 @@
       try { activeClose(); } catch {}
       activeClose = null;
     }
+    const previousFocus = doc.activeElement && doc.activeElement !== doc.body && doc.activeElement !== doc.documentElement
+      ? doc.activeElement : null;
 
     const difficulty = Array.isArray(shared.DIFFICULTIES) && shared.DIFFICULTIES.includes(overlay.difficulty)
       ? overlay.difficulty : "medium";
@@ -338,8 +459,165 @@
     let autoTimer = null;
     let selectedCardId = null;
     let choosing = false;
+    let currentLayout = "";
+    let currentCompact = null;
+    let resizeObserver = null;
     const entries = [];
     const cleanups = [];
+
+    function focusNode(node) {
+      if (!node || typeof node.focus !== "function") return;
+      try { node.focus({ preventScroll: true }); }
+      catch { try { node.focus(); } catch {} }
+    }
+
+    function setCardStateLabel(entry, stateLabel) {
+      if (!entry || !entry.baseLabel) return;
+      entry.button.setAttribute("aria-label", entry.baseLabel + ". " + stateLabel);
+    }
+
+    function enabledEntries() {
+      return entries.filter(entry => !entry.button.disabled);
+    }
+
+    function focusFirstEnabled() {
+      const enabled = enabledEntries();
+      if (enabled.length) focusNode(enabled[0].button);
+      return enabled.length > 0;
+    }
+
+    function applyLayout() {
+      if (closed) return currentLayout;
+      const viewport = readViewport(root, doc);
+      const next = computeLayout({ width: viewport.width, height: viewport.height, cardCount: cards.length });
+      if (next.layout !== currentLayout) {
+        currentLayout = next.layout;
+        setData(root, "layout", next.layout);
+        setData(grid, "layout", next.layout);
+      }
+      if (next.compact !== currentCompact) {
+        currentCompact = next.compact;
+        setData(root, "compact", next.compact ? "true" : "false");
+        setData(grid, "compact", next.compact ? "true" : "false");
+      }
+      return currentLayout;
+    }
+
+    function addViewportListener(target) {
+      if (!target || typeof target.addEventListener !== "function") return () => {};
+      const handler = () => { applyLayout(); };
+      target.addEventListener("resize", handler, { passive: true });
+      return () => {
+        try { if (typeof target.removeEventListener === "function") target.removeEventListener("resize", handler); } catch {}
+      };
+    }
+
+    function attachLayoutMonitoring() {
+      const Observer = typeof ROOT.ResizeObserver === "function" ? ROOT.ResizeObserver : null;
+      if (Observer) {
+        try {
+          const observer = new Observer(() => { applyLayout(); });
+          observer.observe(root);
+          resizeObserver = observer;
+          cleanups.push(() => {
+            try { if (observer && typeof observer.disconnect === "function") observer.disconnect(); } catch {}
+            if (resizeObserver === observer) resizeObserver = null;
+          });
+        } catch {
+          resizeObserver = null;
+        }
+      }
+      if (!resizeObserver) cleanups.push(addViewportListener(ROOT));
+      const visual = ROOT.visualViewport;
+      if (visual && typeof visual.addEventListener === "function") cleanups.push(addViewportListener(visual));
+    }
+
+    function setFooter(entry, text) {
+      if (!entry || !entry.footerLabel) return;
+      entry.footerLabel.textContent = String(text || "Choose this card");
+    }
+
+    function entryFromTarget(target) {
+      let node = target;
+      while (node && node !== grid) {
+        for (const entry of entries) {
+          if (entry.button === node) return entry;
+        }
+        node = node.parentNode;
+      }
+      return null;
+    }
+
+    function scrollEntrySettings(entry, key) {
+      const settings = entry && entry.settings;
+      if (!settings || (key !== "ArrowDown" && key !== "ArrowUp" && key !== "PageDown" && key !== "PageUp" && key !== "Home" && key !== "End")) {
+        return false;
+      }
+      const scrollHeight = Number(settings.scrollHeight) || 0;
+      const clientHeight = Number(settings.clientHeight) || 0;
+      if (!(scrollHeight > clientHeight + 1)) return false;
+      const maxTop = Math.max(0, scrollHeight - clientHeight);
+      const page = Math.max(40, Math.round(clientHeight * 0.82));
+      let next = Number(settings.scrollTop) || 0;
+      if (key === "ArrowDown") next += 44;
+      else if (key === "ArrowUp") next -= 44;
+      else if (key === "PageDown") next += page;
+      else if (key === "PageUp") next -= page;
+      else if (key === "Home") next = 0;
+      else if (key === "End") next = maxTop;
+      settings.scrollTop = Math.min(maxTop, Math.max(0, next));
+      return true;
+    }
+
+    function handleOverlayKeyDown(event) {
+      if (closed || !event) return;
+      if (event.__pcTarotKeyHandled) return;
+      try { event.__pcTarotKeyHandled = true; } catch {}
+      const key = event.key;
+      if (key === "Tab") {
+        const enabled = enabledEntries();
+        if (!enabled.length) {
+          if (typeof event.preventDefault === "function") event.preventDefault();
+          return;
+        }
+        const first = enabled[0].button;
+        const last = enabled[enabled.length - 1].button;
+        const active = doc.activeElement || null;
+        const inside = enabled.some(entry => entry.button === active);
+        if (event.shiftKey) {
+          if (!inside || active === first) {
+            if (typeof event.preventDefault === "function") event.preventDefault();
+            focusNode(last);
+          }
+        } else if (!inside || active === last) {
+          if (typeof event.preventDefault === "function") event.preventDefault();
+          focusNode(first);
+        }
+        return;
+      }
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const entry = entryFromTarget(event.target);
+      if (!entry) return;
+      if (scrollEntrySettings(entry, key) && typeof event.preventDefault === "function") event.preventDefault();
+    }
+
+    function handleOverlayFocusIn(event) {
+      if (closed || !event) return;
+      const owner = entryFromTarget(event.target);
+      if (owner && !owner.button.disabled) return;
+      focusFirstEnabled();
+    }
+
+    function handleOverlayPointerDown(event) {
+      if (closed || !event) return;
+      const owner = entryFromTarget(event.target);
+      if (owner && !owner.button.disabled) return;
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      const enabled = enabledEntries();
+      if (enabled.length && !enabled.some(entry => entry.button === doc.activeElement)) {
+        focusNode(enabled[0].button);
+      }
+    }
 
     function clearAutoTimer() {
       if (autoTimer === null) return;
@@ -398,12 +676,19 @@
       if (selected) {
         setData(selected.button, "state", "expired");
         addClass(selected.button, "is-selected");
+        setFooter(selected, "Expired");
+        setCardStateLabel(selected, "Expired.");
         updateStatus(selected, text, "expired");
         for (const entry of entries) {
           if (entry !== selected) addClass(entry.button, "is-dismissed");
+          setCardStateLabel(entry, "Expired.");
         }
       } else {
-        for (const entry of entries) addClass(entry.button, "is-dismissed");
+        for (const entry of entries) {
+          addClass(entry.button, "is-dismissed");
+          setFooter(entry, "Expired");
+          setCardStateLabel(entry, "Expired.");
+        }
         headerNote.textContent = text;
         setData(headerNote, "visible", "true");
       }
@@ -427,6 +712,8 @@
       if (!result || result.ok !== true) {
         if (result && result.expired) {
           setData(entry.button, "state", "expired");
+          setFooter(entry, "Expired");
+          setCardStateLabel(entry, "Expired.");
           updateStatus(entry, "This offer has expired.", "expired");
           setData(root, "state", "expired");
           scheduleClose(1200);
@@ -434,6 +721,8 @@
           const detail = result && result.error ? errorMessage(result.error) : "The card could not be applied.";
           const issues = failureLabels(result && result.failures);
           setData(entry.button, "state", "failed");
+          setFooter(entry, "Unavailable");
+          setCardStateLabel(entry, "Unavailable.");
           updateStatus(entry, "Could not apply: " + detail, "failed", issues);
           setData(root, "state", "failed");
           scheduleClose(Number(shared.FAILURE_CLOSE_MS) || 2600);
@@ -442,6 +731,8 @@
       }
       const issues = failureLabels(result.failures);
       setData(entry.button, "state", "applied");
+      setFooter(entry, "Applied");
+      setCardStateLabel(entry, "Applied.");
       if (issues.length) {
         updateStatus(entry, "Applied with " + issues.length + " issue" + (issues.length === 1 ? "" : "s"), "success", issues);
       } else {
@@ -463,9 +754,13 @@
           addClass(item.button, "is-selected");
           setData(item.button, "state", "applying");
           item.button.setAttribute("aria-pressed", "true");
+          setFooter(item, "Applying…");
+          setCardStateLabel(item, "Applying this card.");
         } else {
           addClass(item.button, "is-dismissed");
           item.button.setAttribute("aria-hidden", "true");
+          setFooter(item, "Unavailable");
+          setCardStateLabel(item, "Unavailable.");
         }
       }
       updateStatus(entry, "Applying…", "info");
@@ -490,8 +785,10 @@
       setData(button, "difficulty", difficulty);
       setData(button, "state", "idle");
       const durationText = shared.formatDuration(card.durationMs);
-      button.setAttribute("aria-label",
-        String(card.title || "Tarot Card") + " — " + difficultyLabel + ", " + durationText + ". Choose this card.");
+      const detailsId = "pc-tarot-card-details-" + (index + 1);
+      const baseLabel = String(card.title || "Tarot Card") + " — " + difficultyLabel + ", " + durationText;
+      button.setAttribute("aria-label", baseLabel + ". Choose this card.");
+      button.setAttribute("aria-describedby", detailsId);
 
       for (const corner of ["tl", "tr", "bl", "br"]) {
         const mark = makeEl(doc, "span", "pc-tarot-card__corner pc-tarot-card__corner--" + corner);
@@ -523,6 +820,7 @@
       append(button, duration);
 
       const settings = makeEl(doc, "span", "pc-tarot-card__settings");
+      settings.id = detailsId;
       for (const control of controls) {
         const info = shared.describeControl(control.controlId, control.payload);
         const setting = makeEl(doc, "span", "pc-tarot-card__setting");
@@ -548,21 +846,41 @@
       append(status, statusText, issues);
       append(button, status);
 
-      const entry = { id: card.id, button, status, statusText, issues };
+      const footer = makeEl(doc, "span", "pc-tarot-card__footer");
+      const footerLabel = makeEl(doc, "span", "pc-tarot-card__footer-label", "Choose this card");
+      const footerIcon = makeEl(doc, "span", "pc-tarot-card__footer-icon", "→");
+      footerIcon.setAttribute("aria-hidden", "true");
+      append(footer, footerLabel, footerIcon);
+      append(button, footer);
+
+      const entry = { id: card.id, button, settings, status, statusText, issues, footer, footerLabel, footerIcon, baseLabel };
       entries.push(entry);
       cleanups.push(on(button, "click", () => { chooseCard(entry); }));
       append(grid, button);
     });
 
+    cleanups.push(on(grid, "keydown", handleOverlayKeyDown));
+    if (typeof doc.addEventListener === "function") {
+      const keyListener = event => handleOverlayKeyDown(event);
+      const focusListener = event => handleOverlayFocusIn(event);
+      const pointerListener = event => handleOverlayPointerDown(event);
+      doc.addEventListener("keydown", keyListener, true);
+      doc.addEventListener("focusin", focusListener, true);
+      doc.addEventListener("mousedown", pointerListener, true);
+      cleanups.push(
+        () => { try { if (typeof doc.removeEventListener === "function") doc.removeEventListener("keydown", keyListener, true); } catch {} },
+        () => { try { if (typeof doc.removeEventListener === "function") doc.removeEventListener("focusin", focusListener, true); } catch {} },
+        () => { try { if (typeof doc.removeEventListener === "function") doc.removeEventListener("mousedown", pointerListener, true); } catch {} }
+      );
+    }
     append(stage, header, grid);
     append(root, vignette, stage);
     host.appendChild(root);
+    applyLayout();
+    attachLayoutMonitoring();
 
     const first = entries[0] && entries[0].button;
-    if (first && typeof first.focus === "function") {
-      try { first.focus({ preventScroll: true }); }
-      catch { try { first.focus(); } catch {} }
-    }
+    focusNode(first);
 
     function close() {
       if (closed) return;
@@ -573,9 +891,13 @@
         try { cleanup(); } catch {}
       }
       cleanups.length = 0;
+      resizeObserver = null;
       detach(root);
       detach(style);
       if (activeClose === close) activeClose = null;
+      if (previousFocus && doc.activeElement !== previousFocus) {
+        focusNode(previousFocus);
+      }
       notifyClosed();
     }
 
@@ -589,11 +911,12 @@
       close,
       showExpired,
       isOpen: () => !closed,
-      getSelectedCardId: () => selectedCardId
+      getSelectedCardId: () => selectedCardId,
+      getLayout: () => currentLayout
     };
     activeClose = close;
     return controller;
   }
 
-  ROOT.PuppetClientTarotOverlay = Object.freeze({ mount });
+  ROOT.PuppetClientTarotOverlay = Object.freeze({ mount, computeLayout });
 })();

@@ -537,7 +537,7 @@
           const info = typeof Puppet.getControlInfo === "function" ? Puppet.getControlInfo(controlId) : null;
           let action = "set";
           let payload = {};
-          if (baseline.existed && isObject(baseline.payload) && Object.keys(baseline.payload).length > 0) {
+          if (baseline.existed && baseline.enabled === true && isObject(baseline.payload) && Object.keys(baseline.payload).length > 0) {
             action = "set";
             payload = clone(baseline.payload);
           } else if (info && info.hasClear) {
@@ -614,30 +614,37 @@
         if (current.phase !== "active" && current.phase !== "ending") {
           return current.endedSummary || buildSummary(current, outcome, [], [], []);
         }
-        const alreadyEnding = current.phase === "ending";
         current.phase = "ending";
         clearAllTimers();
-        let restoreResult;
-        if (alreadyEnding && current.endingPromise) {
-          try { await current.endingPromise; } catch {}
-          restoreResult = current.restoreResult || { restored: [], skipped: [], restoreFailures: [] };
-        } else {
-          restoreResult = await restoreOwnedControls(current);
-          current.restoreResult = restoreResult;
+        let task = current.endingPromise;
+        if (!task) {
+          task = (async () => {
+            const restoreResult = await restoreOwnedControls(current);
+            current.restoreResult = restoreResult;
+            const summary = buildSummary(
+              current, outcome,
+              restoreResult.restored, restoreResult.skipped, restoreResult.restoreFailures
+            );
+            current.phase = outcome;
+            current.endedSummary = summary;
+            finishTerminalUi(current, summary);
+            announceSession(current);
+            return summary;
+          })();
+          current.endingPromise = task;
         }
-        const summary = buildSummary(
-          current, outcome,
-          restoreResult.restored, restoreResult.skipped, restoreResult.restoreFailures
-        );
-        current.phase = outcome;
-        current.endedSummary = summary;
+        let summary;
+        try {
+          summary = await task;
+        } finally {
+          if (current.endingPromise === task) current.endingPromise = null;
+        }
+        if (!summary) summary = current.endedSummary || buildSummary(current, outcome, [], [], []);
         if (context) {
           if (Number.isSafeInteger(context.controlRevision)) current.controlRevision = context.controlRevision;
           replaceControlPayload(context, summary);
-          context.markControlInactive?.("tarot-" + outcome);
+          context.markControlInactive?.("tarot-" + (summary.outcome || outcome));
         }
-        finishTerminalUi(current, summary);
-        announceSession(current);
         return summary;
       }
 
@@ -683,7 +690,7 @@
       }
 
       function isPuppeteerAuthorized(puppeteerId) {
-        if (typeof Puppet.isPuppeteerAuthorized !== "function") return true;
+        if (typeof Puppet.isPuppeteerAuthorized !== "function") return false;
         try { return Puppet.isPuppeteerAuthorized(puppeteerId) === true; }
         catch { return false; }
       }
@@ -806,6 +813,40 @@
           Puppet.setControlApplied?.(CONTROL_ID, false);
           announceSession(current);
           return { ok: false, error: "The Tarot Card offer was cancelled." };
+        }
+
+        if (!isPuppeteerAuthorized(current.puppeteerId)) {
+          const message = "The Puppeteer is no longer authorized to apply this card.";
+          const rollback = await restoreOwnedControls(current);
+          current.restoreResult = rollback;
+          if (current.resetWithoutRestore || session !== current) {
+            return { ok: false, error: "The Tarot Card session was reset." };
+          }
+          current.phase = "failed";
+          const summary = buildSummary(
+            current, "failed",
+            rollback.restored, rollback.skipped, rollback.restoreFailures
+          );
+          summary.failures = clone(current.failures);
+          summary.failures.push({ controlId: CONTROL_ID, message });
+          current.endedSummary = summary;
+          const persisted = writeTarotRecord(current, {
+            payload: summary,
+            enabled: false,
+            label: "failed",
+            expectedEnabled: true,
+            expectedPhase: "awaiting-selection"
+          });
+          if (persisted.ok) current.controlRevision = persisted.record.revision;
+          clearAllTimers();
+          Puppet.setControlApplied?.(CONTROL_ID, false);
+          showNoticeChip("Tarot Card failed — applied settings were rolled back", 4800);
+          announceSession(current);
+          return {
+            ok: false,
+            error: message,
+            failures: summary.failures.map(item => labelFor(item.controlId) + " — " + item.message)
+          };
         }
 
         const failApplication = async (message) => {
@@ -1153,11 +1194,23 @@
         const existing = store.getImposedControl(puppeteerId, CONTROL_ID);
         if (session && session.puppeteerId === puppeteerId && session.sessionId === offer.sessionId) {
           if (session.phase === "awaiting-selection") {
+            if (Number.isSafeInteger(context.controlRevision)) session.controlRevision = context.controlRevision;
             replaceControlPayload(context, buildAwaitingPayload(session));
             return publicOfferSummary(session);
           }
-          if (TERMINAL.has(session.phase) && session.endedSummary) return clone(session.endedSummary);
+          if (TERMINAL.has(session.phase) && session.endedSummary) {
+            const summary = clone(session.endedSummary);
+            if (Number.isSafeInteger(context.controlRevision)) session.controlRevision = context.controlRevision;
+            replaceControlPayload(context, summary);
+            context.markControlInactive?.("tarot-replay");
+            return summary;
+          }
           if (session.phase === "active") {
+            if (Number.isSafeInteger(context.controlRevision)) session.controlRevision = context.controlRevision;
+            replaceControlPayload(context, buildActivePayload(
+              session, session.selectedCard, session.applied, session.failures,
+              session.startedAt, session.deadlineAt
+            ));
             return {
               ok: true, phase: "active", sessionId: session.sessionId,
               deadlineAt: session.deadlineAt, durationMs: session.durationMs
@@ -1167,8 +1220,17 @@
         if (session && ["awaiting-selection", "selecting", "applying", "active", "ending"].includes(session.phase)) {
           throw new RangeError("An active Tarot Card session already exists. End it before sending new cards.");
         }
+        if (existing && isObject(existing.payload) && existing.payload.sessionId === offer.sessionId &&
+            existing.enabled !== true) {
+          if (TERMINAL.has(existing.payload.phase)) {
+            replaceControlPayload(context, existing.payload);
+            context.markControlInactive?.("tarot-replay");
+            return clone(existing.payload);
+          }
+          throw new RangeError("This Tarot Card session is no longer active.");
+        }
         if (existing && existing.enabled === true && isObject(existing.payload) &&
-            existing.payload.sessionId && existing.payload.sessionId !== offer.sessionId) {
+            existing.payload.sessionId) {
           throw new RangeError("An active Tarot Card session already exists. End it before sending new cards.");
         }
         resetRuntimeUi();

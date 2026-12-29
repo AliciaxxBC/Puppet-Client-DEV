@@ -52,7 +52,7 @@ Rule: never move a module across bundles or change order without editing `../scr
 - `Core/Puppeteer-Core.js` — shared design tokens/classes and Puppeteer APIs; `UI/Control-Panel.js` — workspace mounting/library/minis.
 - `Features/Mini-Controls-Shared.js` — one event bus between full workspaces, minis, Active and control state.
 - `Features/Visual-Effects-UI.js` — shared `.ve-*` builders/styles for Distortion and Tunnel Vision.
-- `Features/Text-Overlay-Shared.js`, `Features/Speech-Rules.js`, `Features/Blindness-Timer.js`, `Features/Position-Transition.js`, `Features/Tarot-Cards-Shared.js` — pure shared logic; never copy rules into UI or executor. `Features/Tarot-Cards-Overlay.js` is the independent visual layer for Puppet card selection, using `POPUP` and its own scoped style/cleanup.
+- `Features/Text-Overlay-Shared.js`, `Features/Speech-Rules.js`, `Features/Blindness-Timer.js`, `Features/Position-Transition.js`, `Features/Tarot-Cards-Shared.js` — pure shared logic; never copy rules into UI or executor. `Features/Tarot-Cards-Overlay.js` is the independent viewport-aware visual layer for Puppet card selection, using `POPUP`, its own scoped style/cleanup, one optional active-only ResizeObserver on its root, passive window/`visualViewport` resize fallback listeners and document keydown/focusin/mousedown capture listeners for modal focus containment, all removed on close.
 
 ## 4. Hook ownership and verified priorities
 
@@ -70,7 +70,7 @@ All hooks go through `window.PuppetClientModSDK.api.hookFunction` (preferred via
 | `Features/Perception-*.js` | `DrawCharacter` 10; `CharacterRefresh` 0; `DrawArousalMeter` `Number.MAX_SAFE_INTEGER`; `ChatRoomRegisterMessageHandler` 320; audio/buttons/indicators 0; leave/sync hooks while active | mixed | Lazy per active option/snapshot; all removers tracked and removed on disable/cleanup. |
 | `Features/Puppet-Size-Wardrobe.js` | `AssetLoadAll`, `AssetBuildDescription`, `DrawAssetPreview`, `AppearanceLoad`, `DialogInventoryBuild` | 1000 | Installed while assets available; removed on destroy. |
 | `Features/Puppet-Size-BC.js` | `CharacterAppearanceGetCurrentValue` (lookup), `CharacterAppearanceSetHeightModifiers`, `CharacterLoadCanvas` (observer) | 1000 / 1000 / 900 | Installed while supported; removed on destroy; no timers/polling. |
-| `Features/Executors/Tarot-Cards.js` | None directly; delegates to existing control executors and their hooks | — | Offer timer only while awaiting selection; deadline timeout + 1 s ticker + `visibilitychange` only while active; all removed on end/expiry/reset/cleanup. |
+| `Features/Executors/Tarot-Cards.js` | None directly; delegates to existing control executors and their hooks | — | Offer timer only while awaiting selection; deadline timeout + 1 s ticker + `visibilitychange` only while active; all removed on end/expiry/reset/cleanup. Overlay owns its card click listeners, document focus-containment capture listeners, optional ResizeObserver and resize listeners only while open and removes them on close. |
 
 (Confirm exact function names/priorities in the owning source before changing them; this table is an orientation aid, not a substitute.)
 
@@ -81,7 +81,7 @@ node scripts/check-ai-infra.js            # AI/skills/docs drift check
 node --test Tests/Build.test.js           # config/manifest/loader/catalogue agreement
 node --test Tests/FeatureInstaller.test.js
 node --test Tests/Layers.test.js
-node --test Tests/TarotCards.test.js Tests/TarotCardsCore.test.js Tests/TarotCardsLifecycle.test.js Tests/TarotCardsUI.test.js Tests/TarotCardsPerformance.test.js Tests/TarotCardsControls.test.js
+node --test Tests/TarotCards.test.js Tests/TarotCardsBalance.test.js Tests/TarotCardsCore.test.js Tests/TarotCardsLifecycle.test.js Tests/TarotCardsLifecycleRefinement.test.js Tests/TarotCardsUI.test.js Tests/TarotCardsWorkspaceUX.test.js Tests/TarotCardsResponsive.test.js Tests/TarotCardsPerformance.test.js Tests/TarotCardsControls.test.js Tests/TarotCardsControlIntegration.test.js
 npm run build:bundles                     # after source/order edits
 git diff --exit-code -- dist              # generated output must match source
 ```

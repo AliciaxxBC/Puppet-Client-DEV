@@ -2,7 +2,7 @@
 
 Concise verified snapshot. Source, `package.json` and `dist/manifest.json` win over this file. Update it after every substantial task; keep it short.
 
-Last verified: 2026-12-29 (Task 65, Tarot Cards implementation integrated; build and full suite verified).
+Last verified: 2026-12-29 (Task 65 Tarot Cards refinement integrated; build, focused tests and full suite verified).
 
 ## Repository and versions
 
@@ -17,13 +17,13 @@ Last verified: 2026-12-29 (Task 65, Tarot Cards implementation integrated; build
 | Storage schema | `3` | `Core/Storage.js` |
 | Mod SDK identity | `PuppetClient` `1.31.0`; vendored SDK `1.2.0` | `Core/Mod-SDK.js`, `Core/Vendor-Mod-SDK.js` |
 | Bundles | 22 bundles: bootstrap, runtime-1, runtime-2 required; branding + 18 `control-*` optional | `scripts/build-config.js`, `dist/manifest.json` |
-| Bundle bytes | Startup 1,044,663 bytes; all bundles 1,572,926 bytes; `control-tarot-cards` 39,827 bytes | `dist/manifest.json` |
-| Build ID | `bf1f9ea0445e22f7` | `dist/manifest.json` |
-| Tests | 100 test files in `package.json`; full suite 981 pass / 0 fail; focused Tarot tests: 84 pass / 0 fail (includes real-executor compatibility and authorization revocation) | `package.json`, test runs |
+| Bundle bytes | Startup 1,060,119 bytes; all bundles 1,592,697 bytes; `control-tarot-cards` 44,142 bytes | `dist/manifest.json` |
+| Build ID | `449bc8443b71546c` | `dist/manifest.json` |
+| Tests | 105 test files in `package.json`; full suite 1,010 pass / 0 fail; focused Tarot tests: 113 pass / 0 fail across 11 files (includes difficulty balance simulation, responsive layout, workspace UX, real-handler live-adjustment integration and lifecycle refinement) | `package.json`, test runs |
 | Dependencies | zero runtime dependencies; `esbuild` dev dependency | `package.json` |
 | Node | `>= 20` | `package.json` |
 
-Task 65 adds the **Tarot Cards** control (`tarot-cards`): a Puppeteer workspace in the existing Control section, a pure weighted randomization engine, an independent full-screen Puppet selection overlay, and a Puppet executor that orchestrates existing control executors. `Features/Tarot-Cards-Shared.js`, `Features/Tarot-Cards-Overlay.js` and `Features/Executors/Tarot-Cards.js` load at the end of runtime-2; `Features/Controls/Tarot-Cards.js` is the lazy `control-tarot-cards` workspace. `Core/Puppet-Core.js` adds `getControlInfo` and `applyControlLocally` (persisted revision/history, relation/epoch checks, rollback, optional restore mode) and restores `tarot-cards` records after the individual controls they own. Offers use `tarot-cards.set` (`offer`/`end`) and `tarot-cards.clear`; active cards carry independent durations, baselines, applied revisions and can end early or expire with owned-only restoration that skips controls changed since activation. No new storage schema, protocol message, loader change, dependency or runtime hook. See [../Documentation/TAROT-CARDS.md](../Documentation/TAROT-CARDS.md). Task 64 Speech Presets (seven deterministic animal translators) remains unchanged.
+Task 65 adds the **Tarot Cards** control (`tarot-cards`): a Puppeteer workspace in the existing Control section, a pure weighted randomization engine, an independent full-screen Puppet selection overlay, and a Puppet executor that orchestrates existing control executors. `Features/Tarot-Cards-Shared.js`, `Features/Tarot-Cards-Overlay.js` and `Features/Executors/Tarot-Cards.js` load at the end of runtime-2; `Features/Controls/Tarot-Cards.js` is the lazy `control-tarot-cards` workspace. `Core/Puppet-Core.js` adds `getControlInfo` and `applyControlLocally` (persisted revision/history, relation/epoch checks, rollback, optional restore mode) and restores `tarot-cards` records after the individual controls they own. Offers use `tarot-cards.set` (`offer`/`end`) and `tarot-cards.clear`; active cards carry independent durations, baselines, applied revisions and can end early or expire with owned-only restoration that skips controls changed since activation. The refinement pass made the overlay viewport-aware for windowed browsers (`computeLayout` row/two-one/stack layouts, compact density, `dvh`, safe-area padding, internal card scrolling, visible choice footer, state-aware card labels, document-level modal focus containment/restore, optional active-only ResizeObserver with passive resize fallback and full cleanup), made the workspace session-first with a live config summary/disclosure toggle, labelled ARIA groups/errors and narrow breakpoints, and hardened the executor (same-session replay handling, disabled-baseline restore, final authorization re-check with rollback, concurrent END sharing one restore pass, fail-closed missing auth). No new storage schema, protocol message, loader change, dependency or runtime hook. See [../Documentation/TAROT-CARDS.md](../Documentation/TAROT-CARDS.md). Task 64 Speech Presets (seven deterministic animal translators) remains unchanged.
 
 ## Common commands
 
@@ -37,8 +37,8 @@ Task 65 adds the **Tarot Cards** control (`tarot-cards`): a Puppeteer workspace 
 
 ## Current task and next action
 
-Latest task: Task 65, Tarot Cards (SUPER SWARM: 4 wave-1 + 5 wave-2 specialists + lead integration + independent auditor; audit fixes applied by lead).
+Latest task: Task 65 Tarot Cards refinement — responsive windowed UI + intuitive UX (SUPER SWARM: 6 wave-1 + 3 wave-2 real workers + lead integration + 1 independent auditor; audit findings fixed by lead).
 
-Active checkpoint: see `AI/TASK-HANDOFF.md`.
+Active checkpoint: none (`AI/TASK-HANDOFF.md` cleared).
 
-Next action: none for Task 65; committed and pushed to DEV `main` after full verification. Live Bondage Club/BCX/BC+ verification remains **NOT TESTED** for all features.
+Next action: none for Task 65; committed and pushed to DEV `main` after full verification. Live Bondage Club/BCX/BC+ verification remains **NOT TESTED** for all features; the overlay was checked only in a local headless Chrome harness over a mock game page.

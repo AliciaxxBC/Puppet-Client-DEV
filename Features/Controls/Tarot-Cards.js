@@ -337,6 +337,9 @@
       let countdownDeadline = null;
       let countdownNode = null;
       let expiryRequestedKey = "";
+      let configOpen = true;
+      let layoutBucket = null;
+      let configOrder = null;
 
       const make = (tag, className, value) => {
         const node = doc.createElement(tag);
@@ -361,6 +364,11 @@
         .pc-tarot{display:grid;gap:12px;min-width:0}
         .pc-tarot .pc-feature-head{padding-bottom:10px;border-bottom:1px solid var(--pc-border-soft)}
         .tarot-card{gap:12px;min-width:0;align-content:start}
+        .tarot-config-bar{display:flex;align-items:center;justify-content:space-between;gap:8px 10px;flex-wrap:wrap;min-width:0;padding:8px 10px;border:1px solid var(--pc-border-soft);border-radius:var(--pc-radius-sm);background:var(--pc-well-bg);box-shadow:var(--pc-shadow-inset)}
+        .tarot-config-summary{flex:1 1 170px;min-width:0;font-size:11.5px;font-weight:700;line-height:1.45;color:var(--pc-text-2);overflow-wrap:anywhere}
+        .tarot-config-toggle{flex:0 0 auto;white-space:normal}
+        .tarot-config-details{display:grid;gap:12px;min-width:0}
+        .tarot-config-details[hidden]{display:none}
         .tarot-field{display:grid;gap:7px;min-width:0}
         .tarot-label{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--pc-text-3)}
         .tarot-hint{font-size:11.5px;line-height:1.48;color:var(--pc-text-3);margin:0}
@@ -395,6 +403,7 @@
         .pc-tarot-session{background:radial-gradient(120% 150% at 0% 0%,rgba(var(--pc-accent-rgb),.11),transparent 58%),var(--pc-card-bg,var(--pc-sheen))}
         .tarot-session-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--pc-border-soft)}
         .tarot-session-head .pc-feature-title{margin:0}
+        .tarot-session-head .pc-feature-title:focus{outline:2px solid var(--pc-accent);outline-offset:3px;border-radius:4px}
         .tarot-body{display:grid;gap:10px;min-width:0}
         .tarot-active-top{display:grid;gap:3px;min-width:0}
         .tarot-card-title{font-size:17px;font-weight:800;line-height:1.25;letter-spacing:-.01em;color:var(--pc-text);overflow-wrap:anywhere}
@@ -421,7 +430,21 @@
         .tarot-inline-actions .pc-button{flex:1 1 150px;min-height:34px}
         #pc-puppeteer .tarot-end{font-weight:800;letter-spacing:.035em;text-transform:uppercase}
         .tarot-choice:focus-visible{outline:none;border-color:var(--pc-accent);box-shadow:var(--pc-ring,0 0 0 2px rgba(var(--pc-accent-rgb),.55))}
-        @media(max-width:420px){.tarot-preview{grid-template-columns:1fr}.tarot-difficulty-grid{grid-template-columns:1fr}.tarot-duration-row{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:6px}}
+        @media(max-width:460px){
+          .tarot-actions .pc-button,.tarot-inline-actions .pc-button{flex:1 1 100%}
+          .tarot-config-bar{align-items:stretch}
+          .tarot-config-toggle{width:100%}
+        }
+        @media(max-width:420px){
+          .tarot-preview{grid-template-columns:1fr}
+          .tarot-difficulty-grid{grid-template-columns:1fr}
+          .tarot-session-head{align-items:flex-start}
+          .tarot-duration-row{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:6px}
+        }
+        @media(max-width:350px){
+          .tarot-duration-row{grid-template-columns:minmax(0,1fr);gap:5px}
+          .tarot-duration-sep{display:none}
+        }
         @media(prefers-reduced-motion:reduce){.pc-tarot .pc-button,.tarot-diff,.pc-tarot .pc-input{transition:none}}
       `;
 
@@ -433,9 +456,23 @@
       const configHead = make("div", "pc-feature-head");
       configHead.append(
         make("h2", "pc-feature-title", "Draw Settings"),
-        make("p", "pc-feature-desc", "Choose the cards, difficulty and duration range. The Puppet decides which card to accept.")
+        make("p", "pc-feature-desc", "Set how many cards to send, how dangerous the draw is and how long a chosen card lasts. Your Puppet picks one card on their screen.")
       );
       configCard.appendChild(configHead);
+
+      const configBar = make("div", "tarot-config-bar");
+      const configSummary = make("span", "tarot-config-summary", "");
+      configSummary.id = "pc-tarot-config-summary";
+      const configToggle = make("button", "pc-button pc-button--ghost pc-button--compact tarot-config-toggle", "Hide draw settings");
+      configToggle.type = "button";
+      configToggle.setAttribute("aria-expanded", "true");
+      configToggle.setAttribute("aria-controls", "pc-tarot-config-details");
+      configToggle.addEventListener("click", () => { setConfigOpen(!configOpen); });
+      configBar.append(configSummary, configToggle);
+      configCard.appendChild(configBar);
+
+      const configDetails = make("div", "tarot-config-details");
+      configDetails.id = "pc-tarot-config-details";
 
       const previewGrid = make("div", "tarot-preview");
       function makePreviewCell(label) {
@@ -450,10 +487,11 @@
       const previewCards = makePreviewCell("Cards");
       const previewDifficulty = makePreviewCell("Difficulty");
       const previewDuration = makePreviewCell("Duration Range");
-      configCard.appendChild(previewGrid);
-
       const countField = make("div", "tarot-field");
-      countField.appendChild(make("span", "tarot-label", "Card Count"));
+      countField.setAttribute("role", "group");
+      countField.setAttribute("aria-labelledby", "pc-tarot-count-label");
+      const countLabel = make("span", "tarot-label", "Card Count");
+      countLabel.id = "pc-tarot-count-label";
       const countSeg = make("div", "tarot-seg");
       const countButtons = new Map();
       for (const [value, label] of [[2, "Two Cards"], [3, "Three Cards"]]) {
@@ -468,11 +506,13 @@
         countButtons.set(value, button);
         countSeg.appendChild(button);
       }
-      countField.appendChild(countSeg);
-      configCard.appendChild(countField);
+      countField.append(countLabel, countSeg);
 
       const difficultyField = make("div", "tarot-field");
-      difficultyField.appendChild(make("span", "tarot-label", "Difficulty"));
+      difficultyField.setAttribute("role", "group");
+      difficultyField.setAttribute("aria-labelledby", "pc-tarot-difficulty-label");
+      const difficultyLabel = make("span", "tarot-label", "Difficulty");
+      difficultyLabel.id = "pc-tarot-difficulty-label";
       const difficultyGrid = make("div", "tarot-difficulty-grid");
       const difficultyButtons = new Map();
       for (const info of DIFFICULTY_INFO) {
@@ -491,11 +531,13 @@
         difficultyButtons.set(info.id, button);
         difficultyGrid.appendChild(button);
       }
-      difficultyField.appendChild(difficultyGrid);
-      configCard.appendChild(difficultyField);
+      difficultyField.append(difficultyLabel, difficultyGrid);
 
       const durationField = make("div", "tarot-field");
-      durationField.appendChild(make("span", "tarot-label", "Duration Range"));
+      durationField.setAttribute("role", "group");
+      durationField.setAttribute("aria-labelledby", "pc-tarot-duration-label");
+      const durationLabel = make("span", "tarot-label", "Duration Range");
+      durationLabel.id = "pc-tarot-duration-label";
       const durationRow = make("div", "tarot-duration-row");
       const minCell = make("div", "tarot-duration-cell");
       const minLabel = make("label", "", "Minimum");
@@ -508,6 +550,8 @@
       minInput.step = "1";
       minInput.inputMode = "numeric";
       minInput.setAttribute("aria-label", "Minimum card duration in minutes");
+      minInput.setAttribute("aria-describedby", "pc-tarot-duration-hint pc-tarot-duration-error");
+      minInput.setAttribute("aria-invalid", "false");
       minCell.append(minLabel, minInput);
       const sep = make("span", "tarot-duration-sep", "to");
       const maxCell = make("div", "tarot-duration-cell");
@@ -521,16 +565,20 @@
       maxInput.step = "1";
       maxInput.inputMode = "numeric";
       maxInput.setAttribute("aria-label", "Maximum card duration in minutes");
+      maxInput.setAttribute("aria-describedby", "pc-tarot-duration-hint pc-tarot-duration-error");
+      maxInput.setAttribute("aria-invalid", "false");
       maxCell.append(maxLabel, maxInput);
       durationRow.append(minCell, sep, maxCell);
       const rangeLine = make("div", "tarot-range-line");
       const rangePreview = make("span", "tarot-range-preview", "");
       rangeLine.appendChild(rangePreview);
       const durationError = make("p", "tarot-error", "");
+      durationError.id = "pc-tarot-duration-error";
       durationError.hidden = true;
-      durationField.append(durationRow, rangeLine, durationError);
-      durationField.appendChild(make("p", "tarot-hint", "Whole minutes from 1 minute to 12 hours. Every card gets its own random duration inside this range."));
-      configCard.appendChild(durationField);
+      durationError.setAttribute("aria-live", "polite");
+      const durationHint = make("p", "tarot-hint", "Whole minutes from 1 minute to 12 hours. Every card gets its own random duration inside this range.");
+      durationHint.id = "pc-tarot-duration-hint";
+      durationField.append(durationLabel, durationRow, rangeLine, durationError, durationHint);
 
       for (const input of [minInput, maxInput]) {
         input.addEventListener("input", () => {
@@ -544,16 +592,21 @@
       sendButton.type = "button";
       sendButton.addEventListener("click", () => sendOffer());
       actions.appendChild(sendButton);
+      configDetails.append(countField, difficultyField, durationField, previewGrid, actions);
       const status = make("p", "pc-feature-status pc-control-state tarot-status", "");
+      status.setAttribute("role", "status");
       status.setAttribute("aria-live", "polite");
-      configCard.append(actions, status);
+      configCard.append(configDetails, status);
       shell.appendChild(configCard);
 
       // ---- Session card ---------------------------------------------------
       const sessionCard = make("section", "pc-feature-card tarot-card pc-tarot-session");
       sessionCard.hidden = true;
+      sessionCard.setAttribute("aria-labelledby", "pc-tarot-session-title");
       const sessionHead = make("div", "tarot-session-head");
       const sessionTitle = make("h2", "pc-feature-title", "Tarot Card Session");
+      sessionTitle.id = "pc-tarot-session-title";
+      sessionTitle.setAttribute("tabindex", "-1");
       const sessionPill = make("span", "pc-pill pc-pill--muted", "Idle");
       sessionHead.append(sessionTitle, sessionPill);
       const sessionBody = make("div", "tarot-body");
@@ -566,6 +619,86 @@
       workspace.append(style, shell);
 
       // ---- Helpers --------------------------------------------------------
+      function containsNode(parent, node) {
+        let current = node || null;
+        while (current) {
+          if (current === parent) return true;
+          current = current.parentNode || null;
+        }
+        return false;
+      }
+
+      function focusQuietly(node) {
+        if (!node || typeof node.focus !== "function") return;
+        try { node.focus({ preventScroll: true }); }
+        catch { try { node.focus(); } catch {} }
+      }
+
+      function moveBefore(parent, child, reference) {
+        if (!parent || !child) return;
+        if (typeof parent.insertBefore === "function") {
+          try { parent.insertBefore(child, reference || null); return; } catch {}
+        }
+        if (!Array.isArray(parent.children)) return;
+        const from = parent.children.indexOf(child);
+        if (from >= 0) parent.children.splice(from, 1);
+        let to = reference ? parent.children.indexOf(reference) : -1;
+        if (to < 0) to = parent.children.length;
+        parent.children.splice(to, 0, child);
+        child.parentNode = parent;
+      }
+
+      function findByFocusKey(node, key) {
+        if (!node || !key) return null;
+        if (node.getAttribute && node.getAttribute("data-tarot-focus") === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      }
+
+      function viewBucket(view) {
+        if (!view || view.kind === "none") return "idle";
+        if (view.kind === "terminal") return "terminal";
+        return "live";
+      }
+
+      function updateConfigDisclosure() {
+        configDetails.hidden = !configOpen;
+        configToggle.setAttribute("aria-expanded", configOpen ? "true" : "false");
+        configToggle.textContent = configOpen ? "Hide draw settings" : "Edit draw settings";
+        configCard.setAttribute("data-config-state", configOpen ? "expanded" : "collapsed");
+      }
+
+      function setConfigOpen(nextOpen) {
+        const next = nextOpen === true;
+        const active = doc.activeElement || null;
+        const activeInDetails = !next && containsNode(configDetails, active);
+        if (configOpen === next) {
+          updateConfigDisclosure();
+          return;
+        }
+        configOpen = next;
+        updateConfigDisclosure();
+        if (activeInDetails) focusQuietly(configToggle);
+      }
+
+      function applyWorkspaceLayout(view) {
+        const bucket = viewBucket(view);
+        const nextOrder = bucket === "idle" ? "config-first" : "session-first";
+        if (layoutBucket !== bucket) {
+          layoutBucket = bucket;
+          setConfigOpen(bucket !== "live");
+        }
+        updateConfigDisclosure();
+        if (configOrder !== nextOrder) {
+          if (nextOrder === "session-first") moveBefore(shell, sessionCard, configCard);
+          else moveBefore(shell, configCard, sessionCard);
+          configOrder = nextOrder;
+        }
+      }
+
       function safeControlState(peerId) {
         try {
           const record = context.getControlState?.(CONTROL_ID, peerId);
@@ -639,6 +772,10 @@
           ? shared.DIFFICULTY_LABELS[config.difficulty]
           : (DIFFICULTY_INFO.find(item => item.id === config.difficulty)?.label || config.difficulty);
         previewDifficulty.textContent = diffLabel;
+        const rangeText = validation && validation.ok
+          ? formatRangeSafe(config.minMinutes, config.maxMinutes)
+          : "Invalid duration";
+        configSummary.textContent = String(config.cardCount) + " cards · " + diffLabel + " · " + rangeText;
         if (validation && validation.ok) {
           rangePreview.textContent = formatRangeSafe(config.minMinutes, config.maxMinutes);
           previewDuration.textContent = formatRangeSafe(config.minMinutes, config.maxMinutes);
@@ -652,6 +789,9 @@
           durationError.textContent = message;
           durationError.hidden = false;
         }
+        const durationInvalid = !(validation && validation.ok);
+        minInput.setAttribute("aria-invalid", durationInvalid ? "true" : "false");
+        maxInput.setAttribute("aria-invalid", durationInvalid ? "true" : "false");
         for (const [value, button] of countButtons) {
           button.setAttribute("aria-pressed", String(config.cardCount === value));
         }
@@ -856,6 +996,7 @@
           const actionsRow = make("div", "tarot-inline-actions");
           const cancelButton = make("button", "pc-button pc-button--ghost pc-button--compact", "CANCEL OFFER");
           cancelButton.type = "button";
+          cancelButton.setAttribute("data-tarot-focus", "cancel");
           cancelButton.disabled = !selectedBonded || !!pendingEnd;
           cancelButton.addEventListener("click", () => requestEnd(sessionId, "cancel"));
           actionsRow.appendChild(cancelButton);
@@ -951,6 +1092,7 @@
           const actionsRow = make("div", "tarot-inline-actions");
           const endButton = make("button", "pc-button pc-button--primary pc-button--compact tarot-end", "END TAROT CARD");
           endButton.type = "button";
+          endButton.setAttribute("data-tarot-focus", "end");
           endButton.disabled = !selectedBonded || !!pendingEnd;
           endButton.addEventListener("click", () => requestEnd(sessionId, "end"));
           actionsRow.appendChild(endButton);
@@ -1032,6 +1174,9 @@
       }
 
       function renderSession(view) {
+        const activeElement = doc.activeElement || null;
+        const focusKey = activeElement && containsNode(sessionBody, activeElement)
+          ? activeElement.getAttribute("data-tarot-focus") : null;
         currentView = view;
         stopCountdown();
         resetNode(sessionBody);
@@ -1059,6 +1204,11 @@
           setSessionHead("Sending Tarot Cards", "Sending", "pc-pill--muted");
           sessionBody.appendChild(make("p", "tarot-card-meta", "Delivering the cards to the Puppet…"));
         }
+        if (focusKey) {
+          const focusTarget = findByFocusKey(sessionBody, focusKey);
+          if (focusTarget && focusTarget.disabled !== true) focusQuietly(focusTarget);
+          else if (focusTarget) focusQuietly(sessionTitle);
+        }
       }
 
       function refresh() {
@@ -1077,6 +1227,7 @@
         const record = selectedId ? safeControlState(selectedId) : null;
         const presence = peer?.metadata && isObject(peer.metadata.tarotCards) ? peer.metadata.tarotCards : null;
         const view = deriveView(record, presence);
+        applyWorkspaceLayout(view);
         renderSession(view);
         status.textContent = statusText != null ? statusText : defaultStatusText(view, configValid);
         updateButtons(view, configValid);
@@ -1084,6 +1235,9 @@
 
       function loadFor(peer) {
         stopCountdown();
+        layoutBucket = null;
+        configOrder = null;
+        configOpen = true;
         selectedParticipant = peer || null;
         selectedId = peer && peer.id != null ? String(peer.id) : null;
         selectedBonded = !!peer?.bonded;
