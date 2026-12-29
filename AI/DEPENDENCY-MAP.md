@@ -13,10 +13,10 @@ All source modules are in `../scripts/build-config.js` `BUNDLES`. The build vali
 | `bootstrap` | — | `Core/Vendor-Mod-SDK.js` must define `bcModSdk` before `Core/Mod-SDK.js` registers `PuppetClient` once. |
 | `runtime-1` | bootstrap | `Layers` before modules reading priorities; `Compatibility` before modules calling `registerHook` (Storage, Transport, Puppet-Core); `Contracts` before `Health`; `Storage`/`Puppet-Core`/`Puppeteer-Core`/`Transport`/`Bond-Engine` before `Session`; `Core/Logo.js` before `Core/Puppeteer-Core.js` (eager minimised-control logo). |
 | `runtime-2` (shell/UI) | runtime-1 | `Core/Session.js`; `UI/Tethering-Panel.js`; `Puppeteer-Features`; `Control-Catalogue` before `UI/Control-Panel.js`; `Mini-Controls-Shared` → `Mini-Controls-Drag` → `Mini-Controls-UI` → `Mini-Controls` before `UI/Control-Panel.js`; `Active-Model` → `Active-Actions` → `Active-Sync` → `UI/Active-Panel.js`; `UI/Logs-Panel.js`; `Puppet-Features` before executors. |
-| `runtime-2` (shared models) | `Puppet-Features` | `Speech-Rules` before the Speech-Controls executor; `Text-Overlay-Shared` before the Text-Overlay executor; `Blindness-Timer` before Blindness executor usage; `Visual-Effects-Shared` → `Visual-Effects-UI` → `Input/Chat/Text-Pulses` shared models → their executors; `Interface-Control-Shared` + `Interface-Control-Marker` before Interface executors; `Perception-*` in listed order (Shared → Clothing → Restraint → Pose → Presentation → Buttons → Indicators → Audio → Chat) before `Executors/Perception.js`; `Puppet-Size-Shared` → `Puppet-Size-Wardrobe` → `Puppet-Size-BC` → `Executors/Puppet-Size.js`. |
+| `runtime-2` (shared models) | `Puppet-Features` | `Speech-Rules` before the Speech-Controls executor; `Text-Overlay-Shared` before the Text-Overlay executor; `Blindness-Timer` before Blindness executor usage; `Visual-Effects-Shared` → `Visual-Effects-UI` → `Input/Chat/Text-Pulses` shared models → their executors; `Interface-Control-Shared` + `Interface-Control-Marker` before Interface executors; `Perception-*` in listed order (Shared → Clothing → Restraint → Pose → Presentation → Buttons → Indicators → Audio → Chat) before `Executors/Perception.js`; `Puppet-Size-Shared` → `Puppet-Size-Wardrobe` → `Puppet-Size-BC` → `Executors/Puppet-Size.js`; then `Tarot-Cards-Shared` → `Tarot-Cards-Overlay` → `Executors/Tarot-Cards.js` (appended after Puppet Size; overlay and executor read the shared model at load time). |
 | `runtime-2` (Sedate/Speech/Words) | `Puppet-Features` | `Executors/Sedate.js` before `Executors/Speech-Controls.js` and `Executors/Words.js`: Sedate sets `window.PuppetClientSedateIntegration`, which Speech Controls (optional check) and Words (declared dependency) use at install time. |
 | `branding` (optional) | runtime-1 | `Core/Branding.js` reads the loader-verified `PuppetClientBrandingAsset` and `Core/Logo.js` fallback. |
-| `control-<id>` (optional, 17) | runtime-2 + loader | One workspace each in `Features/Controls/`; `control-position-controller` additionally bundles `Features/Position-Icons.js` before its workspace. The control registers its mount/mini with `UI/Control-Panel.js`; the workspace may use shared models already in runtime-2. |
+| `control-<id>` (optional, 18) | runtime-2 + loader | One workspace each in `Features/Controls/`; `control-position-controller` additionally bundles `Features/Position-Icons.js` before its workspace. The control registers its mount/mini with `UI/Control-Panel.js`; the workspace may use shared models already in runtime-2. `control-tarot-cards` bundles only `Features/Controls/Tarot-Cards.js` and relies on the runtime-2 Tarot shared/overlay/executor modules. |
 
 Rule: never move a module across bundles or change order without editing `../scripts/build-config.js`, running `npm run build:bundles`, and running `Tests/Build.test.js` / the relevant feature tests. Ordinary new or renamed control bundles need no loader change (the DEV loader derives optional bundles and control ids from the validated manifest).
 
@@ -35,6 +35,7 @@ Rule: never move a module across bundles or change order without editing `../scr
 | `Features/Executors/Perception.js` (+ 9 `Perception-*` helpers) | `Features/Perception-Shared.js` and sibling helpers, Mod SDK hooks | Local-only shadow presentation; real `Player` never changed. |
 | `Features/Executors/Puppet-Size.js` | `Features/Puppet-Size-Shared.js`, `Puppet-Size-Wardrobe.js`, `Puppet-Size-BC.js` | Shared Echo group `额外身高_Luzi` is the only height source; 24-item table in Shared. |
 | `Features/Executors/Text-Overlay.js` | `Features/Text-Overlay-Shared.js` | Owns overlay and watermark commands/state; watermark has its own feature key. |
+| `Features/Executors/Tarot-Cards.js` | `Features/Tarot-Cards-Shared.js`, `Features/Tarot-Cards-Overlay.js`, `Core/Puppet-Core.js` (`getControlInfo`, `applyControlLocally`), `Core/Control-State.js`, `Core/Storage.js`, and the registered executors of the nine supported controls | Orchestrator only: applies/restores existing controls locally through their real handlers (no duplicated control logic, no game hooks), persists authoritative active/terminal records, emits compact `tarotCards` presence, and mounts/owns the independent overlay. Missing executor support fails closed at offer/selection time; it declares no static composer dependencies. |
 | `Features/Mini-Controls.js` | `Mini-Controls-Shared.js`, `Mini-Controls-Drag.js`, `Mini-Controls-UI.js`, `UI/Control-Panel.js`, `Core/Storage.js`, `Core/Layers.js` | Registers minis from control bundles and lazy-loads them on pin restore; uses `miniWindows` storage map. |
 | `UI/Active-Panel.js` + `Features/Active-*.js` | `Core/Control-Catalogue.js`, `PuppetClientPuppeteer` APIs, `PuppetClientMiniShared`, `PuppetClientMiniControls` | Active state is derived from existing records/settings/metadata; no new storage or protocol. |
 | All controls | `Core/Control-State.js`, `Core/Storage.js`, `Core/Puppet-Core.js` / `Core/Puppeteer-Core.js`, `Core/Session.js`, `Core/Transport.js` | Commands use generic control revisions, operation IDs, requested/imposed control records, journal and presence; do not add a second storage/state path. |
@@ -51,7 +52,7 @@ Rule: never move a module across bundles or change order without editing `../scr
 - `Core/Puppeteer-Core.js` — shared design tokens/classes and Puppeteer APIs; `UI/Control-Panel.js` — workspace mounting/library/minis.
 - `Features/Mini-Controls-Shared.js` — one event bus between full workspaces, minis, Active and control state.
 - `Features/Visual-Effects-UI.js` — shared `.ve-*` builders/styles for Distortion and Tunnel Vision.
-- `Features/Text-Overlay-Shared.js`, `Features/Speech-Rules.js`, `Features/Blindness-Timer.js`, `Features/Position-Transition.js` — pure shared logic; never copy rules into UI or executor.
+- `Features/Text-Overlay-Shared.js`, `Features/Speech-Rules.js`, `Features/Blindness-Timer.js`, `Features/Position-Transition.js`, `Features/Tarot-Cards-Shared.js` — pure shared logic; never copy rules into UI or executor. `Features/Tarot-Cards-Overlay.js` is the independent visual layer for Puppet card selection, using `POPUP` and its own scoped style/cleanup.
 
 ## 4. Hook ownership and verified priorities
 
@@ -69,6 +70,7 @@ All hooks go through `window.PuppetClientModSDK.api.hookFunction` (preferred via
 | `Features/Perception-*.js` | `DrawCharacter` 10; `CharacterRefresh` 0; `DrawArousalMeter` `Number.MAX_SAFE_INTEGER`; `ChatRoomRegisterMessageHandler` 320; audio/buttons/indicators 0; leave/sync hooks while active | mixed | Lazy per active option/snapshot; all removers tracked and removed on disable/cleanup. |
 | `Features/Puppet-Size-Wardrobe.js` | `AssetLoadAll`, `AssetBuildDescription`, `DrawAssetPreview`, `AppearanceLoad`, `DialogInventoryBuild` | 1000 | Installed while assets available; removed on destroy. |
 | `Features/Puppet-Size-BC.js` | `CharacterAppearanceGetCurrentValue` (lookup), `CharacterAppearanceSetHeightModifiers`, `CharacterLoadCanvas` (observer) | 1000 / 1000 / 900 | Installed while supported; removed on destroy; no timers/polling. |
+| `Features/Executors/Tarot-Cards.js` | None directly; delegates to existing control executors and their hooks | — | Offer timer only while awaiting selection; deadline timeout + 1 s ticker + `visibilitychange` only while active; all removed on end/expiry/reset/cleanup. |
 
 (Confirm exact function names/priorities in the owning source before changing them; this table is an orientation aid, not a substitute.)
 
@@ -79,6 +81,7 @@ node scripts/check-ai-infra.js            # AI/skills/docs drift check
 node --test Tests/Build.test.js           # config/manifest/loader/catalogue agreement
 node --test Tests/FeatureInstaller.test.js
 node --test Tests/Layers.test.js
+node --test Tests/TarotCards.test.js Tests/TarotCardsCore.test.js Tests/TarotCardsLifecycle.test.js Tests/TarotCardsUI.test.js Tests/TarotCardsPerformance.test.js Tests/TarotCardsControls.test.js
 npm run build:bundles                     # after source/order edits
 git diff --exit-code -- dist              # generated output must match source
 ```

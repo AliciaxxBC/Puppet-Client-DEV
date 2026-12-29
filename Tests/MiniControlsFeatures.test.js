@@ -31,7 +31,8 @@ const FEATURES = [
   { id: "position-controller", file: "Features/Controls/Position-Controller.js", commands: ["positionController.set", "positionController.get"] },
   { id: "interface-control", file: "Features/Controls/Interface-Control.js", commands: ["interface-control.set"] },
   { id: "perception", file: "Features/Controls/Perception.js", commands: ["perception.set"] },
-  { id: "puppet-size", file: "Features/Controls/Puppet-Size.js", commands: ["puppetSize.set", "puppetSize.get"] }
+  { id: "puppet-size", file: "Features/Controls/Puppet-Size.js", commands: ["puppetSize.set", "puppetSize.get"] },
+  { id: "tarot-cards", file: "Features/Controls/Tarot-Cards.js", commands: ["tarot-cards.set", "tarot-cards.clear"] }
 ];
 
 const WIDGET_TYPES = new Set(["toggle", "range", "select", "segmented", "number", "text", "button"]);
@@ -63,9 +64,12 @@ function loadDeps(context, window, file) {
     load("Features/Position-Icons.js");
   }
   if (file.endsWith("Text-Overlay.js")) load("Features/Text-Overlay-Shared.js");
+  if (file.endsWith("Controls/Tarot-Cards.js")) {
+    load("Features/Tarot-Cards-Shared.js");
+  }
   if ([
     "Distortion.js", "Tunnel-Vision.js", "Input-Scrambler.js", "Chat-Scrambler.js",
-    "Text-Pulses.js", "Interface-Control.js", "Perception.js", "Puppet-Size.js"
+    "Text-Pulses.js", "Interface-Control.js", "Perception.js", "Puppet-Size.js", "Tarot-Cards.js"
   ].some(name => file.endsWith("Controls/" + name))) {
     window.document = window.document || stubDocument();
     for (const relative of [
@@ -119,7 +123,7 @@ function validateMini(label, mini) {
   }
 }
 
-test("the catalogue and control bundles match the seventeen covered features", () => {
+test("the catalogue and control bundles match the eighteen covered features", () => {
   const window = { console: silentConsole };
   window.window = window;
   const context = vm.createContext({ window, console: silentConsole });
@@ -136,7 +140,7 @@ test("the catalogue and control bundles match the seventeen covered features", (
   }
 });
 
-test("all seventeen workspaces register valid mini definitions plus the Watermark window", () => {
+test("all eighteen workspaces register valid mini definitions plus the Watermark window", () => {
   const seen = new Set();
   for (const feature of FEATURES) {
     const registrations = [];

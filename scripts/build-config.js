@@ -41,7 +41,8 @@ const CONTROL_BUNDLES = Object.freeze({
   "position-controller": "dist/Puppet-Client.control-position-controller.js",
   "interface-control": "dist/Puppet-Client.control-interface-control.js",
   "perception": "dist/Puppet-Client.control-perception.js",
-  "puppet-size": "dist/Puppet-Client.control-puppet-size.js"
+  "puppet-size": "dist/Puppet-Client.control-puppet-size.js",
+  "tarot-cards": "dist/Puppet-Client.control-tarot-cards.js"
 });
 
 const ALLOWED_BUNDLES = Object.freeze([
@@ -145,7 +146,10 @@ const BUNDLES = Object.freeze({
     "Features/Puppet-Size-Shared.js",
     "Features/Puppet-Size-Wardrobe.js",
     "Features/Puppet-Size-BC.js",
-    "Features/Executors/Puppet-Size.js"
+    "Features/Executors/Puppet-Size.js",
+    "Features/Tarot-Cards-Shared.js",
+    "Features/Tarot-Cards-Overlay.js",
+    "Features/Executors/Tarot-Cards.js"
   ]),
   "dist/Puppet-Client.branding.js": Object.freeze([
     "Core/Branding.js"
@@ -201,6 +205,9 @@ const BUNDLES = Object.freeze({
   ]),
   "dist/Puppet-Client.control-puppet-size.js": Object.freeze([
     "Features/Controls/Puppet-Size.js"
+  ]),
+  "dist/Puppet-Client.control-tarot-cards.js": Object.freeze([
+    "Features/Controls/Tarot-Cards.js"
   ])
 });
 

@@ -122,7 +122,8 @@ const EXPECTED_IDS = [
   "type", "words", "text-overlay", "orgasm-controller", "position-controller",
   "interface-control",
   "perception",
-  "puppet-size"
+  "puppet-size",
+  "tarot-cards"
 ];
 
 const EXPECTED_NEW_ENTRIES = [
