@@ -56,7 +56,7 @@
         command: command || "",
         requestId: String(options.requestId || count),
         metadata: {},
-        isRestore: true,
+        isRestore: options.isRestore !== false,
         controlId: options.controlId || null,
         controlRevision: options.controlRevision === undefined ? null : options.controlRevision,
         relationshipId: options.relationshipId || null,
@@ -931,7 +931,18 @@
       const all = store.getImposedControls();
       for (const [puppeteerId, records] of Object.entries(all || {})) {
         if (!records || typeof records !== "object") continue;
-        for (const record of Object.values(records)) {
+        // Orchestrator records (Tarot Cards) restore after the individual
+        // controls they own so an expired card can restore its baselines
+        // against the freshly restored control records.
+        const orderedRecords = Object.values(records)
+          .map((record, index) => ({ record, index }))
+          .sort((a, b) => {
+            const aLast = a.record && a.record.controlId === "tarot-cards" ? 1 : 0;
+            const bLast = b.record && b.record.controlId === "tarot-cards" ? 1 : 0;
+            return aLast - bLast || a.index - b.index;
+          })
+          .map(item => item.record);
+        for (const record of orderedRecords) {
           const setEntry = commandForControl(record.controlId, "set");
           const relation = Controls.imposedRelationshipFor(store, puppeteerId, own);
           const validOwnership = relation.ok && relation.relationshipId === record.relationshipId &&
@@ -1140,6 +1151,156 @@
       catch { return null; }
     }
 
+    function getControlInfo(controlIdRaw) {
+      const controlId = String(controlIdRaw || "");
+      if (!controlId) return null;
+      const setEntry = commandForControl(controlId, "set");
+      const clearEntry = commandForControl(controlId, "clear");
+      if (!setEntry && !clearEntry) return null;
+      const defaults = setEntry && setEntry.metadata && setEntry.metadata.defaultPayload;
+      const defaultPayload = defaults && typeof defaults === "object" && !Array.isArray(defaults)
+        ? clonePayload(defaults) : null;
+      return { controlId, hasSet: !!setEntry, hasClear: !!clearEntry, defaultPayload };
+    }
+
+    // Apply or clear an existing control through its registered executor without
+    // a puppeteer packet. Used by local orchestrators (Tarot Cards) that need
+    // the authoritative handler, revision, history and rollback rules on the
+    // Puppet. Fails closed when the tether is gone or a handler throws.
+    async function applyControlLocally(input = {}) {
+      const store = controlStore();
+      if (!Controls || typeof Controls.createRecord !== "function" || !store) {
+        return { ok: false, error: controlError("STORE_UNAVAILABLE", "The tether store is unavailable.") };
+      }
+      const controlId = String(input.controlId || "");
+      const action = input.action === "clear" ? "clear" : "set";
+      const puppeteerId = memberNumber(input.puppeteerId);
+      if (!puppeteerId) {
+        return { ok: false, error: controlError("INVALID_PUPPETEER", "A valid Puppeteer account is required.") };
+      }
+      const relation = Controls.imposedRelationshipFor(store, puppeteerId, puppetId);
+      if (!relation.ok) {
+        return { ok: false, error: controlError(relation.code || "NOT_TETHERED", "Only the verified Puppeteer of an active tether can change this control.") };
+      }
+      if (input.isRestore !== true && !puppeteerIsAuthorized(puppeteerId)) {
+        return { ok: false, error: controlError("NOT_AUTHORIZED", "The Puppeteer is no longer authorized for this Puppet.") };
+      }
+      const entry = commandForControl(controlId, action);
+      if (!entry || typeof entry.handler !== "function") {
+        return { ok: false, error: controlError("CONTROL_UNAVAILABLE", "No executor is registered for '" + controlId + "'.") };
+      }
+      const spec = Controls.classifyCommand(entry.name, entry.metadata || {});
+      if (!spec || spec.controlId !== controlId || spec.action !== action) {
+        return { ok: false, error: controlError("CONTROL_UNAVAILABLE", "The control executor metadata is not valid.") };
+      }
+      let payload = action === "clear" ? {} : clonePayload(input.payload === undefined ? {} : input.payload);
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        return { ok: false, error: controlError("INVALID_PAYLOAD", "Control payload must be a plain object.") };
+      }
+      const existing = store.getImposedControl(puppeteerId, controlId);
+      const sameLineage = !!(existing && existing.relationshipId === relation.relationshipId);
+      const previousRevision = sameLineage ? existing.revision : 0;
+      const revision = previousRevision + 1;
+      const rawOperation = typeof input.operationId === "string" && /^[A-Za-z0-9._:-]{1,200}$/.test(input.operationId)
+        ? input.operationId
+        : ("local-" + controlId + "-r" + revision + "-" + Date.now().toString(36));
+      const operationId = rawOperation.slice(0, 200);
+      const requestId = typeof input.requestId === "string" && input.requestId
+        ? input.requestId.slice(0, 200) : operationId;
+      const startEpoch = controlEpoch;
+      let markedInactive = null;
+      const ctx = controlContext(entry.name, "tarot-cards", requestId, {
+        puppeteerId,
+        requestId,
+        controlId,
+        controlRevision: revision,
+        relationshipId: relation.relationshipId,
+        payload,
+        isRestore: input.isRestore === true,
+        markInactive: reason => { markedInactive = String(reason || "inactive"); }
+      });
+      const rollback = async () => {
+        try { await resetControlRuntime(controlId, existing && existing.enabled ? existing : null); }
+        catch (error) { console.warn("[Puppet Client] Control rollback failed for '" + controlId + "'.", error); }
+      };
+      try {
+        await entry.handler(payload, ctx);
+      } catch (error) {
+        await rollback();
+        return {
+          ok: false,
+          error: controlError("APPLY_FAILED", String(error && error.message ? error.message : error))
+        };
+      }
+      let relationStillValid = true;
+      try {
+        const current = Controls.imposedRelationshipFor(store, puppeteerId, puppetId);
+        relationStillValid = !!(current.ok && current.relationshipId === relation.relationshipId);
+      } catch { relationStillValid = false; }
+      const stillAuthorized = input.isRestore === true || puppeteerIsAuthorized(puppeteerId);
+      if (controlEpoch !== startEpoch || !relationStillValid || !stillAuthorized) {
+        try { await resetControlRuntime(controlId, null); } catch {}
+        return { ok: false, error: controlError("ROLE_CHANGED", "The tether role changed before this control was saved.") };
+      }
+      const nowMs = Date.now();
+      const enabled = action === "clear" ? false : (markedInactive ? false : effectiveEnabled(controlId, payload, action));
+      const historyBase = {
+        id: ("local-" + operationId).replace(/[^A-Za-z0-9._:-]/g, "-").slice(0, 200),
+        ts: nowMs,
+        puppet: puppetId,
+        puppeteer: puppeteerId,
+        action
+      };
+      let saved;
+      try {
+        const record = Controls.createRecord({
+          controlId,
+          enabled,
+          puppetAccountId: puppetId,
+          puppeteerAccountId: puppeteerId,
+          relationshipId: relation.relationshipId,
+          revision,
+          updatedAt: nowMs,
+          updatedBy: puppeteerId,
+          source: "puppeteer",
+          status: enabled ? "active" : "disabled",
+          payload: action === "clear" ? {} : payload,
+          applied: enabled,
+          appliedAt: enabled ? nowMs : null,
+          lastError: null,
+          operationId
+        });
+        const historyEntry = {
+          ...historyBase,
+          controlId,
+          relationshipId: relation.relationshipId,
+          revision,
+          enabled,
+          status: record.status,
+          operationId
+        };
+        if (typeof store.saveImposedControlWithHistory === "function") {
+          saved = store.saveImposedControlWithHistory(record, historyEntry);
+        } else {
+          saved = store.saveImposedControl(record);
+          if (typeof store.appendControlHistory === "function") {
+            try { store.appendControlHistory(historyEntry); }
+            catch (historyError) { console.warn("[Puppet Client] Control history could not be recorded.", historyError); }
+          }
+        }
+      } catch (error) {
+        await rollback();
+        return {
+          ok: false,
+          error: controlError("PERSISTENCE_FAILED", String(error && error.message ? error.message : error))
+        };
+      }
+      if (enabled) appliedControls.add(controlId);
+      else appliedControls.delete(controlId);
+      announcePresence({}, puppeteerId);
+      return { ok: true, record: saved, controlId, action, command: entry.name };
+    }
+
     function stop() {
       if (!active) return;
       active = false;
@@ -1177,6 +1338,9 @@
       },
       resetPuppetControls,
       resetControlsForRoleSwap,
+      getControlInfo,
+      applyControlLocally,
+      isPuppeteerAuthorized: puppeteerIsAuthorized,
       getPuppeteers: () =>
         [...puppeteers.values()].map(item => ({
           ...item,

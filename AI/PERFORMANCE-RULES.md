@@ -6,7 +6,7 @@ Related: [ARCHITECTURE.md](ARCHITECTURE.md), [CODING-STANDARDS.md](CODING-STANDA
 
 ## Verified performance architecture
 
-- Manifest v2 delivery has 3 required startup bundles (`bootstrap`, `runtime-1`, `runtime-2`), one optional branding bundle and 17 optional per-control bundles loaded on demand by the loader (`PuppetClientRuntime`, verified cache, deduplicated).
+- Manifest v2 delivery has 3 required startup bundles (`bootstrap`, `runtime-1`, `runtime-2`), one optional branding bundle and 18 optional per-control bundles loaded on demand by the loader (`PuppetClientRuntime`, verified cache, deduplicated).
 - `Core/Control-Catalogue.js` renders the Control catalogue before any control bundle loads. Opening, hovering or focusing a control requests only that bundle; failures affect only that control.
 - Build facts (build ID, bundle count, per-bundle and required-startup bytes) live in [CURRENT-STATE.md](CURRENT-STATE.md) and `../dist/manifest.json`; re-read them after every build and never quote stale numbers.
 - Shared complex models and UI helpers live once in `runtime-2` (`Features/Visual-Effects-Shared.js`, `Visual-Effects-UI.js`, `Speech-Rules.js`, `Text-Overlay-Shared.js`, `Blindness-Timer.js`, `Mini-Controls-*.js`, `Interface-Control-*`, `Perception-*`, `Puppet-Size-*`) and are reused by executors and lazy workspaces.

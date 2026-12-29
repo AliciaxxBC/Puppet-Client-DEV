@@ -185,6 +185,10 @@
         data.blockPlayerInteraction === true;
     }
     if (controlId === "perception") return data.clothing === true || data.restraints === true;
+    if (controlId === "tarot-cards") {
+      return ["offer", "sent", "awaiting-selection", "applying", "active"]
+        .includes(data.phase);
+    }
     return action === "set";
   }
 

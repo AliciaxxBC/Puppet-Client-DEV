@@ -141,6 +141,12 @@
       title: "Puppet Size",
       description: "Adjust the Puppet's height by equipping the matching item in the shared Height Adjustment wardrobe section.",
       keywords: ["size", "height", "height adjustment", "wardrobe", "tall", "short", "shrink", "grow", "scale", "appearance", "synchronized", "lock", "height lock"]
+    },
+    {
+      id: "tarot-cards",
+      title: "Tarot Cards",
+      description: "Send randomized Tarot Cards for the Puppet to choose from.",
+      keywords: ["tarot", "cards", "tarot cards", "draw", "choice", "random", "difficulty", "challenge", "duration"]
     }
   ];
 

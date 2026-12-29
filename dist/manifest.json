@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "channel": "main",
   "version": "0.40.0",
-  "buildId": "491356407a4715fc",
+  "buildId": "bf1f9ea0445e22f7",
   "minLoaderVersion": "0.22.0",
   "runtimeContract": 1,
   "protocolVersion": "PUPPET/1",
@@ -16,14 +16,14 @@
     {
       "order": 2,
       "path": "dist/Puppet-Client.runtime-1.js",
-      "bytes": 244131,
-      "sha256": "e809c99dbf5d53822e168f22ad509adb4f0e1b9094cc277bc0b580357bcbcfbc"
+      "bytes": 248146,
+      "sha256": "e7a0d4e0e070bf83430a953e2e81b6c2186a719252516038f7c967fb29c405ed"
     },
     {
       "order": 3,
       "path": "dist/Puppet-Client.runtime-2.js",
-      "bytes": 688612,
-      "sha256": "f0815ac16e136a1c2e96c3df3b8328a5294d871025a774e633950c2aad31b08e"
+      "bytes": 788024,
+      "sha256": "7617bdc00468733218b74f614e8d793aca18cade1f617512b8557e3156480e63"
     },
     {
       "order": 4,
@@ -132,6 +132,12 @@
       "path": "dist/Puppet-Client.control-puppet-size.js",
       "bytes": 26323,
       "sha256": "82e24bc5966fc62204c518ea68cfa35d040aea5a6a63743ce77495355c572728"
+    },
+    {
+      "order": 22,
+      "path": "dist/Puppet-Client.control-tarot-cards.js",
+      "bytes": 39827,
+      "sha256": "f9f0f1e49fa9fa47cf09ee67220c7b9421b2439bdd84fc6654c73d69f236f9e2"
     }
   ],
   "assets": [

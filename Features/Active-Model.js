@@ -288,6 +288,11 @@
           return isObject(payload) &&
             (payload.clothing === true || payload.restraints === true);
         }
+        case "tarot-cards": {
+          const payload = effectivePayload(ctx);
+          return isObject(payload) &&
+            ["offer", "sent", "awaiting-selection", "applying", "active"].includes(payload.phase);
+        }
         default:
           return unknownActive(ctx);
       }

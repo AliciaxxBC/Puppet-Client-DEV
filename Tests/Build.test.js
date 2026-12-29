@@ -165,6 +165,12 @@ const EXPECTED_CATALOGUE = [
     title: "Puppet Size",
     description: "Adjust the Puppet's height by equipping the matching item in the shared Height Adjustment wardrobe section.",
     keywords: ["size", "height", "height adjustment", "wardrobe", "tall", "short", "shrink", "grow", "scale", "appearance", "synchronized", "lock", "height lock"]
+  },
+  {
+    id: "tarot-cards",
+    title: "Tarot Cards",
+    description: "Send randomized Tarot Cards for the Puppet to choose from.",
+    keywords: ["tarot", "cards", "tarot cards", "draw", "choice", "random", "difficulty", "challenge", "duration"]
   }
 ];
 
@@ -254,6 +260,16 @@ test("loader bundle rules and build configuration cannot drift", () => {
       assert.ok(executorIndex > runtime2.indexOf(sharedModule), executor + " loads after " + sharedModule);
     }
   }
+  for (const modulePath of ["Features/Tarot-Cards-Shared.js", "Features/Tarot-Cards-Overlay.js", "Features/Executors/Tarot-Cards.js"]) {
+    const index = runtime2.indexOf(modulePath);
+    assert.ok(index > runtime2.indexOf("Features/Executors/Puppet-Size.js"), modulePath + " loads with runtime-2 after Puppet Size");
+  }
+  assert.ok(runtime2.indexOf("Features/Tarot-Cards-Shared.js") < runtime2.indexOf("Features/Tarot-Cards-Overlay.js"));
+  assert.ok(runtime2.indexOf("Features/Tarot-Cards-Overlay.js") < runtime2.indexOf("Features/Executors/Tarot-Cards.js"));
+  const tarotBundlePath = config.CONTROL_BUNDLES["tarot-cards"];
+  assert.equal(config.OPTIONAL_BUNDLES.includes(tarotBundlePath), true, "tarot-cards control bundle must stay lazy");
+  assert.equal(config.BUNDLES[tarotBundlePath].includes("Features/Controls/Tarot-Cards.js"), true);
+  assert.equal(runtime2.includes("Features/Controls/Tarot-Cards.js"), false, "tarot workspace must not load in runtime-2");
   for (const removedId of ["attention-spotlight", "key-confusion", "input-delay"]) {
     assert.equal(Object.prototype.hasOwnProperty.call(config.CONTROL_BUNDLES, removedId), false, removedId + " control bundle is removed");
   }

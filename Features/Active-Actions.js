@@ -491,6 +491,28 @@
           };
         }
 
+        case "tarot-cards": {
+          const current = effective(ctx);
+          const sessionId = isObject(current) && typeof current.sessionId === "string"
+            ? current.sessionId : "";
+          if (sessionId && /^[A-Za-z0-9][A-Za-z0-9._:-]{7,79}$/.test(sessionId)) {
+            return {
+              command: "tarot-cards.set",
+              payload: { phase: "end", sessionId },
+              settingKey: null,
+              settingValue: null,
+              publishState: undefined
+            };
+          }
+          return {
+            command: "tarot-cards.clear",
+            payload: {},
+            settingKey: null,
+            settingValue: null,
+            publishState: undefined
+          };
+        }
+
         default: {
           const current = effective(ctx);
           if (isObject(current) && typeof current.enabled === "boolean") {

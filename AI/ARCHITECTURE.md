@@ -16,7 +16,7 @@ This repository is the Development copy (`AliciaxxBC/Puppet-Client-DEV`). The se
 2. Bootstrap registers the single Mod SDK identity `PuppetClient` and exposes `window.PuppetClientModSDK`.
 3. Runtime-1 loads core systems (layers, compatibility, contracts, health, control state, storage, panel, puppet core, transport, bond engine).
 4. Runtime-2 loads session orchestration, UI workspaces, feature composers, shared feature models and Puppet executors.
-5. Optional bundles load on demand through `PuppetClientRuntime`: one small branding bundle and 17 per-control workspace bundles.
+5. Optional bundles load on demand through `PuppetClientRuntime`: one small branding bundle and 18 per-control workspace bundles.
 6. The loader's `startRuntime()` account monitor waits for game globals after login, attaches account storage/session/transports/executors, and cleans up on logout, account switch, pagehide or error. The panel exists before login.
 
 ## 3. Loader, manifest and delivery
@@ -38,9 +38,9 @@ This repository is the Development copy (`AliciaxxBC/Puppet-Client-DEV`). The se
 |---|---|---|
 | `bootstrap` | required | `Core/Vendor-Mod-SDK.js` (vendored official Mod SDK) then `Core/Mod-SDK.js` (one `PuppetClient` registration). |
 | `runtime-1` | required | Core systems: `Layers`, `Compatibility`, `Contracts`, `Health`, `Activity-Log`, `Control-State`, `Storage`, `Logo`, `Puppeteer-Core`, `Puppet-Core`, `Transport`, `Bond-Engine`. |
-| `runtime-2` | required | `Session`, UI workspaces, feature composers, control catalogue, shared models, Puppet executors, Perception and Puppet Size subsystems. |
+| `runtime-2` | required | `Session`, UI workspaces, feature composers, control catalogue, shared models, Puppet executors, Perception, Puppet Size and Tarot Cards (shared engine, overlay, executor) subsystems. |
 | `branding` | optional | `Core/Branding.js`; loaded once when the full panel first opens. |
-| `control-<id>` (17) | optional | One lazy control workspace each (`Features/Controls/<Name>.js`); `control-position-controller` also includes `Features/Position-Icons.js`. |
+| `control-<id>` (18) | optional | One lazy control workspace each (`Features/Controls/<Name>.js`); `control-position-controller` also includes `Features/Position-Icons.js`. |
 
 - Module order inside each bundle is fixed in `../scripts/build-config.js`. `Tests/Build.test.js` rejects drift between build config, manifest, loader rules and catalogue metadata.
 - `../dist/*` and `../dist/manifest.json` are generated. Never hand-edit them. `npm run build:bundles` minifies with esbuild, validates config, rejects stale extra `dist/` files, copies the exact logo asset, and writes bundles + deterministic manifest atomically. `buildId` is the first 16 hex characters of SHA-256 over ordered `path:sha256` lines.
@@ -59,7 +59,7 @@ This repository is the Development copy (`AliciaxxBC/Puppet-Client-DEV`). The se
 - `Core/Puppet-Core.js`: Puppet-side command registry, request/response handling, response cache/idempotency, presence providers, authorization hook (`authorizePuppeteer` provided by Session), control apply/persist/ack/rollback and control epoch invalidation.
 - UI workspaces (`UI/*.js`, all in runtime-2): left nav order Dashboard, Tethering, Control, Active, Logs. `UI/Tethering-Panel.js` (Safety, requests, Puppets, popups); `UI/Control-Panel.js` (searchable catalogue; loads lazy control bundle on open/hover; `getLibrary`/`setLibrary`); `UI/Active-Panel.js` (active-only rows with quick OFF and shortcut); `UI/Logs-Panel.js` (read-only per-pair activity).
 - `Features/Mini-Controls-*.js` (runtime-2): shared state bus, drag controller, compact window UI and manager for pinned mini controls. Minis are event-driven and use existing control commands.
-- `Core/Layers.js` is the single stacking source: `GAME` 0 < `DISTORTION` 2147482800 < `TUNNEL_VISION` 2147482950 < `BLINDNESS` 2147483000 < `WORDS` 2147483100 < `WATERMARK` 2147483200 < `TEXT_PULSES` 2147483250 < `PANEL` 2147483300 < `MINI_WINDOWS` 2147483330 < `TEXT_OVERLAY` 2147483360 < `POPUP` 2147483400 < `TYPE_OVERLAY` 2147483600 < `ERROR_BADGE` 2147483647.
+- `Core/Layers.js` is the single stacking source: `GAME` 0 < `DISTORTION` 2147482800 < `TUNNEL_VISION` 2147482950 < `BLINDNESS` 2147483000 < `WORDS` 2147483100 < `WATERMARK` 2147483200 < `TEXT_PULSES` 2147483250 < `PANEL` 2147483300 < `MINI_WINDOWS` 2147483330 < `TEXT_OVERLAY` 2147483360 < `POPUP` 2147483400 < `TYPE_OVERLAY` 2147483600 < `ERROR_BADGE` 2147483647. Tarot Cards uses `POPUP` for the independent Puppet card overlay and `TEXT_OVERLAY` for its compact active/terminal status chip.
 
 ## 7. Feature modules, composers and lifecycle
 
@@ -67,6 +67,7 @@ This repository is the Development copy (`AliciaxxBC/Puppet-Client-DEV`). The se
 - Puppet executors register with `window.PuppetClientPuppetFeatures.registerModule({ id, dependencies?, register(puppet) })`. `Core/Puppet-Features.js` installs in deterministic topological order; a missing, failed or circular dependency fails only dependent modules; cleanup runs in reverse order; failures are reported with a reason.
 - Puppeteer/UI features register with `window.PuppetClientPuppeteerFeatures.registerModule({ id, register(puppeteer) })` (or `puppeteer.registerFeature` for tabs). Both composers isolate failures and report status through `PuppetClientCompat`.
 - Each executor registers commands (`<control>.set/get/clear` or aliases), validates payloads strictly, persists through generic control context (`Puppet-Core` + `Core/Control-State.js` + `Core/Storage.js`), applies to the game, and returns cleanup from `register`. Shared models (pure validation/defaults/presets/planning) live in `Features/*-Shared.js` and are reused by control UI and executor.
+- **Tarot Cards orchestrator:** `Features/Tarot-Cards-Shared.js` is the pure weighted generation/validation engine (nine supported controls, four difficulty profiles, tier weights, conflict rules, strict payload/baseline validation, applied-state comparison). `Features/Tarot-Cards-Overlay.js` mounts the independent full-screen Puppet selection overlay directly on the document body using `POPUP`; it is driven only by validated offers and removes its DOM, style, listeners and timer on close. `Features/Executors/Tarot-Cards.js` registers `tarot-cards.set` (`offer`/`end`) and `tarot-cards.clear`, validates offers, applies the chosen card's controls in `CONTROL_ORDER` through `Puppet-Core.applyControlLocally`, starts the card deadline only after successful persistence, persists authoritative active/terminal payloads and presence, and runs a single deadline timer plus 1 s ticker only while active. `Core/Puppet-Core.js` exposes `getControlInfo` and `applyControlLocally` (persisted revision/history, relation/epoch checks, rollback) and restores `tarot-cards` records after the individual controls they own. `Features/Controls/Tarot-Cards.js` is the lazy Puppeteer workspace and pinned mini (`SEND TAROT CARDS`, config, countdown, adjusted markers, `END TAROT CARD`). `Core/Control-State.js`, `Features/Active-Model.js` and `Features/Active-Actions.js` treat live offer/active phases as active and end sessions through `tarot-cards.set {phase:"end", sessionId}` or `tarot-cards.clear`. See [../Documentation/TAROT-CARDS.md](../Documentation/TAROT-CARDS.md).
 - Feature-specific modules and dependencies are mapped in [FEATURE-MAP.md](FEATURE-MAP.md) and [DEPENDENCY-MAP.md](DEPENDENCY-MAP.md).
 
 ## 8. State, storage and persistence
@@ -95,7 +96,7 @@ This repository is the Development copy (`AliciaxxBC/Puppet-Client-DEV`). The se
 
 - Pre-login panel stays alive; account runtime attaches after game globals exist and detaches on logout, account switch, pagehide or error without throwing away saved data.
 - Every feature registration returns cleanup (or `{ unmount }`) that removes hooks, commands, timers, listeners, observers, DOM nodes, styles and presence entries. Feature installers run cleanup in reverse order on stop/switch.
-- Timers and observers in executors are installed only while the feature is active (or the workspace is mounted) and paused/removed on hidden document, disable, clear, release or unmount.
+- Timers and observers in executors are installed only while the feature is active (or the workspace is mounted) and paused/removed on hidden document, disable, clear, release or unmount. Tarot Cards installs an offer timer only while awaiting selection, an exact deadline timeout + 1 s countdown ticker + `visibilitychange` check only while a card is active, and one 1 s countdown ticker only while the active workspace is mounted; every timer, listener, overlay node and style is removed on end, expiry, reset or cleanup.
 - `Core/Session.js` owns the room hook lifecycle and timer maintenance; `Core/Storage.js` owns storage lifecycle (coalescing flush on hide/pagehide, destroy on detach).
 
 ## 12. Verification boundary

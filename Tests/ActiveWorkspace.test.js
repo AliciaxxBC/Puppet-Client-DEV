@@ -19,7 +19,7 @@ const CATALOGUE_IDS = [
   "speech-controls", "luck", "sedate", "blindness", "distortion",
   "tunnel-vision", "input-scrambler", "chat-scrambler", "text-pulses",
   "type", "words", "text-overlay", "orgasm-controller",
-  "position-controller", "interface-control", "perception", "puppet-size"
+  "position-controller", "interface-control", "perception", "puppet-size", "tarot-cards"
 ];
 const activeFiles = [
   "Features/Active-Model.js",
@@ -71,7 +71,7 @@ const SPEECH_DEFAULT = {
 test("Active model discovers every catalogue control plus independent Watermark, sorted and without removed features", () => {
   const { model } = loadModelEnv();
   const entries = clone(model.describe());
-  assert.equal(entries.length, 18);
+  assert.equal(entries.length, 19);
   assert.deepEqual(entries.map(entry => entry.id).filter(id => id !== "text-overlay-watermark").sort(), [...CATALOGUE_IDS].sort());
   for (const id of CATALOGUE_IDS) {
     const entry = entries.find(item => item.id === id);
@@ -110,7 +110,7 @@ test("Active model discovery follows an arbitrary catalogue, tolerates malformed
   const withoutOverlay = clone(model.describe([{ id: "future-control", title: "Future Control" }]));
   assert.deepEqual(withoutOverlay.map(entry => entry.id), ["future-control"], "Watermark is only derived when Text Overlay exists");
   assert.deepEqual(clone(model.describe([])), []);
-  assert.equal(clone(model.describe("not an array")).length, 18, "a non-array argument falls back to the loaded catalogue");
+  assert.equal(clone(model.describe("not an array")).length, 19, "a non-array argument falls back to the loaded catalogue");
 });
 
 test("Active model predicates cover Speech Controls, Luck, Sedate, Blindness and visual effects", () => {
@@ -328,7 +328,7 @@ function createActionTarget(calls, options = {}) {
   };
 }
 
-test("Action plans cover all seventeen controls plus Watermark with real command shapes", () => {
+test("Action plans cover all eighteen controls plus Watermark with real command shapes", () => {
   const { actions } = loadActionsEnv();
   const overlayState = { enabled: true, overlays: [{ id: "m1", enabled: true, text: "Hello" }, { id: "m2", enabled: false, text: "World" }] };
   const cases = [
@@ -353,7 +353,8 @@ test("Action plans cover all seventeen controls plus Watermark with real command
     ["position-controller", snap({ lockEnabled: true, upperPose: "Yoked", lowerPose: "Kneel" }), "positionController.set", { lockEnabled: false }, "state", true, null],
     ["interface-control", snap({ blockLeaving: true, blockWardrobe: true, blockPlayerInteraction: true, blockSelf: true }), "interface-control.set", { blockLeaving: false, blockWardrobe: false, blockPlayerInteraction: false, blockSelf: false }, "state", true, null],
     ["perception", snap({ clothing: true, restraints: false }), "perception.set", { clothing: false, restraints: false }, "state", true, null],
-    ["puppet-size", snap({ adjustmentCm: -40, lockEnabled: true }), "puppetSize.clear", {}, "state", true, null]
+    ["puppet-size", snap({ adjustmentCm: -40, lockEnabled: true }), "puppetSize.clear", {}, "state", true, null],
+    ["tarot-cards", snap({ phase: "active", sessionId: "tc-abc12345-def67890" }), "tarot-cards.set", { phase: "end", sessionId: "tc-abc12345-def67890" }, null, false, null]
   ];
   for (const [id, snapshot, command, payload, settingKey, publishes, exactPayload] of cases) {
     const plan = actions.planDisable(id, snapshot);
@@ -1790,7 +1791,7 @@ test("Active workspace registers natively, shows the compact empty state and ren
   assert.equal(list.hidden, false);
   assert.equal(empty.hidden, true);
   const rows = byClass(workspace, "pc-active-row");
-  assert.equal(rows.length, 18, "all catalogue controls plus Watermark render");
+  assert.equal(rows.length, 19, "all catalogue controls plus Watermark render");
   assert.deepEqual(rows.map(row => row.getAttribute("data-active-feature")), descriptors.map(entry => entry.id), "rows follow the model's sorted order");
   assert.ok(rows.every(row => row.getAttribute("role") === "listitem"));
   for (let index = 0; index < rows.length; index += 1) {
