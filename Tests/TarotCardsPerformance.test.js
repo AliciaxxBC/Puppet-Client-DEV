@@ -174,8 +174,20 @@ test("overlay presentation uses CSS-only vignette/transitions and no polling or 
   const source = clean.overlay;
   assert.equal(/\bsetInterval\b/.test(source), false, "overlay uses no interval polling");
   assert.equal(/\brequestAnimationFrame\b/.test(source), false, "overlay uses no animation frame loop");
-  assert.equal(/\b(?:MutationObserver|ResizeObserver|IntersectionObserver)\b/.test(source), false,
-    "overlay uses no observers");
+  assert.equal(/\b(?:MutationObserver|IntersectionObserver)\b/.test(source), false,
+    "overlay uses no mutation or intersection observers");
+  assert.ok(source.includes("typeof ROOT.ResizeObserver === \"function\""),
+    "ResizeObserver is optional and feature-detected");
+  assert.ok(source.includes("observer.observe(root)"), "the optional observer watches only the overlay root");
+  assert.ok(source.includes("observer.disconnect()"), "the optional observer is disconnected on cleanup");
+  assert.ok(source.includes("if (!resizeObserver) cleanups.push(addViewportListener(ROOT))"),
+    "window resize is a fallback only when ResizeObserver is unavailable");
+  assert.ok(source.includes("addEventListener(\"resize\", handler, { passive: true })"),
+    "viewport resize listeners are passive");
+  assert.ok(source.includes("removeEventListener(\"resize\", handler)"),
+    "viewport resize listeners are removed by cleanup");
+  assert.equal(/new\s+ResizeObserver\b/.test(source), false,
+    "ResizeObserver is constructed through the feature-detected reference only");
   assert.equal(/\b(?:innerHTML|eval\s*\(|new\s+Function)\b/.test(source), false,
     "overlay uses no innerHTML or dynamic code");
   assert.equal(/\.animate\s*\(/.test(source), false, "overlay uses no Web Animations JS loop");
@@ -189,6 +201,16 @@ test("overlay presentation uses CSS-only vignette/transitions and no polling or 
   }
   assert.ok(overlaySource.includes("transition:"), "cards use CSS transitions");
   assert.ok(overlaySource.includes("@keyframes pc-tarot-rise"), "entry animation is CSS keyframes");
+  assert.equal((overlaySource.match(/@keyframes\s+[A-Za-z0-9_-]+/g) || []).length, 1,
+    "only one brief entry animation is defined");
+  assert.equal(/\binfinite\b/.test(clean.overlay), false,
+    "overlay CSS has no unbounded continuous animations");
+  assert.equal(/backdrop-filter/.test(overlaySource), false,
+    "overlay avoids expensive backdrop blur filters");
+  assert.equal(/will-change/.test(overlaySource), false,
+    "overlay does not pin extra compositor layers");
+  assert.equal(/animation:[^;}]*infinite/.test(overlaySource), false,
+    "no animation repeats forever");
   assert.ok(overlaySource.includes("@media(prefers-reduced-motion:reduce)"),
     "reduced motion disables animations and transitions");
 
@@ -199,13 +221,13 @@ test("overlay presentation uses CSS-only vignette/transitions and no polling or 
     "overlay detaches DOM and style nodes on close");
 });
 
-test("overlay, executor and workspace avoid polling, observers and dynamic DOM code", () => {
+test("overlay, executor and workspace avoid polling and dynamic DOM code; only the overlay observes its root", () => {
   for (const [name, source] of [
     ["overlay", clean.overlay], ["executor", clean.executor], ["workspace", clean.workspace]
   ]) {
     for (const [label, pattern] of [
       ["requestAnimationFrame", /\brequestAnimationFrame\b/],
-      ["observers", /\b(?:MutationObserver|ResizeObserver|IntersectionObserver)\b/],
+      ["mutation/intersection observers", /\b(?:MutationObserver|IntersectionObserver)\b/],
       ["innerHTML", /\binnerHTML\b/],
       ["eval", /\beval\s*\(/],
       ["new Function", /\bnew\s+Function\b/],
@@ -216,16 +238,46 @@ test("overlay, executor and workspace avoid polling, observers and dynamic DOM c
       assert.equal(pattern.test(source), false, name + " must not use " + label);
     }
   }
+  assert.equal(/\bResizeObserver\b/.test(clean.executor), false,
+    "executor must not observe layout");
+  assert.equal(/\bResizeObserver\b/.test(clean.workspace), false,
+    "workspace must not observe layout");
+  assert.equal(/\bResizeObserver\b/.test(clean.shared), false,
+    "shared model must not observe layout");
+  assert.equal(/\bROOT\.ResizeObserver\b/.test(clean.overlay), true,
+    "overlay feature-detects ResizeObserver");
+  assert.ok(clean.overlay.includes("cleanups.push(() => {"),
+    "overlay registers observer cleanup in the shared cleanup list");
+
   assert.equal(/\bsetInterval\b/.test(clean.shared), false);
   assert.ok(clean.executor.includes("clearTicker(") && clean.executor.includes("clearTickTicker("),
     "executor clears its bounded active ticker");
+  assert.ok(clean.executor.includes("function scheduleActiveTimers("));
+  const executorSchedule = clean.executor.slice(clean.executor.indexOf("function scheduleActiveTimers("));
+  assert.ok(executorSchedule.indexOf("clearExpiryTimer();") < executorSchedule.indexOf("setTimer("),
+    "executor replaces its expiry timer instead of stacking timers");
+  assert.ok(executorSchedule.indexOf("clearTickTicker();") < executorSchedule.indexOf("setTicker("),
+    "executor replaces its ticker instead of stacking intervals");
   assert.ok(clean.executor.includes("clearExpiryTimer("), "executor clears its expiry timer");
   assert.ok(clean.executor.includes("clearAllTimers("), "executor has a full timer cleanup");
   assert.ok(clean.executor.includes("removeEventListener(\"visibilitychange\""),
     "executor removes its visibilitychange listener");
   assert.ok(clean.executor.includes("destroyChip("), "executor removes its status chip and style");
+
+  assert.equal((clean.workspace.match(/\bsetIntervalFn\s*\(/g) || []).length, 1,
+    "workspace creates its interval ticker in exactly one place");
+  assert.ok(clean.workspace.includes("setIntervalFn(tick, 1000)"),
+    "the only workspace interval is the one-second countdown ticker");
+  assert.ok(clean.workspace.includes("countdownTimer === null"),
+    "the workspace countdown ticker is single-instance");
+  const startCountdown = clean.workspace.slice(clean.workspace.indexOf("function startCountdown("));
+  assert.ok(startCountdown.indexOf("stopCountdown();") < startCountdown.indexOf("setIntervalFn(tick, 1000)"),
+    "starting a countdown stops any previous ticker before scheduling");
   assert.ok(clean.workspace.includes("stopCountdown("), "workspace stops its countdown interval");
   assert.ok(clean.workspace.includes("clearIntervalFn("), "workspace clears the countdown interval handle");
+  const disposeIndex = clean.workspace.indexOf("disposed = true");
+  assert.ok(disposeIndex > 0 && clean.workspace.indexOf("stopCountdown()", disposeIndex) > disposeIndex,
+    "workspace dispose stops the countdown ticker");
   assert.ok(clean.workspace.includes("offSelection") && clean.workspace.includes("offResponse") &&
     clean.workspace.includes("offStatus"), "workspace keeps unsubscribe handles");
   assert.ok(clean.workspace.includes("style.remove"), "workspace removes its scoped style on dispose");
@@ -480,15 +532,69 @@ function createFakeTimers() {
   };
 }
 
-function loadOverlayEnv() {
+function createEventTarget() {
+  const listeners = new Map();
+  return {
+    addEventListener(type, handler, options) {
+      if (typeof handler !== "function") return;
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push({ handler, options: options || null });
+    },
+    removeEventListener(type, handler) {
+      const list = listeners.get(type);
+      if (!list) return;
+      listeners.set(type, list.filter(entry => entry.handler !== handler));
+    },
+    count(type) {
+      return (listeners.get(type) || []).length;
+    },
+    allPassive(type) {
+      const list = listeners.get(type) || [];
+      return list.length > 0 && list.every(entry => !!(entry.options && entry.options.passive === true));
+    },
+    dispatch(type) {
+      for (const entry of [...(listeners.get(type) || [])]) entry.handler({ type });
+    }
+  };
+}
+
+function loadOverlayEnv(options = {}) {
   const doc = createFakeDocument();
   const timers = createFakeTimers();
+  const windowEvents = createEventTarget();
+  const visualEvents = createEventTarget();
+  const observers = [];
+  const visualViewport = options.visualViewport ? {
+    width: options.width || 1280,
+    height: options.height || 720,
+    addEventListener: (type, handler, listenerOptions) => visualEvents.addEventListener(type, handler, listenerOptions),
+    removeEventListener: (type, handler) => visualEvents.removeEventListener(type, handler)
+  } : null;
+
+  class ResizeObserverStub {
+    constructor(callback) {
+      this.callback = callback;
+      this.observed = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(node) { this.observed.push(node); }
+    disconnect() { this.disconnected = true; }
+    trigger() { if (!this.disconnected) this.callback([], this); }
+  }
+
   const window = {
     console: silentConsole,
     document: doc,
+    innerWidth: options.width || 1280,
+    innerHeight: options.height || 720,
+    visualViewport,
+    addEventListener: (type, handler, listenerOptions) => windowEvents.addEventListener(type, handler, listenerOptions),
+    removeEventListener: (type, handler) => windowEvents.removeEventListener(type, handler),
     setTimeout: timers.setTimeout,
     clearTimeout: timers.clearTimeout
   };
+  if (options.resizeObserver !== false) window.ResizeObserver = ResizeObserverStub;
   window.window = window;
   const context = vm.createContext({
     window, console: silentConsole, document: doc,
@@ -496,7 +602,11 @@ function loadOverlayEnv() {
   });
   vm.runInContext(sharedSource, context, { filename: SHARED_FILE });
   vm.runInContext(overlaySource, context, { filename: OVERLAY_FILE });
-  return { window, doc, timers, shared: window.PuppetClientTarotCardsShared, overlay: window.PuppetClientTarotOverlay };
+  return {
+    window, doc, timers, observers, windowEvents, visualEvents,
+    shared: window.PuppetClientTarotCardsShared,
+    overlay: window.PuppetClientTarotOverlay
+  };
 }
 
 function overlayOffer(shared, difficulty, cardCount) {
@@ -525,8 +635,15 @@ test("overlay mounts without timers, closes cleanly and removes DOM, CSS and lis
   assert.equal(controller.element.dataset.difficulty, "extreme");
   assert.ok(env.doc.getElementById("pc-tarot-overlay-style"), "scoped CSS style is attached");
   assert.equal(env.timers.pending(), 0, "mounting alone schedules no timer");
-  assert.equal(env.doc.body.listenerCount(), 3, "one click listener per card");
-  assert.equal(env.doc.listeners, 0, "overlay adds no document-level listeners");
+  assert.equal(env.observers.length, 1, "one ResizeObserver is created for the open overlay");
+  assert.deepEqual(env.observers[0].observed, [controller.element], "only the overlay root is observed");
+  assert.equal(env.windowEvents.count("resize"), 0,
+    "the window resize fallback is not added alongside ResizeObserver");
+  assert.equal(env.visualEvents.count("resize"), 0, "no visualViewport listener without visualViewport");
+  assert.equal(env.doc.body.listenerCount(), 4,
+    "three card click listeners plus one grid keyboard listener");
+  assert.equal(env.doc.listeners, 3,
+    "document keydown, focusin and mousedown capture listeners guard the open modal");
 
   controller.close();
   assert.equal(controller.isOpen(), false);
@@ -534,8 +651,88 @@ test("overlay mounts without timers, closes cleanly and removes DOM, CSS and lis
   assert.equal(closedCount, 1, "onClosed fires once");
   assert.equal(env.doc.body.children.length, 0, "overlay root removed from body");
   assert.equal(env.doc.getElementById("pc-tarot-overlay-style"), null, "style node removed");
-  assert.equal(env.doc.body.listenerCount(), 0, "all card listeners removed");
+  assert.equal(env.doc.body.listenerCount(), 0, "all card and keyboard listeners removed");
+  assert.equal(env.doc.listeners, 0, "document capture listeners removed on close");
+  assert.equal(env.observers[0].disconnected, true, "ResizeObserver disconnects on close");
+  assert.equal(env.observers.filter(observer => !observer.disconnected).length, 0);
+  assert.equal(env.windowEvents.count("resize"), 0, "no window listener remains after close");
   assert.equal(env.timers.pending(), 0, "no timers remain after close");
+});
+
+test("overlay keeps at most one open ResizeObserver and closes a replaced overlay cleanly", () => {
+  const env = loadOverlayEnv({ visualViewport: true });
+  assert.equal(env.observers.length, 0, "module load creates no ResizeObserver");
+  assert.equal(env.windowEvents.count("resize"), 0, "module load adds no window resize listener");
+  assert.equal(env.visualEvents.count("resize"), 0, "module load adds no visualViewport listener");
+  const cards = overlayOffer(env.shared, "hard", 3).cards;
+  const first = env.overlay.mount({
+    overlay: { difficulty: "hard", cards },
+    onSelect: async () => ({ ok: true })
+  });
+  assert.equal(first.isOpen(), true);
+  assert.equal(env.observers.length, 1, "one observer for the first open overlay");
+  assert.deepEqual(env.observers[0].observed, [first.element]);
+  assert.equal(env.windowEvents.count("resize"), 0,
+    "ResizeObserver replaces the window resize fallback");
+  assert.equal(env.visualEvents.count("resize"), 1,
+    "one visualViewport resize listener covers browser chrome and zoom changes");
+  assert.equal(env.visualEvents.allPassive("resize"), true, "visualViewport resize listener is passive");
+  assert.equal(env.timers.pending(), 0, "opening an overlay schedules no timer");
+
+  const second = env.overlay.mount({
+    overlay: { difficulty: "hard", cards },
+    onSelect: async () => ({ ok: true })
+  });
+  assert.equal(first.isOpen(), false, "mounting a new overlay closes the previous one");
+  assert.equal(second.isOpen(), true);
+  assert.equal(env.observers.length, 2, "each mount creates at most one observer");
+  assert.equal(env.observers[0].disconnected, true, "the replaced overlay observer is disconnected");
+  assert.equal(env.observers.filter(observer => !observer.disconnected).length, 1,
+    "only the open overlay holds an active observer");
+  assert.equal(env.visualEvents.count("resize"), 1,
+    "the replaced overlay visualViewport listener is removed");
+  assert.equal(env.doc.body.children.length, 1, "only the active overlay remains in the DOM");
+  assert.equal(env.doc.head.children.length, 1, "only one scoped stylesheet remains");
+  assert.equal(env.timers.pending(), 0);
+
+  second.close();
+  assert.equal(env.observers.every(observer => observer.disconnected), true,
+    "all observers are disconnected after closing");
+  assert.equal(env.visualEvents.count("resize"), 0, "visualViewport listener removed on close");
+  assert.equal(env.windowEvents.count("resize"), 0);
+  assert.equal(env.doc.body.children.length, 0);
+  assert.equal(env.doc.head.children.length, 0, "scoped style node removed");
+  assert.equal(env.doc.body.listenerCount(), 0, "all card and keyboard listeners removed");
+  assert.equal(env.timers.pending(), 0);
+});
+
+test("overlay falls back to one passive window resize listener when ResizeObserver is unavailable", () => {
+  const env = loadOverlayEnv({ resizeObserver: false, visualViewport: true });
+  const cards = overlayOffer(env.shared, "medium", 2).cards;
+  const controller = env.overlay.mount({
+    overlay: { difficulty: "medium", cards },
+    onSelect: async () => ({ ok: true })
+  });
+  assert.ok(controller, "overlay mounts without ResizeObserver");
+  assert.equal(env.observers.length, 0);
+  assert.equal(env.windowEvents.count("resize"), 1, "one window resize fallback listener");
+  assert.equal(env.windowEvents.allPassive("resize"), true, "window resize fallback is passive");
+  assert.equal(env.visualEvents.count("resize"), 1);
+  assert.equal(env.visualEvents.allPassive("resize"), true, "visualViewport resize listener is passive");
+  assert.equal(env.timers.pending(), 0, "layout monitoring schedules no timer");
+
+  env.windowEvents.dispatch("resize");
+  env.visualEvents.dispatch("resize");
+  assert.equal(env.timers.pending(), 0, "resize handling schedules no timers or loops");
+  assert.equal(env.observers.length, 0, "resize handling never constructs an observer late");
+
+  controller.close();
+  assert.equal(env.windowEvents.count("resize"), 0, "window resize fallback removed on close");
+  assert.equal(env.visualEvents.count("resize"), 0, "visualViewport listener removed on close");
+  assert.equal(env.doc.body.listenerCount(), 0);
+  assert.equal(env.doc.body.children.length, 0);
+  assert.equal(env.doc.head.children.length, 0);
+  assert.equal(env.timers.pending(), 0);
 });
 
 test("overlay selection is single-shot, uses a bounded close timer and cleans up after transition", async () => {
