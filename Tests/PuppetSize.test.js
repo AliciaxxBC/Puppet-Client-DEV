@@ -450,7 +450,16 @@ test("Echo compatibility: adopt existing Echo assets/group, merge Echo's late du
   assert.equal(new Set(inv.map(row => row.Asset.Name)).size, 26);
 
   handle.destroy();
-  assert.equal(lateGame.hookCount(), 0);
+  // Wardrobe.handle.destroy() removes only the 5 wardrobe hooks. The BC
+  // receiver bootstrap hooks installed when the BC module loaded stay active
+  // until a controller/adapter cleanup removes them (there is none in this
+  // wardrobe-only env).
+  for (const hookName of ["AssetLoadAll", "AssetBuildDescription", "DrawAssetPreview", "AppearanceLoad", "DialogInventoryBuild"]) {
+    assert.equal(lateGame.hookCount(hookName), 0, "wardrobe hook removed: " + hookName);
+  }
+  assert.equal(lateGame.hookCount("CharacterAppearanceGetCurrentValue"), 1);
+  assert.equal(lateGame.hookCount("CharacterAppearanceSetHeightModifiers"), 1);
+  assert.equal(lateGame.hookCount(), 2);
 });
 
 test("wardrobe: AssetLoadAll/AssetBuildDescription hooks, previews, teardown and API failure fail closed", () => {

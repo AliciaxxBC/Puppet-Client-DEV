@@ -12,6 +12,13 @@
  * the group list. All 24 labels/order are restored through `AssetBuildDescription`
  * and previews for our 24 height tiles avoid non-existent preview PNGs.
  *
+ * Receiver bootstrap: the five hooks below are installed when this module
+ * loads in runtime-2 (before login), so BC's GameStart AssetLoadAll() reset and
+ * later catalog passes cannot wipe the shared group before the executor
+ * composes. The executor controller's wardrobe.install() adopts that handle
+ * and its destroy() removes all five hooks while leaving assets registered.
+ * Receivers must run Puppet Client to resolve and render the added sizes.
+ *
  * No height math, lock, refresh, network, timers or observers live here.
  */
 (() => {
@@ -822,5 +829,17 @@
     install
   });
 
-  try { ensureRegistered(); } catch (_) { /* hooks/lifecycle will retry */ }
+  // Install the wardrobe hooks as soon as runtime-2 loads (pre-login) so the
+  // shared group survives BC's GameStart AssetLoadAll() reset. If the Mod SDK
+  // API is unavailable or hook installation fails, still attempt registration;
+  // the executor controller reuses this handle and retries on compose.
+  try {
+    const sdk = ROOT.PuppetClientModSDK && ROOT.PuppetClientModSDK.api;
+    const early = sdk && typeof sdk.hookFunction === "function" ? install(sdk) : null;
+    if (!early || early.ok !== true) {
+      try { ensureRegistered(); } catch (_) { /* hooks/lifecycle will retry */ }
+    }
+  } catch (_) {
+    try { ensureRegistered(); } catch (_) { /* hooks/lifecycle will retry */ }
+  }
 })();

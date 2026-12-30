@@ -679,7 +679,11 @@ function createMockBC(options = {}) {
     runHook
   };
 
-  loadBuiltIns();
+  // Test-only option: defer the GameStart catalog load so runtime-2 modules
+  // can be executed while Asset/AssetGroup are still empty (real page-load
+  // race). The initial native Height items fall back to plain appearance
+  // assets with their ZoomModifier, as makeHeightItem already models.
+  if (options.deferCatalog !== true) loadBuiltIns();
   player.Appearance = [makeHeightItem("H0950", 0.95), makeClothingItem()];
   player.HeightRatio = 0.95;
   other.Appearance = [makeHeightItem("H0980", 0.98)];
