@@ -7,7 +7,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  FAMILY, GROUP, round6, assetNameForCm, createExecutorEnv
+  FAMILY, GROUP, round6, assetNameForCm, createExecutorEnv, createMockBC
 } = require("./PuppetSizeHarness.js");
 
 function networkCount(game) {
@@ -134,4 +134,84 @@ test("remote characters render their own height items without network; unknown a
   assert.equal(snap.hasForeignItem, true);
   assert.equal(game.findItem(game.player, GROUP).Asset.Name, "UnknownHeightItem");
   cleanup();
+});
+
+test("R135 appearance bundle model: Puppet Client receivers resolve, Echo-only keeps originals but drops PC-only names, stock drops all", () => {
+  // Sender: selecting -50 cm wears the exact shared-group asset and emits one
+  // shared-group write, one account appearance sync and one single-group room
+  // update. The harness ServerBundledItemFromAppearanceItem mirrors R135.
+  const sender = createExecutorEnv({ echoFirst: true });
+  const cleanupSender = sender.register();
+  const set = sender.commands.get("puppetSize.set").handler;
+  sender.game.resetCounts();
+  set({ adjustmentCm: -50, lockEnabled: false });
+  const worn = sender.game.findItem(sender.game.player, GROUP);
+  assert.ok(worn, "the sender wears a shared Height Adjustment item");
+  assert.equal(worn.Asset.Group.Name, GROUP);
+  assert.equal(worn.Asset.Name, "身高减50cm");
+  assert.equal(sender.game.writeCalls().length, 1, "one shared-group write");
+  assert.equal(sender.game.writeCalls()[0].group, GROUP);
+  assert.equal(sender.game.writeCalls()[0].name, "身高减50cm");
+  const bundle = sender.game.ServerBundledItemFromAppearanceItem(worn);
+  assert.deepEqual(
+    { Group: bundle.Group, Name: bundle.Name },
+    { Group: GROUP, Name: "身高减50cm" }
+  );
+  assert.equal(sender.game.syncCalls(), 1, "one account appearance sync");
+  assert.equal(sender.game.itemUpdateCalls().length, 1, "one single-group room update");
+  assert.equal(sender.game.itemUpdateCalls()[0].group, GROUP);
+  cleanupSender();
+
+  // Puppet Client receiver: a fresh client composing at login (register) has
+  // all 24 assets and the height hook active without tethering or opening the
+  // panel. R135 ServerBundledItemToAppearanceItem resolves AssetGet, stores the
+  // item, and CharacterLoadCanvas applies the shared modifier once.
+  const receiver = createExecutorEnv({ echoFirst: true });
+  const cleanupReceiver = receiver.register();
+  receiver.game.resetCounts();
+  const delivered = receiver.game.ServerBundledItemToAppearanceItem(FAMILY, bundle);
+  assert.ok(delivered, "Puppet Client receiver resolves the bundled custom item");
+  assert.equal(delivered.Asset.Name, "身高减50cm");
+  assert.equal(delivered.Asset.Description, "-50cm");
+  assert.equal(delivered.Asset, receiver.game.AssetGet(FAMILY, GROUP, "身高减50cm"));
+  receiver.game.attachPCItem(receiver.game.other, delivered.Asset.Name);
+  receiver.game.render(receiver.game.other);
+  assert.equal(round6(receiver.game.other.HeightRatio), round6(0.98 - 50 * 0.002),
+    "receiver renders -50 cm on a 0.98 native base as 0.88");
+  receiver.game.attachPCItem(receiver.game.other, assetNameForCm(-150));
+  receiver.game.render(receiver.game.other);
+  assert.equal(round6(receiver.game.other.HeightRatio), round6(0.98 - 150 * 0.002),
+    "receiver renders -150 cm on a 0.98 native base as 0.68");
+  assert.equal(networkCount(receiver.game), 0, "receiver rendering sends no network traffic");
+  cleanupReceiver();
+
+  // Echo-only receiver (Echo's group + 8 originals + dead R135 lookup hook, no
+  // Puppet Client): Echo's own names resolve and are not dropped; PC-only names
+  // return null and are dropped. Live R135 never calls the dead lookup hook, so
+  // the worn original still renders at native height.
+  const echoOnly = createMockBC();
+  echoOnly.registerEchoGroup();
+  echoOnly.installEchoLookupHook();
+  const echoOriginal = echoOnly.ServerBundledItemToAppearanceItem(FAMILY, {
+    Group: GROUP,
+    Name: assetNameForCm(-40)
+  });
+  assert.ok(echoOriginal, "Echo-only receiver resolves Echo's original 8 asset names");
+  assert.equal(echoOnly.ServerBundledItemToAppearanceItem(FAMILY, bundle), null,
+    "Echo-only receiver drops PC-only height names");
+  echoOnly.attachPCItem(echoOnly.other, assetNameForCm(-40));
+  echoOnly.render(echoOnly.other);
+  assert.equal(round6(echoOnly.other.HeightRatio), 0.98,
+    "Echo-only receiver stays at native height in R135 because Echo's hook is dead");
+
+  // Stock/no-addon receiver: no shared group or assets; every bundle item is
+  // dropped and the character stays native (native Height spans 0.900..1.000).
+  const stock = createMockBC();
+  assert.equal(stock.AssetGroupGet(FAMILY, GROUP), null);
+  assert.equal(stock.AssetGet(FAMILY, GROUP, assetNameForCm(-40)), null);
+  assert.equal(stock.ServerBundledItemToAppearanceItem(FAMILY, bundle), null);
+  assert.equal(stock.ServerBundledItemToAppearanceItem(FAMILY, {
+    Group: GROUP,
+    Name: assetNameForCm(-40)
+  }), null);
 });

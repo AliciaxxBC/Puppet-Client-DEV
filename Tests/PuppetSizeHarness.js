@@ -224,6 +224,35 @@ function createMockBC(options = {}) {
 
   function echoInfo() { return echoRegistration; }
 
+  // Real BC R135 Server.js bundle conversion subset: FromAppearanceItem emits
+  // the JSON-safe bundle; ToAppearanceItem resolves AssetGet and returns null
+  // (drops the item) when the receiver lacks the asset. ItemPropertiesCompress/
+  // Decompress are not needed for the fixed height items and are represented by
+  // an empty Property object.
+  function ServerBundledItemFromAppearanceItem(item) {
+    if (!item || !item.Asset || !item.Asset.Group) return null;
+    return {
+      Group: item.Asset.Group.Name,
+      Name: item.Asset.Name,
+      Difficulty: Number.isFinite(item.Difficulty) && item.Difficulty !== item.Asset.Difficulty ? item.Difficulty : undefined,
+      Color: undefined,
+      Property: undefined,
+      Craft: undefined
+    };
+  }
+  function ServerBundledItemToAppearanceItem(assetFamily, itemBundle, options = undefined) {
+    if (!itemBundle || typeof itemBundle !== "object" || typeof itemBundle.Name !== "string" || typeof itemBundle.Group !== "string") return null;
+    const asset = AssetGet(assetFamily, itemBundle.Group, itemBundle.Name);
+    if (!asset) return null;
+    const item = AppearanceItem.fromAsset(asset, {
+      difficulty: itemBundle.Difficulty,
+      color: itemBundle.Color,
+      craft: itemBundle.Craft
+    });
+    item.Property = {};
+    return item;
+  }
+
   function AssetGet(family, group, name) { return assetMap.get(keyFor(group, name)) || null; }
   function AssetGroupGet(family, group) { return groupsMap.get(group) || null; }
 
@@ -622,6 +651,7 @@ function createMockBC(options = {}) {
     },
     CharacterLoadCanvas, CharacterRefresh, ServerPlayerAppearanceSync,
     ChatRoomCharacterItemUpdate, InventoryWear, InventoryRemove,
+    ServerBundledItemFromAppearanceItem, ServerBundledItemToAppearanceItem,
     CharacterAppearanceSetItem, InventoryGet, InventoryAvailable,
     AppearanceItem, DialogInventoryAdd, DialogInventorySort, DialogInventoryBuild,
     AppearanceLoad, registerEchoGroup, echoInfo, echoCustomNames,
