@@ -35,7 +35,7 @@ metadata:
 
 - Perception is local-only on the Puppet's screen: it never modifies `Player.Appearance`, poses, `ArousalSettings`, `AudioSettings` or server state and sends no fabricated appearance/pose packets.
 - Chat Scrambler, Input Scrambler and Text Pulses are local effects; only validated configuration/state commands travel.
-- Puppet Size uses the shared Echo group `额外身高_Luzi`; receivers need Puppet Client installed to render extended heights (with Echo Clothing Ext for the shared group). Do not reintroduce the removed standalone Echo receiver addon.
+- Puppet Size uses the shared Echo group `额外身高_Luzi`; Puppet Client registers the shared group and all 24 height assets itself on every logged-in receiver, so receivers need Puppet Client installed to render extended heights (Echo Clothing Ext is optional, not required). Receivers without Puppet Client stay native: Echo-only receivers resolve Echo's 8 originals (dead R135 height hook) and drop the 16 PC-added names where `AssetGet` is null; stock receivers drop all 24. Do not reintroduce the removed standalone Echo receiver addon.
 - Activity logs are observational and scoped to the exact tether pair; logging never changes permissions or state.
 
 ## Verification method

@@ -241,6 +241,62 @@ test("wardrobe: registers 24 height items once in Echo's shared Height Adjustmen
   assert.equal(found.index, null);
 });
 
+test("wardrobe fast path: canonical state skips rebuild; shape/index drift still reconciles", () => {
+  const env = createBCEnv({ echoFirst: true });
+  const { game, wardrobe, shared } = env;
+  const echo = game.echoInfo();
+  const group = echo.group;
+  assert.equal(wardrobe.ensureRegistered().ok, true);
+
+  // Canonical state returns early without copying/rebuilding the live catalog
+  // (full reconciliation calls Asset.slice()).
+  const originalSlice = game.liveAssets.slice;
+  let sliceCalls = 0;
+  game.liveAssets.slice = function (...args) {
+    sliceCalls += 1;
+    return originalSlice.apply(this, args);
+  };
+  let fast;
+  try {
+    fast = wardrobe.ensureRegistered();
+  } finally {
+    game.liveAssets.slice = originalSlice;
+  }
+  assert.deepEqual(plain(fast), { ok: true, registered: true, reason: null, count: 24 });
+  assert.equal(sliceCalls, 0, "steady-state ensureRegistered() skips full catalog rebuild");
+
+  // AllowNone is not checked by availability() but is repaired by reconciliation.
+  group.AllowNone = false;
+  assert.equal(wardrobe.ensureRegistered().ok, true);
+  assert.equal(group.AllowNone, true, "fast path must not skip AllowNone repair");
+
+  // DynamicGroupName is repaired for adopted/created assets.
+  const heightAsset = group.Asset.find(asset => asset.Name === assetNameForCm(-50));
+  assert.ok(heightAsset);
+  heightAsset.DynamicGroupName = "";
+  assert.equal(wardrobe.ensureRegistered().ok, true);
+  assert.equal(heightAsset.DynamicGroupName, GROUP);
+
+  // Extras moved after heights still pass availability() (heights stay
+  // ascending) but must be reconciled back to extras-first.
+  const tools = group.Asset
+    .filter(asset => !shared.isHeightAssetName(asset.Name))
+    .map(asset => asset.Name);
+  assert.ok(tools.length >= 1, "Echo-first group has utility extras");
+  group.Asset.length = 0;
+  group.Asset.push(...shared.HEIGHT_ASSETS.map(entry => game.AssetGet(FAMILY, GROUP, entry.assetName)));
+  group.Asset.push(...tools.map(name => game.AssetGet(FAMILY, GROUP, name)));
+  assert.equal(wardrobe.availability().ok, true, "availability alone does not catch extras order");
+  assert.equal(wardrobe.ensureRegistered().ok, true);
+  assert.deepEqual(plain(group.Asset.slice(0, tools.length).map(asset => asset.Name)), plain(tools));
+  assert.equal(group.Asset.filter(asset => shared.isHeightAssetName(asset.Name)).length, 24);
+
+  // Category shape is repaired (null category is filled).
+  group.Category = null;
+  assert.equal(wardrobe.ensureRegistered().ok, true);
+  assert.equal(group.Category, "Appearance");
+});
+
 test("Echo compatibility: adopt existing Echo assets/group, merge Echo's late duplicate group and restore dialog", () => {
   // ---- Echo loaded first: preserve Echo's 8 original height assets and its
   // two utility assets; add only the 16 missing height assets.

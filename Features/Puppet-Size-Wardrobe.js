@@ -299,6 +299,29 @@
     return { ok: true, reason: null, count: EXPECTED_COUNT };
   }
 
+  // Steady-state guard for ensureRegistered(): availability() already proved
+  // the 24 heights, live catalog membership, lookups, labels and sort. Check
+  // the remaining group-shape invariants that full reconciliation repairs
+  // (AllowNone, Family/Category, DynamicGroupName, extras-before-heights)
+  // before skipping the rebuild.
+  function isSteadyState(group) {
+    if (!group || group.AllowNone !== true || group.AllowCustomize !== true) return false;
+    if (group.Family !== FAMILY || group.Category !== "Appearance") return false;
+    const assets = Array.isArray(group.Asset) ? group.Asset : null;
+    if (!assets) return false;
+    let seenHeight = false;
+    for (const asset of assets) {
+      if (!asset || asset.Group !== group || !asset.DynamicGroupName) return false;
+      if (ENTRY_BY_NAME.has(asset.Name)) {
+        seenHeight = true;
+        continue;
+      }
+      if (seenHeight) return false;
+      if (typeof ROOT.AssetGet === "function" && ROOT.AssetGet(FAMILY, GROUP, asset.Name) !== asset) return false;
+    }
+    return true;
+  }
+
   function isAvailable() {
     return availability().ok;
   }
@@ -360,6 +383,24 @@
       if (typeof ROOT.AssetGroupAdd !== "function" || typeof ROOT.AssetAdd !== "function") {
         return { ok: false, registered: false, reason: "Bondage Club asset APIs are not ready yet.", count: 0 };
       }
+      try {
+        const ready = availability();
+        if (ready.ok) {
+          let currentGroup = null;
+          try {
+            if (typeof ROOT.AssetGroupGet === "function") currentGroup = ROOT.AssetGroupGet(FAMILY, GROUP);
+          } catch (_) { currentGroup = null; }
+          if (!currentGroup || currentGroup.Name !== GROUP || !groupList.includes(currentGroup)) {
+            currentGroup = null;
+            for (const candidate of groupList) {
+              if (candidate && candidate.Name === GROUP) { currentGroup = candidate; break; }
+            }
+          }
+          if (isSteadyState(currentGroup)) {
+            return { ok: true, registered: true, reason: null, count: EXPECTED_COUNT };
+          }
+        }
+      } catch (_) { /* fall through to full reconciliation */ }
       registering = true;
       let createdGroup = null;
       const createdAssets = [];
